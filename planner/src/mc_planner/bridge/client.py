@@ -25,7 +25,6 @@ from ..protocol import (
     PlanReceipt,
     PlanStatus,
     ProtocolError,
-    Command as _Command,
 )
 
 DEFAULT_TIMEOUT_S = 5.0
@@ -174,7 +173,7 @@ class BridgeClient:
             if isinstance(payload, Mapping):
                 message = str(payload.get("error") or payload.get("message") or "")
             raise BridgeHTTPError(status, message or text[:200], payload)
-        if not 200 <= status < 300:
+        if not (200 <= status < 300 or status in allow_status):
             raise BridgeHTTPError(status, text[:200], payload)
         if not isinstance(payload, Mapping):
             raise BridgeProtocolError(
@@ -259,7 +258,7 @@ class BridgeClient:
         )
         record = body.get("command") if isinstance(body.get("command"), Mapping) else body
         try:
-            command = _Command.from_wire(
+            command = Command.from_wire(
                 record,
                 page_session_id=session_id,
                 page_intent_revision=intent_revision,

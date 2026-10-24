@@ -47,6 +47,9 @@ __all__ = [
     "atomic_write_npz_in",
     "atomic_write_text",
     "checkpoint_filename",
+    "write_config_json",
+    "write_health_json",
+    "write_metrics_json",
     "iso_now",
     "prepare_run_dir",
     "read_json",
@@ -251,6 +254,24 @@ def atomic_write_json(path: str | os.PathLike[str], obj: Any) -> Path:
 
 def atomic_write_json_in(run_dir: str | os.PathLike[str], name: str, obj: Any) -> Path:
     return atomic_write_json(artifact_path(run_dir, name), obj)
+
+
+def write_config_json(run_dir: str | os.PathLike[str], obj: Any) -> Path:
+    """Write the run's ``config.json`` atomically."""
+
+    return atomic_write_json_in(run_dir, "config.json", obj)
+
+
+def write_health_json(run_dir: str | os.PathLike[str], obj: Any) -> Path:
+    """Write the run's ``health.json`` atomically."""
+
+    return atomic_write_json_in(run_dir, "health.json", obj)
+
+
+def write_metrics_json(run_dir: str | os.PathLike[str], obj: Any) -> Path:
+    """Write the run's ``metrics.json`` atomically."""
+
+    return atomic_write_json_in(run_dir, "metrics.json", obj)
 
 
 def read_json(path: str | os.PathLike[str]) -> Any:

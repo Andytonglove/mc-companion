@@ -22,8 +22,8 @@ built-in Node test runner. Import from source with the `.js` suffix
 | Workstream | Owns |
 |---|---|
 | `exec-core` | `src/config.ts`, `src/core/{scheduler,ledger,commands,plans,telemetry,metrics,selfFlags}.ts`, `test/core/*.test.ts` |
-| `exec-skills-a` | `src/skills/{params,abortable,follow,collect,inventory,food}.ts`, `test/skills/{follow,collect,inventory,food}.test.ts` |
-| `exec-skills-b` | `src/skills/{items,crafting,craftingSupport,craftingTable,placement,combat,equipment,newgear,mining,miningSupport,building,blueprints}.ts`, `test/skills/{items,crafting,placement,combat,equipment,mining,building}.test.ts` |
+| `exec-skills-a` | `src/skills/{params,abortable,follow,collect,inventory,food,miningSupport}.ts`, `test/skills/{follow,collect,inventory,food,miningSupport}.test.ts` |
+| `exec-skills-b` | `src/skills/{items,crafting,craftingSupport,craftingTable,placement,combat,equipment,newgear,mining,building,blueprints}.ts`, `test/skills/{items,crafting,placement,combat,equipment,mining,building}.test.ts` |
 | `exec-bridge` | `src/bridge/{protocol,plannerBridge}.ts`, `test/bridge/*.test.ts`, `test/fixtures/coordinatorServer.ts` |
 | `exec-runtime` | `src/index.ts`, `src/plugins.ts`, `src/core/{observation,chatRouter}.ts`, `src/reflex/modes.ts`, `src/rl/{contract,controller,server,episodeSkill,rcon}.ts`, `test/runtime/*.test.ts`, `test/rl/*.test.ts` |
 | integrator | `src/core/types.ts`, `src/skills/registry.ts`, `test/helpers/fakeBot.ts`, `schemas/`, `planner/`, `rl/`, `tools/`, docs |
@@ -269,7 +269,7 @@ export function inventoryStacks(bot: Bot): { name: string; count: number; slot: 
 export function sumInventoryByName(bot: Bot): Map<string, number>;
 export function countItems(bot: Bot, names: string[]): number;
 
-// skills/miningSupport.ts
+// skills/miningSupport.ts (owned by exec-skills-a; mining.ts imports it)
 export function harvestableWith(bot: Bot, blockName: string, itemName: string): boolean;
 export function pickToolFor(bot: Bot, blockName: string): { name: string; slot: number } | null;
 export function isGravityDanger(blockName: string): boolean;

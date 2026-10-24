@@ -1,0 +1,110 @@
+{
+  "generatedAt": "2026-10-24T18:58:49.284Z",
+  "node": "v26.3.1",
+  "platform": "darwin/arm64",
+  "git": {
+    "head": "ebd82e3",
+    "dirty": true
+  },
+  "suites": [
+    {
+      "suite": "executor:typecheck",
+      "cwd": "/Users/sharedcare/Projects/mc-companion/executor",
+      "cmd": "npm run typecheck",
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 3981,
+      "counts": {},
+      "ok": true
+    },
+    {
+      "suite": "executor:build",
+      "cwd": "/Users/sharedcare/Projects/mc-companion/executor",
+      "cmd": "npm run build",
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 3941,
+      "counts": {},
+      "ok": true
+    },
+    {
+      "suite": "executor:tests",
+      "cwd": "/Users/sharedcare/Projects/mc-companion/executor",
+      "cmd": "npm run build:test",
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 4442,
+      "counts": {},
+      "ok": true
+    },
+    {
+      "suite": "executor:node-test",
+      "cwd": "/Users/sharedcare/Projects/mc-companion/executor",
+      "cmd": "node --test dist/test/*/*.test.js",
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 11835,
+      "counts": {
+        "ℹ tests (\\d+)": "395",
+        "ℹ pass (\\d+)": "395",
+        "ℹ fail (\\d+)": "0"
+      },
+      "ok": true
+    },
+    {
+      "suite": "planner:pytest",
+      "cwd": "/Users/sharedcare/Projects/mc-companion/planner",
+      "cmd": ".venv/bin/python -B -m pytest tests -q -p no:cacheprovider",
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 8584,
+      "counts": {
+        "(\\d+) passed": "549",
+        "(\\d+) skipped": "3"
+      },
+      "ok": true
+    },
+    {
+      "suite": "rl:unittest",
+      "cwd": "/Users/sharedcare/Projects/mc-companion/rl",
+      "cmd": ".venv/bin/python -B -m unittest discover -s tests -v",
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 6092,
+      "counts": {
+        "Ran (\\d+) tests": "88"
+      },
+      "ok": true
+    },
+    {
+      "suite": "tools:setup-rl-server.test",
+      "cwd": "/Users/sharedcare/Projects/mc-companion",
+      "cmd": "node tools/setup-rl-server.test.mjs",
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 2115,
+      "counts": {
+        "ℹ tests (\\d+)": "9",
+        "ℹ pass (\\d+)": "9",
+        "ℹ fail (\\d+)": "0"
+      },
+      "ok": true
+    },
+    {
+      "suite": "tools:start-planner-dsh.test",
+      "cwd": "/Users/sharedcare/Projects/mc-companion",
+      "cmd": "node tools/start-planner-dsh.test.mjs",
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 605,
+      "counts": {
+        "ℹ tests (\\d+)": "10",
+        "ℹ pass (\\d+)": "10",
+        "ℹ fail (\\d+)": "0"
+      },
+      "ok": true
+    }
+  ],
+  "failedSuites": [],
+  "ok": true
+}

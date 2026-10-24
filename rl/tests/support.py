@@ -87,6 +87,7 @@ class FakeBridge:
         self.reset_queue: list[str] = []
         self.stop_status: int | None = None
         self.reset_payload: dict[str, Any] | None = None
+        self.reset_raw: bytes | None = None
         self.requests: list[dict[str, Any]] = []
         self.reset_calls = 0
         self.step_calls = 0
@@ -164,6 +165,10 @@ class FakeBridge:
             "stage": self.last_stage,
             "seed": self.last_seed,
         }
+        if self.reset_raw is not None:
+            return httpx.Response(
+                200, content=self.reset_raw, headers={"content-type": "application/json"}
+            )
         payload = {"observation": zero_obs(0).tolist(), "info": info}
         if self.reset_payload is not None:
             payload = self.reset_payload

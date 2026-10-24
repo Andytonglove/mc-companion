@@ -9,7 +9,7 @@
  *  - params schemas reject additional properties and defaults are applied to a
  *    copy, never to the caller's object.
  */
-import Ajv2020 from 'ajv/dist/2020.js';
+import { Ajv2020 } from 'ajv/dist/2020.js';
 import type { ErrorObject, ValidateFunction } from 'ajv';
 import minecraftData from 'minecraft-data';
 

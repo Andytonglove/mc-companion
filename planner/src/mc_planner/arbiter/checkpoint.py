@@ -36,6 +36,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from ..protocol import loads_strict
+
 STATE_VERSION = 1
 _REQUIRED_KEYS = ("version", "sessionId", "cursor", "commands", "outbox", "budget")
 
@@ -209,7 +211,7 @@ class CheckpointStore:
             if not text.strip():
                 raise CheckpointCorrupt("checkpoint file is empty")
             try:
-                state = json.loads(text)
+                state = loads_strict(text)
             except ValueError as exc:
                 raise CheckpointCorrupt(f"checkpoint is not valid JSON: {exc}") from exc
             return _validate_state(state)

@@ -374,8 +374,12 @@ class MinecraftEnv(gym.Env):
 
     metadata = {"render_modes": []}
     feature_names = list(FEATURE_NAMES)
+    featureNames = list(FEATURE_NAMES)
     protocol_version = PROTOCOL_VERSION
     action_nvec = list(ACTION_NVEC)
+    actionNvec = list(ACTION_NVEC)
+    observationSize = OBSERVATION_SIZE
+    observation_size = OBSERVATION_SIZE
 
     def __init__(
         self,
@@ -512,7 +516,7 @@ class MinecraftEnv(gym.Env):
             response = self._http.post(
                 "/stop", json={}, headers=self._headers(post=True)
             )
-            if response.status_code >= 400 and response.status_code != 409:
+            if response.status_code >= 400:
                 self.last_stop_error = EnvTransportError(
                     f"best-effort /stop failed with HTTP {response.status_code}"
                 )
@@ -626,7 +630,6 @@ class MinecraftEnv(gym.Env):
 
     def reset(
         self,
-        *,
         seed: int | None = None,
         options: Mapping[str, Any] | None = None,
     ) -> tuple[np.ndarray, dict[str, Any]]:
@@ -676,24 +679,36 @@ class MinecraftEnv(gym.Env):
         if response.status_code >= 400:
             raise EnvTransportError(f"POST /reset failed with HTTP {response.status_code}")
 
-        payload = _decode_json_object(response, what="reset")
-        if "observation" not in payload or "info" not in payload:
-            raise EnvProtocolError("reset response must contain observation and info")
-        obs = _validate_observation(payload["observation"])
-        info = payload["info"]
-        if not isinstance(info, dict):
-            raise EnvProtocolError("reset info must be a JSON object")
-        episode_id = info.get("episodeId")
-        if not isinstance(episode_id, str) or not episode_id:
-            raise EnvProtocolError("reset info.episodeId must be a non-empty string")
-        step_id = info.get("stepId")
-        if not _is_int(step_id) or step_id != 0:
-            raise EnvProtocolError(f"reset info.stepId must be 0, got {step_id!r}")
-        echoed_stage = info.get("stage")
-        if echoed_stage is not None and echoed_stage != stage:
-            raise EnvProtocolError(
-                f"reset info.stage mismatch: requested {stage!r}, got {echoed_stage!r}"
-            )
+        try:
+            payload = _decode_json_object(response, what="reset")
+            if "observation" not in payload or "info" not in payload:
+                raise EnvProtocolError("reset response must contain observation and info")
+            obs = _validate_observation(payload["observation"])
+            info = payload["info"]
+            if not isinstance(info, dict):
+                raise EnvProtocolError("reset info must be a JSON object")
+            episode_id = info.get("episodeId")
+            if not isinstance(episode_id, str) or not episode_id:
+                raise EnvProtocolError("reset info.episodeId must be a non-empty string")
+            step_id = info.get("stepId")
+            if not _is_int(step_id) or step_id != 0:
+                raise EnvProtocolError(f"reset info.stepId must be 0, got {step_id!r}")
+            echoed_stage = info.get("stage")
+            if echoed_stage is not None and echoed_stage != stage:
+                raise EnvProtocolError(
+                    f"reset info.stage mismatch: requested {stage!r}, got {echoed_stage!r}"
+                )
+        except EnvProtocolError:
+            # The bridge may already have started a different episode; the old
+            # local identifiers can no longer be trusted.  Keep the env usable
+            # (a later reset can recover) but require a fresh reset.
+            self._episode_id = None
+            self._last_step_id = 0
+            self._episode_stage = None
+            self._episode_seed = None
+            self._episode_finished = True
+            self._last_transition_info = None
+            raise
 
         self._episode_id = episode_id
         self._last_step_id = 0

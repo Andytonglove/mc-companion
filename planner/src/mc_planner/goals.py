@@ -325,6 +325,11 @@ class GoalSpec:
     read_only: bool = False
 
     @property
+    def original(self) -> str:
+        """Alias for the original sentence (GoalSpec.original)."""
+        return self.sentence
+
+    @property
     def has_body_target(self) -> bool:
         return any(t.kind not in ("inventory",) for t in self.targets)
 
@@ -449,7 +454,7 @@ _VERB_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("drop", re.compile(r"扔掉|丢(掉|下|弃)?|toss|drop\b")),
     ("equip", re.compile(r"装备|穿上|戴上|换上|equip|wear\b")),
     ("attack", re.compile(r"打|攻击|杀|击杀|消灭|kill|attack|fight")),
-    ("collect", re.compile(r"采集|收集|捡|拾取|collect|gather")),
+    ("collect", re.compile(r"采集|收集|捡|拾取|采(?!集|矿)|collect|gather")),
     ("mine", re.compile(r"挖(?!矿洞)|开采|采矿|mine\b|dig\b")),
     ("follow", re.compile(r"跟随|跟着|跟着我|follow|跟(?=我|着)")),
     ("go_to_host", re.compile(r"过来|靠近|来我(这里|这)|come\s+(here|to\s+me)|go\s+to\s+me")),
@@ -779,9 +784,12 @@ def _gather_matches(target: Target, skill_id: str, params: Mapping[str, Any]) ->
 def _target_matches(target: Target, skill_id: str, params: Mapping[str, Any]) -> bool:
     kind = target.kind
     if kind == "inventory":
-        return skill_id == "inventory" and (
-            target.item is None or item_matches(target.item, params.get("item"))
-        )
+        if skill_id != "inventory":
+            return False
+        # An unfiltered inventory read returns every stack, so it can answer a
+        # specific-item question; an explicit filter must agree with the target.
+        plan_item = params.get("item")
+        return plan_item is None or item_matches(target.item, plan_item)
     if kind in ("give", "drop"):
         expected = "give_item" if kind == "give" else "drop_item"
         if skill_id != expected or not item_matches(target.item, params.get("item")):
@@ -911,10 +919,19 @@ def _world_counts(data: Mapping[str, Any]) -> Mapping[str, Any]:
     return counts if isinstance(counts, Mapping) else {}
 
 
-def _check_result(target: Target, skill_id: str, result: Mapping[str, Any]) -> str | None:
+def _check_result(
+    target: Target,
+    skill_id: str,
+    result: Mapping[str, Any],
+    *,
+    host_username: str | None = None,
+) -> str | None:
     """Return ``None`` when the result proves the target, else a reason."""
     if result.get("status") != "success":
         return f"步骤状态为 {result.get('status')!r}，不是 success"
+    # An ambiguous side effect is never silently upgraded to success evidence.
+    if result.get("effectState") == "unknown":
+        return "effectState=unknown，副作用状态未知，不能确认完成"
     data = result.get("data")
     data = data if isinstance(data, Mapping) else {}
     metrics = result.get("metrics")
@@ -923,14 +940,30 @@ def _check_result(target: Target, skill_id: str, result: Mapping[str, Any]) -> s
     wanted = target.count if target.count is not None else 1
 
     if target.kind == "inventory":
-        if kind == "inventory":
-            return None
-        return "结果缺少 kind=inventory"
+        if kind != "inventory":
+            return "结果缺少 kind=inventory"
+        if target.item:
+            stacks = data.get("items")
+            if not isinstance(stacks, list):
+                stacks = st_data if isinstance((st_data := data.get("stacks")), list) else []
+            names = [
+                entry.get("name")
+                for entry in stacks
+                if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
+            ]
+            if not any(item_matches(target.item, name) for name in names):
+                return f"背包结果中没有目标物品 {target.item}"
+        return None
     if target.kind == "give":
         if kind != "delivered":
             return f"结果 kind={kind!r}，不是 delivered"
         if not item_matches(target.item, data.get("item")):
             return "交付物品与目标不一致"
+        recipient = data.get("recipient")
+        if recipient is None:
+            return "缺少 recipient，不能证明交付给了主人"
+        if host_username and isinstance(recipient, str) and recipient != host_username:
+            return f"接收人 {recipient!r} 不是主人"
         if target.all:
             count = _as_count(data, "deliveredCount", "delivered")
             return None if count is None or count > 0 else "未交付任何物品"
@@ -1076,6 +1109,7 @@ class GoalVerification:
     goal: GoalSpec
     findings: list[TargetVerification] = field(default_factory=list)
     observation_checked: bool = False
+    plan_done: bool = True
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -1086,7 +1120,8 @@ class GoalVerification:
     def complete(self) -> bool:
         """Only a fully recognised, fully verified, supported goal is complete."""
         return (
-            self.verified_targets
+            self.plan_done
+            and self.verified_targets
             and not self.goal.unresolved
             and not self.goal.unsupported
         )
@@ -1096,6 +1131,8 @@ class GoalVerification:
 
     def announcement(self) -> str:
         """Player-facing text; never claims more than was proven."""
+        if not self.plan_done:
+            return "计划未处于完成状态，不能确认原目标达成；请核对。"
         if not self.findings and not self.goal.unresolved:
             return "没有可执行的动作。"
         if self.complete:
@@ -1130,8 +1167,13 @@ def verify_goal(
 
     ``plan_status`` may be a :class:`~mc_planner.protocol.PlanStatus` or the
     raw plan record.  Only ``success`` step results with matching
-    ``result.data.kind`` evidence count.  An inventory snapshot alone never
-    proves a delivery or a new craft.
+    ``result.data.kind`` evidence count; a result with ``effectState=unknown``
+    is explicitly inconclusive.  An inventory snapshot alone never proves a
+    delivery or a new craft.
+
+    Known gap: a missing ``effectState`` is still accepted in some branches
+    (mirroring the historical implementation); the executor owns the complete
+    response contract, and section 8.4 of the spec records this limitation.
     """
     if isinstance(plan_status, Mapping):
         raw = plan_status
@@ -1144,7 +1186,16 @@ def verify_goal(
         steps = [step.raw for step in plan_status.steps]
         plan_done = plan_status.status == "done"
 
-    verification = GoalVerification(goal=goal, observation_checked=observation is not None)
+    host_username = None
+    if isinstance(observation, Mapping):
+        host = observation.get("host")
+        if isinstance(host, Mapping) and isinstance(host.get("username"), str):
+            host_username = host["username"]
+    verification = GoalVerification(
+        goal=goal,
+        observation_checked=observation is not None,
+        plan_done=plan_done,
+    )
     if not plan_done:
         verification.notes.append("计划未处于 done 状态")
     used: set[str] = set()
@@ -1167,7 +1218,7 @@ def verify_goal(
             continue
         task_id, result = match
         used.add(task_id)
-        reason = _check_result(target, "", result)
+        reason = _check_result(target, "", result, host_username=host_username)
         verification.findings.append(
             TargetVerification(target, reason is None, task_id, reason or "")
         )

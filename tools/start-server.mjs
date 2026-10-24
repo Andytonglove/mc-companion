@@ -76,13 +76,18 @@ function javaHomeFromTool(spec) {
 }
 
 /** Ordered Java executable candidates for the current platform. */
-export function candidateJavaPaths({ platform = process.platform, env = process.env } = {}) {
+export function candidateJavaPaths({ platform = process.platform, env = process.env, repoRoot = REPO_ROOT } = {}) {
   const candidates = [];
   const push = (candidatePath, source) => {
     if (typeof candidatePath === 'string' && candidatePath.length > 0) {
       candidates.push({ path: candidatePath, source });
     }
   };
+
+  // Project-pinned local toolchain (ignored by git): .tools/jdk21, either as a
+  // macOS JDK bundle or a plain POSIX JDK layout.
+  push(path.join(repoRoot, '.tools', 'jdk21', 'Contents', 'Home', 'bin', 'java'), 'project .tools/jdk21');
+  push(path.join(repoRoot, '.tools', 'jdk21', 'bin', 'java'), 'project .tools/jdk21');
 
   if (platform === 'darwin') {
     push('/opt/homebrew/opt/openjdk@21/bin/java', 'homebrew openjdk@21');
@@ -163,7 +168,12 @@ export function candidateJavaPaths({ platform = process.platform, env = process.
  * Resolve a verified Java >= 21 executable.
  * Throws (never falls back silently) when only older runtimes exist.
  */
-export function findJava({ env = process.env, platform = process.platform, minMajor = REQUIRED_JAVA_MAJOR } = {}) {
+export function findJava({
+  env = process.env,
+  platform = process.platform,
+  minMajor = REQUIRED_JAVA_MAJOR,
+  repoRoot = REPO_ROOT,
+} = {}) {
   if (env.MC_JAVA) {
     const info = probeJava(env.MC_JAVA);
     if (!info.ok) {
@@ -180,7 +190,7 @@ export function findJava({ env = process.env, platform = process.platform, minMa
 
   const seen = new Set();
   const rejected = [];
-  for (const candidate of candidateJavaPaths({ platform, env })) {
+  for (const candidate of candidateJavaPaths({ platform, env, repoRoot })) {
     if (seen.has(candidate.path)) continue;
     seen.add(candidate.path);
     if (!fs.existsSync(candidate.path)) continue;
@@ -237,7 +247,7 @@ export function isEulaAccepted(serverDir) {
  * foreground process group, and forwarding a second SIGINT could force-kill a
  * server that is saving its world during shutdown.
  */
-export function runChild(argv, cwd, { stdin = 'inherit' } = {}) {
+export function runChild(argv, cwd, { stdin = 'inherit', env = process.env } = {}) {
   return new Promise((resolve) => {
     const [command, ...args] = argv;
     let settled = false;
@@ -263,7 +273,7 @@ export function runChild(argv, cwd, { stdin = 'inherit' } = {}) {
     };
 
     try {
-      child = spawn(command, args, { cwd, stdio: [stdin, 'inherit', 'inherit'] });
+      child = spawn(command, args, { cwd, stdio: [stdin, 'inherit', 'inherit'], env });
     } catch (error) {
       process.stderr.write(`start-server: failed to launch ${command}: ${error.message}\n`);
       finish(1);
@@ -332,18 +342,18 @@ export async function startServerMain(argv = process.argv.slice(2)) {
   }
 
   const java = findJava();
-  const argv = [java.path, '-Xms1G', '-Xmx2G', '-jar', 'server.jar', 'nogui'];
+  const command = [java.path, '-Xms1G', '-Xmx2G', '-jar', 'server.jar', 'nogui'];
 
   if (options.dryRun) {
     console.log('dry-run: no process started');
     console.log(`  cwd: ${serverDir}`);
     console.log(`  java: ${java.path} (Java ${java.version}, ${java.source})`);
-    console.log(`  command: ${formatCommand(argv)}`);
+    console.log(`  command: ${formatCommand(command)}`);
     return 0;
   }
 
   console.log(`start-server: cwd=${serverDir} java=${java.path} (Java ${java.version}, ${java.source})`);
-  return runChild(argv, serverDir);
+  return runChild(command, serverDir);
 }
 
 const isMain = process.argv[1]

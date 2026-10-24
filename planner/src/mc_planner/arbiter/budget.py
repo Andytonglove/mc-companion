@@ -343,7 +343,13 @@ class BudgetLedger:
     def restore_state(self, state: Mapping[str, Any] | None) -> None:
         """Restore persisted spend; unfinished reservations become spent.
 
-        RPM and semaphore occupancy are deliberately not persisted.
+        The configured cap/window win over the checkpoint values (a user may
+        deliberately restart with a different budget).  RPM and semaphore
+        occupancy are deliberately not persisted.
+
+        Known gap: a reservation is only persisted at the next checkpoint
+        write, so a hard crash between reserve and that write loses the
+        estimate for that single attempt (the model call may still be billed).
         """
         with self._lock:
             self._entries = []
@@ -352,10 +358,8 @@ class BudgetLedger:
             self._attempts = 0
             if not isinstance(state, Mapping):
                 return
-            if is_number(state.get("windowSeconds")) and state["windowSeconds"] > 0:
-                self.window_seconds = float(state["windowSeconds"])
-            if is_number(state.get("limitUsd")) and state["limitUsd"] >= 0:
-                self.limit_usd = float(state["limitUsd"])
+            # The rolling cap and window are configuration owned by the current
+            # process/environment; only spend is restored from the checkpoint.
             if is_int(state.get("attempts")) and state["attempts"] >= 0:
                 self._attempts = int(state["attempts"])
             now = self._clock()

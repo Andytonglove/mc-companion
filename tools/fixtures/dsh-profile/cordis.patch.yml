@@ -1,0 +1,26 @@
+# Fixture patch layer for tools/start-planner-dsh.test.mjs.
+# The llm-router config is shallow-merged over the base profile: the provider
+# map is replaced wholesale while retryPolicy from the base entry survives.
+- id: llm-router
+  config:
+    providers:
+      bmb:
+        displayName: BMB Gateway (patched)
+        apiKeyEnv: BMB_API_KEY
+        api: openai-completions
+        baseURL: https://patched.example.test/v1
+        models:
+          - id: deepseek-v4.1-flash
+          - id: deepseek-v4.1-pro
+          - id: deepseek-v4.1-max
+- id: locale
+  disabled: true
+- insert:
+    - id: desktop-shell
+      name: dsh-plugin-desktop
+      config:
+        mode: compatibility
+        windowsMaterial: off
+- id: desktop-shell
+  config:
+    openBrowser: false

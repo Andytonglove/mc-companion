@@ -113,6 +113,11 @@ export function inspectServerConfig({ serverDir, templateText }) {
   if (typeof password !== 'string' || password.length === 0) {
     return { status: 'no-password', propertiesPath, actual, parsed };
   }
+  if (password.includes('${')) {
+    // A copied, unrendered template would otherwise "match" itself: the
+    // placeholder must never be accepted as a real RCON password.
+    return { status: 'placeholder-password', propertiesPath, actual, parsed };
+  }
   const expected = renderServerProperties(templateText, password);
   const drifted = normalizePropertiesText(actual) !== normalizePropertiesText(expected);
   return {
@@ -345,6 +350,9 @@ export async function checkServer({ serverDir = resolveServerDir(), templateText
   } else if (config.status === 'no-password') {
     lines.push('  properties: MISSING rcon.password (refusing to invent a replacement)');
     problems.push('properties-password');
+  } else if (config.status === 'placeholder-password') {
+    lines.push('  properties: PLACEHOLDER rcon.password (the unrendered template was copied; refusing)');
+    problems.push('properties-placeholder');
   } else {
     lines.push('  properties: missing');
     problems.push('properties');
@@ -429,6 +437,12 @@ export async function setupServer({
       + 'Restore the existing password or remove the file deliberately; the tool never invents a replacement here.',
     );
   }
+  if (configBefore.status === 'placeholder-password') {
+    throw new Error(
+      `refusing to continue: ${configBefore.propertiesPath} contains the unrendered template placeholder `
+      + '${RCON_PASSWORD} instead of a generated password. Remove the file and re-run setup to generate a real password.',
+    );
+  }
   if (configBefore.status === 'drifted') {
     if (!force) {
       throw new Error(
@@ -439,7 +453,20 @@ export async function setupServer({
     log(`setup-server: drift detected, re-rendering with --force (details: ${describeDrift(configBefore)})`);
   }
 
+  // Mark the directory as managed before any substantial write, so a failed
+  // download/copy can be retried instead of leaving a non-empty unmanaged dir.
+  const previousMarker = fs.existsSync(serverDir) ? readMarker(serverDir) : null;
   fs.mkdirSync(serverDir, { recursive: true });
+  writeMarker(serverDir, { createdAt: previousMarker?.createdAt });
+
+  const eulaPath = path.join(serverDir, 'eula.txt');
+  if (!isEulaAccepted(serverDir)) {
+    fs.writeFileSync(eulaPath, EULA_TEXT, { mode: 0o644 });
+    log('setup-server: wrote eula.txt (the operator accepted the Minecraft EULA via --accept-eula)');
+  } else {
+    log('setup-server: eula.txt already accepted');
+  }
+
   const jarPath = path.join(serverDir, 'server.jar');
 
   let jar = await verifyJar(jarPath);
@@ -474,13 +501,6 @@ export async function setupServer({
     log(`setup-server: downloaded server.jar verified (sha1 ${jar.sha1}, ${jar.size} bytes)`);
   }
 
-  if (!isEulaAccepted(serverDir)) {
-    fs.writeFileSync(path.join(serverDir, 'eula.txt'), EULA_TEXT, { mode: 0o644 });
-    log('setup-server: wrote eula.txt (the operator accepted the Minecraft EULA via --accept-eula)');
-  } else {
-    log('setup-server: eula.txt already accepted');
-  }
-
   const propertiesPath = path.join(serverDir, 'server.properties');
   if (!fs.existsSync(propertiesPath)) {
     const password = crypto.randomBytes(24).toString('base64url');
@@ -493,9 +513,6 @@ export async function setupServer({
     fs.chmodSync(propertiesPath, 0o600);
     log(`setup-server: existing server.properties kept (no drift); RCON password preserved in ${propertiesPath} (value not printed)`);
   }
-
-  const previousMarker = readMarker(serverDir);
-  writeMarker(serverDir, { createdAt: previousMarker?.createdAt });
 
   console.log([
     'setup-server: .server ready',

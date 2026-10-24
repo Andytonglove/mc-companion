@@ -1,0 +1,464 @@
+/**
+ * Trusted chat routing (AGENT_REPRODUCTION_SPEC.md section 5.3).
+ *
+ * Only a whole chat line from `HOST_PLAYER`, with `forwardChat` enabled, can
+ * authorise body work. Every other speaker may be recorded as context but is
+ * never written to the trusted command log.
+ *
+ * The route result distinguishes:
+ *  - fast rule paths that submit a task directly (`stop`, `go_to_host`,
+ *    `follow`, `collect_blocks`);
+ *  - control sentences that must go to the planner (compound sentences are NOT
+ *    truncated to a fast path; the whole sentence is logged);
+ *  - read-only `query` commands that never bump the intent revision and never
+ *    cancel the running task.
+ *
+ * Intent rules: host control commands and stops bump `intentRevision` before
+ * the command is logged, so a plan accepted under the old intent cannot keep
+ * running. A stop additionally cancels the plan and the current task via the
+ * scheduler (`reason: 'host-stop'`), after the intent bump.
+ */
+import type {
+  CancelOutcome,
+  ChatLine,
+  CommandKind,
+  Priority,
+  SchedulerPort,
+  SubmitOutcome,
+  TaskSubmission,
+  TelemetrySink,
+} from '../core/types.js';
+import { PRIORITY } from '../core/types.js';
+import { canonicalBlockName, stripNamespace } from '../skills/params.js';
+import type { ChatHistory } from './observation.js';
+
+/** Structural slice of `core/commands.ts` (the real CommandLog satisfies it). */
+export interface CommandSink {
+  append(input: {
+    kind: CommandKind;
+    text: string;
+    from: string;
+    sessionId: string;
+    intentRevision: number;
+    handledByRule?: boolean;
+  }): { id: number };
+}
+
+/** Structural slice of `core/plans.ts` needed to cancel a whole plan. */
+export interface PlanCanceller {
+  cancel(planId: string, reason?: string): { ok: boolean; reasons: string[] };
+}
+
+export interface ChatRouterDeps {
+  hostPlayer: string;
+  forwardChat: boolean;
+  scheduler: SchedulerPort;
+  commands: CommandSink;
+  plans?: PlanCanceller;
+  telemetry?: TelemetrySink;
+  log?: (message: string, extra?: Record<string, unknown>) => void;
+  chatHistory?: ChatHistory;
+  now?: () => number;
+}
+
+export interface ChatRouteResult {
+  handled: boolean;
+  trusted: boolean;
+  kind?: CommandKind;
+  rule?: string;
+  commandId?: number;
+  taskId?: string;
+  intentRevision?: number;
+}
+
+/** Whole-sentence stop words (after punctuation normalization). */
+const STOP_WORDS = new Set(['停', '停下', '停一下', '停一停', '停止', '别跟了', '站住', '待命', 'stop', 'stay']);
+
+const COME_PATTERNS = [/^过来$/, /^过来一下$/, /^快点过来$/, /^到这来$/, /^到我这来$/, /^来我这$/, /^come$/, /^come here$/, /^come to me$/];
+
+const FOLLOW_PATTERNS = [/^跟着我$/, /^跟着我走$/, /^跟随我$/, /^跟我$/, /^跟上$/, /^follow me$/, /^follow$/];
+
+const GREETING_PATTERNS = [
+  /^(你好|您好|嗨|哈喽|早上好|早安|晚上好|晚安|hi|hello|hey)(呀|啊|哦|哈)?$/,
+];
+
+const STATUS_QUERY_PATTERN =
+  /(状态|怎么样|血量|生命值|生命|饱食|饥饿|氧气|坐标|位置|在哪|在哪里|\bstatus\b|\bhealth\b|where are you|how are you)/i;
+const INVENTORY_QUERY_PATTERN = /(背包|库存|物品|有什么|有多少|带着什么|\binventory\b|what do you have|\bitems?\b)/i;
+
+/** Verbs that mean "do something to the body" (used to detect compound asks). */
+const ACTION_VERB_PATTERN =
+  /(采集|采|挖掘|挖|收集|砍|撸|打掉|杀掉|攻击|战斗|合成|制作|放置|放下|给|扔|丢|装备|穿上|跟随|跟着|过来|停止|停下|建造|盖|保护|吃|喝|种|收|collect|mine|gather|chop|dig|craft|place|give|drop|equip|follow|come|stop|build|eat|attack|kill)/gi;
+
+const COMPOUND_CONNECTOR_PATTERN = /(然后|接着|之后|并且|顺便|同时|再去|再帮|再给|然后再|and then|\bthen\b|\band\b)/i;
+
+const ZH_DIGITS: Record<string, number> = {
+  零: 0,
+  一: 1,
+  二: 2,
+  两: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+};
+
+/** Chinese block/item synonyms used by the collect fast path. */
+const BLOCK_SYNONYMS: Record<string, string> = {
+  橡木原木: 'oak_log',
+  橡木: 'oak_log',
+  原木: 'oak_log',
+  木头: 'oak_log',
+  白桦原木: 'birch_log',
+  白桦: 'birch_log',
+  云杉原木: 'spruce_log',
+  云杉: 'spruce_log',
+  丛林原木: 'jungle_log',
+  丛林: 'jungle_log',
+  金合欢原木: 'acacia_log',
+  金合欢: 'acacia_log',
+  深色橡木原木: 'dark_oak_log',
+  深色橡木: 'dark_oak_log',
+  樱花原木: 'cherry_log',
+  红树林原木: 'mangrove_log',
+  竹块: 'bamboo_block',
+  铁矿石: 'iron_ore',
+  深层铁矿石: 'deepslate_iron_ore',
+  煤矿石: 'coal_ore',
+  煤炭: 'coal_ore',
+  金矿石: 'gold_ore',
+  铜矿石: 'copper_ore',
+  钻石矿石: 'diamond_ore',
+  钻石: 'diamond_ore',
+  红石矿石: 'redstone_ore',
+  青金石矿石: 'lapis_ore',
+  绿宝石矿石: 'emerald_ore',
+  下界石英矿石: 'nether_quartz_ore',
+  远古残骸: 'ancient_debris',
+  石头: 'stone',
+  圆石: 'cobblestone',
+  泥土: 'dirt',
+  沙子: 'sand',
+  草方块: 'grass_block',
+  橡木木板: 'oak_planks',
+  木板: 'oak_planks',
+  小麦: 'wheat',
+  甘蔗: 'sugar_cane',
+  南瓜: 'pumpkin',
+  西瓜: 'melon',
+  黑曜石: 'obsidian',
+};
+
+/** Strips trailing politeness/punctuation so whole-sentence rules are exact. */
+function normalizeSentence(message: string): string {
+  return message
+    .trim()
+    .replace(/[\s]+/g, ' ')
+    .replace(/[!！。.,，~～?？、;；]+$/g, '')
+    .trim();
+}
+
+export function parseChineseInteger(raw: string): number | null {
+  const text = raw.trim();
+  if (/^\d+$/.test(text)) {
+    const value = Number(text);
+    return Number.isSafeInteger(value) ? value : null;
+  }
+  if (!/^[零一二两三四五六七八九十百]+$/.test(text)) return null;
+  let total = 0;
+  let current = 0;
+  for (const ch of text) {
+    if (ch in ZH_DIGITS) {
+      current = ZH_DIGITS[ch] ?? 0;
+    } else if (ch === '十') {
+      total += (current === 0 ? 1 : current) * 10;
+      current = 0;
+    } else if (ch === '百') {
+      total += (current === 0 ? 1 : current) * 100;
+      current = 0;
+    } else {
+      return null;
+    }
+  }
+  return total + current;
+}
+
+function countActionVerbs(message: string): number {
+  const matches = message.match(ACTION_VERB_PATTERN);
+  return matches ? matches.length : 0;
+}
+
+function isCompoundSentence(message: string): boolean {
+  const verbs = countActionVerbs(message);
+  if (verbs < 2) return false;
+  if (COMPOUND_CONNECTOR_PATTERN.test(message)) return true;
+  // Two action verbs separated by punctuation is still a compound request.
+  return /[，,；;]/.test(message);
+}
+
+interface CollectBinding {
+  block: string;
+  count: number;
+}
+
+const ZH_COLLECT_PATTERN =
+  /^(?:请|帮我|帮忙|去|快点|给我|快)?\s*(?:采集|采|挖掘|挖|收集|砍|打)\s*([0-9]+|[零一二两三四五六七八九十百]+)?\s*个?\s*([\u4e00-\u9fa5]+)\s*$/;
+const EN_COLLECT_PATTERN =
+  /^(?:please\s+)?(?:collect|mine|gather|chop|dig)\s+(\d+)?\s*([a-z0-9_]+)\s*$/i;
+
+/** Binds a complete collect sentence to `{block, count}`; count defaults to 16. */
+export function parseCollectSentence(message: string): CollectBinding | null {
+  const text = normalizeSentence(message);
+  const zh = ZH_COLLECT_PATTERN.exec(text);
+  const en = zh ? null : EN_COLLECT_PATTERN.exec(text);
+  const rawCount = zh ? zh[1] : en ? en[1] : undefined;
+  const rawName = zh ? zh[2] : en ? en[2] : undefined;
+  if (!rawName) return null;
+  let count = 16; // chat shortcut default; the skill default is count=1.
+  if (rawCount != null && rawCount.length > 0) {
+    const parsed = parseChineseInteger(rawCount);
+    if (parsed == null || parsed < 1 || parsed > 256) return null;
+    count = parsed;
+  }
+  const synonym = BLOCK_SYNONYMS[rawName];
+  const candidate = synonym ?? stripNamespace(rawName.toLowerCase());
+  const block = canonicalBlockName(candidate);
+  if (!block) return null;
+  return { block, count };
+}
+
+/** Collect tasks use the documented chat defaults (count 16, radius 48). */
+export const CHAT_COLLECT_RADIUS = 48;
+export const CHAT_FOLLOW_DISTANCE = 3;
+
+export class ChatRouter {
+  private readonly deps: ChatRouterDeps;
+  private taskSeq = 0;
+
+  constructor(deps: ChatRouterDeps) {
+    this.deps = deps;
+  }
+
+  handle(username: string, message: string, opts?: { self?: boolean }): ChatRouteResult {
+    const text = typeof message === 'string' ? message : '';
+    const from = typeof username === 'string' ? username : '';
+
+    // Every chat line may become context (including untrusted speakers), but
+    // only the trusted host path below can write the command log.
+    if (this.deps.chatHistory && text.trim().length > 0) {
+      this.deps.chatHistory.push(from, text, this.now());
+    }
+    if (opts?.self) return { handled: false, trusted: false };
+    if (!this.deps.forwardChat) return { handled: false, trusted: false };
+    if (!from || from !== this.deps.hostPlayer) return { handled: false, trusted: false };
+
+    const sentence = normalizeSentence(text);
+    if (sentence.length === 0) return { handled: false, trusted: true };
+    const lowered = sentence.toLowerCase();
+
+    if (STOP_WORDS.has(lowered)) return this.routeStop(text, from, sentence);
+
+    const hasAction = countActionVerbs(sentence) > 0;
+    const isGreeting = GREETING_PATTERNS.some((re) => re.test(lowered));
+    const isStatusQuery = STATUS_QUERY_PATTERN.test(sentence);
+    const isInventoryQuery = INVENTORY_QUERY_PATTERN.test(sentence);
+    if (!hasAction && (isGreeting || isStatusQuery || isInventoryQuery)) {
+      return this.routeQuery(text, from, isGreeting ? 'greeting' : isStatusQuery ? 'status' : 'inventory');
+    }
+    // A greeting/query that *also* contains an action verb is a control request
+    // ("你好，帮我采点木头") and goes through the planner below.
+
+    if (isCompoundSentence(sentence)) {
+      // Never truncate a compound request to a single fast-path action.
+      return this.routeControl(text, from, 'planner');
+    }
+
+    if (COME_PATTERNS.some((re) => re.test(lowered))) {
+      return this.routeFastTask(text, from, 'go_to_host', { range: 2 }, 'go_to_host');
+    }
+    if (FOLLOW_PATTERNS.some((re) => re.test(lowered))) {
+      return this.routeFastTask(text, from, 'follow', { distance: CHAT_FOLLOW_DISTANCE }, 'follow');
+    }
+    const collect = parseCollectSentence(sentence);
+    if (collect) {
+      return this.routeFastTask(
+        text,
+        from,
+        'collect_blocks',
+        { block: collect.block, count: collect.count, radius: CHAT_COLLECT_RADIUS },
+        'collect_blocks',
+      );
+    }
+    // Unrecognised trusted control sentence: bump intent first so the previous
+    // plan cannot keep running, then let the planner interpret the whole text.
+    return this.routeControl(text, from, 'planner');
+  }
+
+  private routeStop(text: string, from: string, sentence: string): ChatRouteResult {
+    const revision = this.deps.scheduler.beginIntent('host-stop', 'stop');
+    const sessionId = this.safeSessionId();
+    let cancel: CancelOutcome | null = null;
+    let planId: string | undefined;
+    try {
+      const state = this.deps.scheduler.state();
+      planId = state?.current?.planId;
+    } catch (err) {
+      this.log('chat stop: scheduler state unreadable', { error: this.errorText(err) });
+    }
+    try {
+      if (planId && this.deps.plans) {
+        const planOutcome = this.deps.plans.cancel(planId, 'host-stop');
+        if (!planOutcome.ok) this.log('chat stop: plan cancel rejected', { planId, reasons: planOutcome.reasons });
+      }
+      cancel = planId
+        ? this.deps.scheduler.cancel({ planId, reason: 'host-stop', sessionId, intentRevision: revision })
+        : this.deps.scheduler.cancel({ reason: 'host-stop', sessionId, intentRevision: revision });
+    } catch (err) {
+      this.log('chat stop: scheduler cancel failed', { error: this.errorText(err) });
+    }
+    const command = this.appendCommand('control', text, from, revision, true);
+    this.deps.telemetry?.mark('chat:stop', {
+      text: sentence,
+      planId: planId ?? null,
+      cancelled: cancel?.cancelled ?? [],
+      intentRevision: revision,
+    });
+    if (cancel && !cancel.ok) this.log('chat stop: cancel not confirmed', { reasons: cancel.reasons, stale: cancel.stale });
+    return {
+      handled: true,
+      trusted: true,
+      kind: 'control',
+      rule: 'stop',
+      commandId: command?.id,
+      intentRevision: revision,
+    };
+  }
+
+  private routeQuery(text: string, from: string, rule: string): ChatRouteResult {
+    // Queries are read-only: no intent bump, no cancellation, no task.
+    const command = this.appendCommand('query', text, from, this.safeIntentRevision(), true);
+    this.deps.telemetry?.mark('chat:query', { rule });
+    return { handled: true, trusted: true, kind: 'query', rule, commandId: command?.id };
+  }
+
+  private routeControl(text: string, from: string, rule: string): ChatRouteResult {
+    const revision = this.deps.scheduler.beginIntent('host-control', 'command');
+    const command = this.appendCommand('control', text, from, revision, false);
+    this.deps.telemetry?.mark('chat:control', { rule, intentRevision: revision });
+    return {
+      handled: true,
+      trusted: true,
+      kind: 'control',
+      rule,
+      commandId: command?.id,
+      intentRevision: revision,
+    };
+  }
+
+  private routeFastTask(
+    text: string,
+    from: string,
+    skillId: string,
+    params: Record<string, unknown>,
+    rule: string,
+  ): ChatRouteResult {
+    const revision = this.deps.scheduler.beginIntent(`host-${skillId}`, 'command');
+    const sessionId = this.safeSessionId();
+    const taskId = `chat-${skillId}-${this.now()}-${++this.taskSeq}`;
+    const submission: TaskSubmission = {
+      taskId,
+      skillId,
+      params,
+      priority: PRIORITY.Player,
+      origin: 'player',
+      sessionId,
+      intentRevision: revision,
+    };
+    let outcome: SubmitOutcome;
+    try {
+      outcome = this.deps.scheduler.submit(submission);
+    } catch (err) {
+      this.log('chat fast path submit threw', { skillId, error: this.errorText(err) });
+      outcome = { accepted: false, status: 'unavailable', reasons: [this.errorText(err)] };
+    }
+    const command = this.appendCommand('control', text, from, revision, true);
+    if (!outcome.accepted) {
+      this.deps.telemetry?.mark('chat:task-rejected', { skillId, reasons: outcome.reasons });
+      this.log('chat fast path rejected', { skillId, reasons: outcome.reasons });
+      return {
+        handled: true,
+        trusted: true,
+        kind: 'control',
+        rule: `${rule}-rejected`,
+        commandId: command?.id,
+        intentRevision: revision,
+      };
+    }
+    this.deps.telemetry?.mark('chat:task', { skillId, taskId, rule, priority: PRIORITY.Player });
+    return {
+      handled: true,
+      trusted: true,
+      kind: 'control',
+      rule,
+      commandId: command?.id,
+      taskId,
+      intentRevision: revision,
+    };
+  }
+
+  private appendCommand(
+    kind: CommandKind,
+    text: string,
+    from: string,
+    intentRevision: number,
+    handledByRule: boolean,
+  ): { id: number } | null {
+    try {
+      return this.deps.commands.append({
+        kind,
+        text,
+        from,
+        sessionId: this.safeSessionId(),
+        intentRevision,
+        handledByRule,
+      });
+    } catch (err) {
+      this.log('chat: command log append failed', { error: this.errorText(err) });
+      return null;
+    }
+  }
+
+  private safeSessionId(): string {
+    try {
+      return this.deps.scheduler.sessionId();
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  private safeIntentRevision(): number {
+    try {
+      return this.deps.scheduler.intentRevision();
+    } catch {
+      return 0;
+    }
+  }
+
+  private now(): number {
+    return this.deps.now ? this.deps.now() : Date.now();
+  }
+
+  private log(message: string, extra?: Record<string, unknown>): void {
+    this.deps.log?.(message, extra);
+  }
+
+  private errorText(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+  }
+}
+
+/** Re-exported for tests/other modules that only need the line shape. */
+export type { ChatLine };

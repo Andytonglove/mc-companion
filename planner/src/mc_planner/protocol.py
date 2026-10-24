@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -47,7 +48,7 @@ MIN_POLL_MS = 10
 MAX_POLL_MS = 1000
 LONG_POLL_MAX_MS = 1000
 
-_ITEM_RE = __import__("re").compile(r"^[a-z0-9_]{1,128}$")
+_ITEM_RE = re.compile(r"^[a-z0-9_]{1,128}$")
 _BLOCK_RE = _ITEM_RE
 
 
@@ -698,9 +699,12 @@ class PlanReceipt:
     @classmethod
     def from_response(cls, status_code: int, body: Mapping[str, Any]) -> "PlanReceipt":
         plan: PlanStatus | None = None
-        if isinstance(body, Mapping) and isinstance(body.get("planId"), str):
+        record: Mapping[str, Any] = body if isinstance(body, Mapping) else {}
+        if isinstance(record.get("plan"), Mapping):
+            record = record["plan"]  # PlanAcceptEnvelope wrapper
+        if isinstance(record.get("planId"), str):
             try:
-                plan = PlanStatus.from_wire(body)
+                plan = PlanStatus.from_wire(record)
             except ProtocolError:
                 plan = None
         enforced = body.get("enforced") if isinstance(body, Mapping) else None
@@ -1147,21 +1151,115 @@ def _load_schema(filename: str) -> dict[str, Any] | None:
     return None
 
 
+_SCHEMA_KEYWORDS = frozenset(
+    {
+        "$schema",
+        "$id",
+        "$comment",
+        "$ref",
+        "$defs",
+        "definitions",
+        "title",
+        "description",
+        "type",
+        "properties",
+        "patternProperties",
+        "additionalProperties",
+        "propertyNames",
+        "required",
+        "dependentRequired",
+        "dependentSchemas",
+        "minProperties",
+        "maxProperties",
+        "items",
+        "prefixItems",
+        "contains",
+        "minContains",
+        "maxContains",
+        "minItems",
+        "maxItems",
+        "uniqueItems",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "minLength",
+        "maxLength",
+        "pattern",
+        "format",
+        "enum",
+        "const",
+        "anyOf",
+        "oneOf",
+        "allOf",
+        "not",
+        "if",
+        "then",
+        "else",
+        "unevaluatedProperties",
+        "unevaluatedItems",
+        "default",
+        "examples",
+        "deprecated",
+        "readOnly",
+        "writeOnly",
+        "contentEncoding",
+        "contentMediaType",
+    }
+)
+_SCHEMA_MAP_OF_SCHEMAS = frozenset(
+    {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}
+)
+_SCHEMA_SINGLE = frozenset(
+    {
+        "additionalProperties",
+        "propertyNames",
+        "items",
+        "contains",
+        "not",
+        "if",
+        "then",
+        "else",
+        "unevaluatedProperties",
+        "unevaluatedItems",
+    }
+)
+_SCHEMA_LIST = frozenset({"prefixItems", "anyOf", "oneOf", "allOf"})
+
+
 def _schema_contract_issues(schema: Mapping[str, Any]) -> list[str]:
-    """Reject schema shapes we cannot validate safely (external refs/formats)."""
+    """Reject schema shapes we cannot validate safely.
+
+    External ``$ref`` values, unknown keywords and ``format`` assertions are
+    rejected (fail closed): the shared schema is the contract, and silently
+    ignoring a keyword would weaken the pre-check.
+    """
     issues: list[str] = []
 
     def walk(node: Any) -> None:
-        if isinstance(node, Mapping):
-            for key, value in node.items():
-                if key == "$ref" and isinstance(value, str) and not value.startswith("#/"):
+        if not isinstance(node, Mapping):
+            return
+        for key, value in node.items():
+            if key == "$ref":
+                if isinstance(value, str) and not value.startswith("#/"):
                     issues.append(f"external $ref rejected: {value}")
-                elif key == "format" and value not in (None, ""):
-                    issues.append(f"unsupported format keyword rejected: {value}")
-                walk(value)
-        elif isinstance(node, list):
-            for item in node:
-                walk(item)
+                continue
+            if key not in _SCHEMA_KEYWORDS:
+                issues.append(f"unknown schema keyword rejected: {key}")
+                continue
+            if key == "format" and value not in (None, ""):
+                issues.append(f"unsupported format keyword rejected: {value}")
+                continue
+            if key in _SCHEMA_MAP_OF_SCHEMAS and isinstance(value, Mapping):
+                for sub in value.values():
+                    walk(sub)
+            elif key in _SCHEMA_SINGLE:
+                if isinstance(value, Mapping):
+                    walk(value)
+            elif key in _SCHEMA_LIST and isinstance(value, list):
+                for sub in value:
+                    walk(sub)
 
     walk(schema)
     return issues
@@ -1348,7 +1446,12 @@ def _jsonschema_errors(schema: Mapping[str, Any], payload: Any) -> list[str]:
 
 
 def validate_plan_semantics(payload: Mapping[str, Any]) -> list[str]:
-    """Semantic rules the shared cases mark as ``check=semantic|both``."""
+    """Semantic rules the shared cases mark as ``check=semantic|both``.
+
+    Python enforces taskId uniqueness *inside* the plan.  It cannot know the
+    executor's ledger of previously used action ids, so "must not reuse a known
+    action id" remains the Node side's authoritative check.
+    """
     errors: list[str] = []
     steps = payload.get("steps")
     if not isinstance(steps, list):

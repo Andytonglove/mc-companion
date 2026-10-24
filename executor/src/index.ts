@@ -1,0 +1,409 @@
+/**
+ * Production wiring for the mc-companion executor (spec sections 3.2, 5.2,
+ * 5.3, 5.4 and 13.2).
+ *
+ * This is the only module that imports the concrete `TaskScheduler`,
+ * `PlanExecutor` and `CommandLog`; every other runtime module depends on the
+ * `SchedulerPort` interface so it can be tested with a fake scheduler.
+ *
+ * Startup order: config (fail closed, all problems) -> mineflayer bot ->
+ * plugins -> telemetry/metrics/self-flags -> ledger/commands -> scheduler ->
+ * plans -> chat router -> reflex -> planner bridge. SIGINT/SIGTERM stops the
+ * bridge and reflex engine, cancels work and quits the bot; boot or config
+ * failure exits non-zero. Secrets are never logged.
+ */
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+import mineflayer from 'mineflayer';
+import type { Bot } from 'mineflayer';
+import { ConfigError, loadConfig, type ExecutorConfig } from './config.js';
+import { loadPlugins } from './plugins.js';
+import { buildObservation, ChatHistory } from './core/observation.js';
+import { ChatRouter } from './core/chatRouter.js';
+import { CommandLog, isClaimAuthoritativeForPlan } from './core/commands.js';
+import { TaskLedger } from './core/ledger.js';
+import { Metrics } from './core/metrics.js';
+import { PlanExecutor, PlanLedger } from './core/plans.js';
+import { TaskScheduler } from './core/scheduler.js';
+import { SelfFlags } from './core/selfFlags.js';
+import { Telemetry } from './core/telemetry.js';
+import type { CurrentTaskSnapshot, SkillContext, SkillDefinition } from './core/types.js';
+import { REFLEX_SKILLS_BY_ID, ReflexEngine } from './reflex/modes.js';
+import { createPlannerBridge } from './bridge/plannerBridge.js';
+import { getSkill, SKILLS } from './skills/registry.js';
+
+type LogLevel = ExecutorConfig['logLevel'];
+type LogFn = (message: string, extra?: Record<string, unknown>) => void;
+
+const LEVEL_ORDER: Record<LogLevel, number> = { debug: 0, info: 1, warn: 2 };
+
+function makeLogger(level: LogLevel): { log: LogFn; debug: LogFn; warn: LogFn } {
+  const threshold = LEVEL_ORDER[level];
+  const emit = (severity: LogLevel, message: string, extra?: Record<string, unknown>): void => {
+    if (LEVEL_ORDER[severity] < threshold) return;
+    console.log(JSON.stringify({ ts: new Date().toISOString(), level: severity, message, ...(extra ?? {}) }));
+  };
+  return {
+    log: (message, extra) => emit('info', message, extra),
+    debug: (message, extra) => emit('debug', message, extra),
+    warn: (message, extra) => emit('warn', message, extra),
+  };
+}
+
+/** True only when every plugin that can own the body reports itself idle. */
+export function pluginsIdle(bot: Bot): boolean {
+  try {
+    const anyBot = bot as any;
+    const pathfinder = anyBot.pathfinder;
+    if (!pathfinder) return false;
+    if (pathfinder.isMoving?.() === true) return false;
+    if (pathfinder.isMining?.() === true) return false;
+    if (pathfinder.isBuilding?.() === true) return false;
+    if (pathfinder.goal != null) return false;
+    if (anyBot.targetDigBlock != null) return false;
+    if (anyBot.pvp?.target != null) return false;
+    if (anyBot.collectBlock?.collecting != null) return false;
+    if ((anyBot.collectBlock?.targets?.length ?? 0) > 0) return false;
+    return true;
+  } catch {
+    // Reading plugin state failed: report "not idle" rather than guessing.
+    return false;
+  }
+}
+
+export interface ExecutorRuntime {
+  bot: Bot;
+  scheduler: TaskScheduler;
+  chatRouter: ChatRouter;
+  reflex: ReflexEngine;
+  bridge: { close(): Promise<void>; url(): string };
+  shutdown(signal: string): Promise<void>;
+}
+
+/** Wires the full executor. Exported so a test/dev entry point can reuse it. */
+export async function startExecutor(config: ExecutorConfig = loadConfig()): Promise<ExecutorRuntime> {
+  const { log, debug, warn } = makeLogger(config.logLevel);
+  log('executor starting', {
+    mc: {
+      host: config.mc.host,
+      port: config.mc.port,
+      version: config.mc.version || 'auto',
+      username: config.mc.username,
+      auth: config.mc.auth,
+    },
+    hostPlayer: config.hostPlayer,
+    bridge: config.bridge,
+    forwardChat: config.forwardChat,
+  });
+
+  const bot = mineflayer.createBot({
+    host: config.mc.host,
+    port: config.mc.port,
+    version: config.mc.version || undefined,
+    username: config.mc.username,
+    auth: config.mc.auth,
+  });
+
+  bot.on('error', (err: Error) => warn('bot error', { error: err.message }));
+  bot.on('kicked', (reason: unknown) => warn('bot kicked', { reason: String(reason) }));
+  bot.on('end', (reason: unknown) => warn('bot connection ended', { reason: String(reason) }));
+
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    const timer = setTimeout(() => rejectPromise(new Error('bot spawn timed out after 30000ms')), 30000);
+    timer.unref?.();
+    bot.once('spawn', () => {
+      clearTimeout(timer);
+      resolvePromise();
+    });
+    bot.once('error', (err: Error) => {
+      clearTimeout(timer);
+      rejectPromise(err);
+    });
+    bot.once('end', () => {
+      clearTimeout(timer);
+      rejectPromise(new Error('bot connection ended before spawn'));
+    });
+  });
+  log('bot spawned', { username: bot.username, version: (bot as any).version });
+
+  const pluginReport = await loadPlugins(bot, { log });
+  log('plugin report', { ...pluginReport });
+
+  const chatHistory = new ChatHistory();
+  const selfFlags = new SelfFlags();
+  const metrics = new Metrics();
+  let scheduler!: TaskScheduler;
+  let shuttingDown = false;
+
+  const telemetry = new Telemetry({
+    runId: `executor-${process.pid}-${randomUUID()}`,
+    sessionId: () => {
+      try {
+        return scheduler ? scheduler.sessionId() : 'booting';
+      } catch {
+        return 'unknown';
+      }
+    },
+    maxPerKind: 5000,
+  });
+
+  const observation = () =>
+    buildObservation(bot, {
+      hostPlayer: config.hostPlayer,
+      sessionId: () => {
+        try {
+          return scheduler ? scheduler.sessionId() : 'booting';
+        } catch {
+          return 'unknown';
+        }
+      },
+      chat: chatHistory,
+      currentTask: (): CurrentTaskSnapshot | null => {
+        try {
+          const current = scheduler.state().current;
+          if (!current) return null;
+          return {
+            taskId: current.taskId,
+            skillId: current.skillId,
+            startedAt: current.startedAt,
+            priority: current.priority,
+            origin: current.origin,
+          };
+        } catch {
+          return null;
+        }
+      },
+      log: (message, extra) => debug(message, extra),
+    });
+
+  selfFlags.set('onFire', observation().bot.onFire);
+  selfFlags.set('movementAllowed', true);
+
+  const ledger = new TaskLedger();
+  const commandLog = new CommandLog({
+    capacity: 1000,
+    sessionId: () => {
+      try {
+        return scheduler ? scheduler.sessionId() : 'booting';
+      } catch {
+        return 'unknown';
+      }
+    },
+    intentRevision: () => {
+      try {
+        return scheduler ? scheduler.intentRevision() : 0;
+      } catch {
+        return 0;
+      }
+    },
+  });
+
+  // The registry lookup is authoritative for the public thirteen and the RL
+  // skill; the internal reflex skills are appended so reflex tasks can take
+  // body ownership. Passing plain `getSkill` alone would reject them.
+  const skillLookup = (id: string): SkillDefinition<any> | undefined => getSkill(id) ?? REFLEX_SKILLS_BY_ID.get(id);
+  scheduler = new TaskScheduler({
+    bot,
+    hostPlayer: config.hostPlayer,
+    observation,
+    telemetry,
+    log: (message, extra) => log(message, extra),
+    ledger,
+    cleanupMs: 200,
+    idleCheck: () => pluginsIdle(bot),
+    skillLookup,
+  });
+
+  const planLedger = new PlanLedger();
+  const plans = new PlanExecutor({
+    scheduler,
+    ledger: planLedger,
+    skillLookup: getSkill,
+    claimLookup: (commandId: number) => {
+      const record = commandLog.get(commandId);
+      const ok = record != null && isClaimAuthoritativeForPlan(record) && record.status === 'claimed';
+      return { ok, ...(record ? { kind: record.kind } : {}) };
+    },
+    log: (message, extra) => log(message, extra as Record<string, unknown> | undefined),
+  });
+
+  const skillContext = (): SkillContext => ({
+    bot,
+    hostPlayer: config.hostPlayer,
+    shared: new Map<string, unknown>(),
+    observation,
+    ownership: scheduler.ownership,
+    log: (message, extra) => log(message, extra),
+    telemetry,
+    track: <T>(promise: Promise<T>, label?: string): Promise<T> => scheduler.trackOperation(promise, label),
+  });
+
+  const chatRouter = new ChatRouter({
+    hostPlayer: config.hostPlayer,
+    forwardChat: config.forwardChat,
+    scheduler,
+    commands: commandLog,
+    plans,
+    telemetry,
+    log: (message, extra) => log(message, extra),
+    chatHistory,
+  });
+
+  // Event markers must be observed before the reflex engine evaluates them.
+  // ReflexEngine subscribes afterwards, so its listeners run second.
+  const markerEvents = ['entityHurt', 'health', 'death', 'respawn', 'breath'] as const;
+  for (const event of markerEvents) {
+    bot.on(event, (...args: any[]) => {
+      telemetry.mark('event:raw', {
+        event,
+        sessionId: (() => {
+          try {
+            return scheduler.sessionId();
+          } catch {
+            return 'unknown';
+          }
+        })(),
+        args: args.length,
+      });
+    });
+  }
+
+  const reflex = new ReflexEngine({
+    bot,
+    scheduler,
+    hostPlayer: config.hostPlayer,
+    telemetry,
+    log: (message, extra) => log(message, extra),
+    movementAllowed: () => selfFlags.get('movementAllowed') !== false,
+  });
+
+  // New owner sessions on death/respawn/disconnect: old writes must be rejected
+  // and actions must not be resumed automatically after a reconnect.
+  bot.on('death', () => {
+    try {
+      const sessionId = scheduler.beginSession('death');
+      log('session rotated on death', { sessionId });
+    } catch (err) {
+      warn('session rotation failed', { error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  bot.on('respawn', () => {
+    try {
+      const sessionId = scheduler.beginSession('respawn');
+      log('session rotated on respawn', { sessionId });
+    } catch (err) {
+      warn('session rotation failed', { error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  bot.on('chat', (username: string, message: string, ...rest: any[]) => {
+    if (typeof username !== 'string' || typeof message !== 'string') return;
+    const translate = typeof rest[0] === 'string' ? rest[0] : undefined;
+    if (translate != null && translate !== 'chat.type.text' && translate !== 'chat.type.announcement') {
+      // System/whisper chat is context, not a trusted command route.
+      chatHistory.push(username, message);
+      return;
+    }
+    try {
+      chatRouter.handle(username, message, { self: username === bot.username });
+    } catch (err) {
+      warn('chat routing failed', { error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  const bridge = createPlannerBridge({
+    host: config.bridge.host,
+    port: config.bridge.port,
+    scheduler,
+    plans,
+    commands: commandLog,
+    observation,
+    skills: () => [...SKILLS],
+    say: async (text: string) => {
+      try {
+        bot.chat(text);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, code: 'say_failed', reasons: [err instanceof Error ? err.message : String(err)] };
+      }
+    },
+    metrics,
+    telemetry,
+    ledger: scheduler.results,
+    faults: () => scheduler.state().faults,
+    skillContext,
+    hostPlayer: config.hostPlayer,
+    log: (message, extra) => log(message, extra),
+  });
+
+  const bound = await bridge.listen();
+  // Test-only seam for isolated skill acceptance: reflexes legitimately preempt
+  // close-range hostile combat at priority 0, which would make a deterministic
+  // attack_mob plan report `preempted`. Production runs never set this.
+  const reflexDisabled = process.env.MC_DISABLE_REFLEX === '1';
+  if (reflexDisabled) {
+    warn('reflex engine disabled by MC_DISABLE_REFLEX=1 (test-only seam)');
+  } else {
+    reflex.start();
+  }
+  log('executor listening', {
+    url: bound.url,
+    sessionId: scheduler.sessionId(),
+    skills: SKILLS.length,
+    reflex: !reflexDisabled,
+  });
+
+  const shutdown = async (signal: string): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    log('executor shutting down', { signal });
+    reflex.stop();
+    try {
+      await bridge.close();
+    } catch (err) {
+      warn('bridge close failed', { error: err instanceof Error ? err.message : String(err) });
+    }
+    try {
+      scheduler.cancel({ reason: `shutdown:${signal}` });
+    } catch (err) {
+      warn('scheduler cancel failed', { error: err instanceof Error ? err.message : String(err) });
+    }
+    try {
+      bot.quit(signal);
+    } catch {
+      // ignore
+    }
+  };
+
+  return { bot, scheduler, chatRouter, reflex, bridge, shutdown };
+}
+
+const modulePath = fileURLToPath(import.meta.url);
+const invokedPath = process.argv[1] ? resolve(process.argv[1]) : '';
+if (invokedPath === modulePath) {
+  void (async () => {
+    try {
+      const runtime = await startExecutor();
+      const stop = (signal: string): void => {
+        void runtime.shutdown(signal).then(() => process.exit(0));
+      };
+      process.once('SIGINT', () => stop('SIGINT'));
+      process.once('SIGTERM', () => stop('SIGTERM'));
+    } catch (err) {
+      if (err instanceof ConfigError) {
+        console.error(JSON.stringify({ ts: new Date().toISOString(), level: 'error', message: 'configuration invalid', problems: err.problems }));
+      } else {
+        console.error(
+          JSON.stringify({
+            ts: new Date().toISOString(),
+            level: 'error',
+            message: 'executor failed to start',
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
+      process.exit(1);
+    }
+  })();
+}

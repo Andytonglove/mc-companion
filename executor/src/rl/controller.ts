@@ -1,0 +1,1488 @@
+/**
+ * RL episode controller (AGENT_REPRODUCTION_SPEC.md sections 10.2, 10.3, 10.4,
+ * 10.5 and 10.6).
+ *
+ * Hard rules implemented here:
+ *  - reset kills only `mc_rl_target` entities and arena items, respawns
+ *    explicitly (never relies on auto-respawn), gives/equips the fixed kit and
+ *    fails instead of returning a fake observation when equipment, the unique
+ *    target or the authoritative target health cannot be confirmed;
+ *  - the episode takes body ownership through the scheduler task
+ *    `rl_combat_episode`; only after that does reset return;
+ *  - a step applies look deltas, held movement, shield and at most one legal
+ *    attack, then waits at least `RL_ACTION_TICKS` real physics ticks with a 5 s
+ *    watchdog and clears controls/shield in `finally`;
+ *  - only the most recent step response is cached; duplicate (episode, step,
+ *    action) replays return the cached response without touching the body,
+ *    conflicting/out-of-order requests are 409 and never stop the live episode;
+ *  - termination priority: kill > death > out-of-arena > target-lost
+ *    (truncated) > 400 ticks / 60 s wall clock (timeout).
+ *
+ * Documented gaps kept deliberately (section 15.1):
+ *  - the 32-dim `shieldActive` feature is usually 0 because controls are
+ *    cleared before the observation is taken;
+ *  - `attackIssued` is not explicitly reset by reset and may carry over from
+ *    the previous episode;
+ *  - damage attribution is coarse: UUID health deltas plus a recent legal
+ *    attack, not a server killer event;
+ *  - the HTTP owner has no TTL and a failed reset can leave it held.
+ */
+import type { Bot } from 'mineflayer';
+import type { SchedulerPort, SubmitOutcome, TaskSubmission } from '../core/types.js';
+import { PRIORITY } from '../core/types.js';
+import {
+  RL_ACTION_NVEC,
+  RL_ACTION_TICKS,
+  RL_ACTION_TICK_MODE,
+  RL_FEATURE_NAMES,
+  RL_OBSERVATION_SIZE,
+  RL_PROTOCOL_VERSION,
+  validateAction,
+  type RlStage,
+} from './contract.js';
+import {
+  EpisodeChannel,
+  RL_EPISODE_SKILL_ID,
+  aimBody,
+  discardPendingEpisodeChannel,
+  registerPendingEpisodeChannel,
+  releaseRlBody,
+  RlChannelError,
+} from './episodeSkill.js';
+import type { RconPort } from './rcon.js';
+import { appendFileSync } from 'node:fs';
+
+export const RL_TRAINING_SERVER = { host: '127.0.0.1', port: 25567 } as const;
+export const RL_TRAINING_RCON = { host: '127.0.0.1', port: 25576 } as const;
+export const RL_MAX_EPISODE_TICKS = 400;
+export const RL_MAX_EPISODE_WALL_MS = 60000;
+export const RL_OWNERSHIP_TIMEOUT_MS = 5000;
+export const RL_ATTACK_RANGE = 3.2;
+export const RL_ATTACK_YAW_TOLERANCE = 0.22;
+export const RL_ATTACK_PITCH_TOLERANCE = 0.5;
+export const RL_ATTACK_COOLDOWN_TICKS = 13;
+export const RL_ATTACK_ATTRIBUTION_TICKS = 40;
+export const RL_ARENA_LIMIT_XZ = 10;
+export const RL_ARENA_MIN_Y = 79.5;
+export const RL_ARENA_MAX_Y = 81;
+export const RL_JOURNAL_CAPACITY = 10000;
+export const RL_EQUIPMENT_NAMES = ['iron_sword', 'shield', 'iron_chestplate'] as const;
+
+export interface RlRconTarget {
+  host: string;
+  port: number;
+  /** Never logged, never placed in error messages. */
+  password: string;
+}
+
+export interface RlControllerDeps {
+  bot: Bot;
+  scheduler: SchedulerPort;
+  rcon: RconPort;
+  rconTarget?: Partial<RlRconTarget>;
+  playerName?: string;
+  log?: (message: string, extra?: Record<string, unknown>) => void;
+  now?: () => number;
+  /** Optional append target for terminal episode journal lines. */
+  journalPath?: string;
+  server?: { host: string; port: number };
+  tickSource?: () => number;
+  spawnTimeoutMs?: number;
+  ownershipTimeoutMs?: number;
+  maxEpisodeWallMs?: number;
+}
+
+export class RlRequestError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly reasons: string[];
+
+  constructor(status: number, code: string, message: string, reasons: string[] = []) {
+    super(message);
+    this.name = 'RlRequestError';
+    this.status = status;
+    this.code = code;
+    this.reasons = reasons.length > 0 ? reasons : [message];
+  }
+}
+
+export class RlConflictError extends RlRequestError {
+  constructor(message: string, reasons: string[] = []) {
+    super(409, 'conflict', message, reasons);
+    this.name = 'RlConflictError';
+  }
+}
+
+export class RlUnavailableError extends RlRequestError {
+  constructor(message: string) {
+    super(503, 'unavailable', message);
+    this.name = 'RlUnavailableError';
+  }
+}
+
+export class RlTransportError extends RlRequestError {
+  constructor(message: string) {
+    super(500, 'transport', message);
+    this.name = 'RlTransportError';
+  }
+}
+
+export class RlBadRequestError extends RlRequestError {
+  constructor(message: string, reasons: string[] = []) {
+    super(400, 'invalid', message, reasons);
+    this.name = 'RlBadRequestError';
+  }
+}
+
+export interface ResetRequest {
+  seed?: number;
+  stage?: RlStage;
+  clientId: string;
+}
+
+export interface StepRequest {
+  episodeId: string;
+  stepId: number;
+  action: number[];
+  clientId: string;
+}
+
+export interface RlInfo {
+  episodeId: string;
+  stepId: number;
+  stage: RlStage;
+  seed: number;
+  rewardComponents: Record<string, number>;
+  controlTicks: number;
+  death: boolean;
+  killConfirmed: boolean;
+  featureNames: readonly string[];
+  episodeTicks: number;
+  terminated: boolean;
+  truncated: boolean;
+  reason: string | null;
+  selfHealth: number;
+  targetHealth: number;
+  outOfArena: boolean;
+  invalidAttack: boolean;
+}
+
+export interface RlResetResponse {
+  observation: number[];
+  info: RlInfo;
+}
+
+export interface RlStepResponse {
+  observation: number[];
+  reward: number;
+  terminated: boolean;
+  truncated: boolean;
+  info: RlInfo;
+}
+
+export interface RlHealth {
+  protocolVersion: string;
+  ready: boolean;
+  fullReady: boolean;
+  observationSize: number;
+  actionNvec: readonly number[];
+  actionTicks: number;
+  actionTickMode: string;
+  featureNames: readonly string[];
+  ownerActive: boolean;
+  server: { host: string; port: number };
+  isolated: boolean;
+  reason: string | null;
+}
+
+export interface RlJournalRecord {
+  episodeId: string;
+  stepId: number;
+  seed: number;
+  stage: RlStage;
+  reward: number;
+  terminated: boolean;
+  truncated: boolean;
+  reason: string | null;
+  at: number;
+}
+
+interface TargetSnapshot {
+  x: number;
+  y: number;
+  z: number;
+}
+
+interface EpisodeState {
+  episodeId: string;
+  serial: number;
+  seed: number;
+  stage: RlStage;
+  clientId: string;
+  taskId: string;
+  channel: EpisodeChannel;
+  targetUuid: string;
+  targetEntityId: number;
+  targetHeight: number;
+  targetLastPos: TargetSnapshot;
+  stepId: number;
+  episodeTicks: number;
+  startedAt: number;
+  lastAttackTick: number;
+  lastLegalAttackTick: number;
+  attackedTarget: boolean;
+  targetDead: boolean;
+  targetGone: boolean;
+  killConfirmed: boolean;
+  selfHealth: number;
+  targetHealth: number;
+  lastSelfDamage: number;
+  lastTargetDamage: number;
+  oldDistance: number;
+  died: boolean;
+  outOfArena: boolean;
+  terminal: boolean;
+  terminalReason: string | null;
+  shieldActive: boolean;
+  controlTicks: number;
+}
+
+interface CachedStep {
+  episodeId: string;
+  stepId: number;
+  actionKey: string;
+  response: RlStepResponse;
+}
+
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
+/** LCG from spec 10.2: state = 1664525*state + 1013904223 (low 32 bits). */
+export function createLcg(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (1664525 * state + 1013904223) >>> 0;
+    return state / 2 ** 32;
+  };
+}
+
+export interface LcgSpawn {
+  x: number;
+  z: number;
+  y: 80;
+  r1: number;
+  r2: number;
+  r3: number;
+  theta: number;
+  range: number;
+}
+
+/** Deterministic spawn geometry, rounded to four decimals at y=80. */
+export function lcgSpawn(seed: number): LcgSpawn {
+  const next = createLcg(seed);
+  const r1 = next();
+  const r2 = next();
+  const r3 = next();
+  const theta = (2 * r1 - 1) * Math.PI;
+  const range = 2.5 + 1.5 * r2;
+  return {
+    x: round4(0.5 - Math.sin(theta) * range),
+    z: round4(0.5 - Math.cos(theta) * range),
+    y: 80,
+    r1,
+    r2,
+    r3,
+    theta,
+    range,
+  };
+}
+
+function finiteOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function wrapPi(angle: number): number {
+  let value = angle;
+  while (value > Math.PI) value -= 2 * Math.PI;
+  while (value < -Math.PI) value += 2 * Math.PI;
+  return value;
+}
+
+function bareName(item: any): string | null {
+  if (!item || typeof item.name !== 'string') return null;
+  return item.name.startsWith('minecraft:') ? item.name.slice('minecraft:'.length) : item.name;
+}
+
+function actionKey(action: readonly number[]): string {
+  return action.join(',');
+}
+
+function cloneResponse<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+export function parseUuid(text: string): string | null {
+  const match = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/.exec(text);
+  return match ? match[0].toLowerCase() : null;
+}
+
+export function parseHealthText(text: string): number | null {
+  const labeled = /Health:\s*(-?\d+(?:\.\d+)?)/i.exec(text);
+  if (labeled) {
+    const value = Number(labeled[1]);
+    return Number.isFinite(value) ? value : null;
+  }
+  const bare = /(-?\d+(?:\.\d+)?)f?\s*$/.exec(text.trim());
+  if (bare) {
+    const value = Number(bare[1]);
+    return Number.isFinite(value) ? value : null;
+  }
+  return null;
+}
+
+export function parsePositionText(text: string): TargetSnapshot | null {
+  // `data get entity <uuid> Pos` answers with the bare list
+  // `[x d, y d, z d]`; accept an explicit `Pos:` prefix as well.
+  const match =
+    /Pos:\s*\[\s*(-?\d+(?:\.\d+)?)d?,\s*(-?\d+(?:\.\d+)?)d?,\s*(-?\d+(?:\.\d+)?)d?\s*\]/i.exec(text) ??
+    /\[\s*(-?\d+(?:\.\d+)?)d?,\s*(-?\d+(?:\.\d+)?)d?,\s*(-?\d+(?:\.\d+)?)d?\s*\]/i.exec(text);
+  if (!match) return null;
+  const x = Number(match[1]);
+  const y = Number(match[2]);
+  const z = Number(match[3]);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+  return { x, y, z };
+}
+
+export class RlEpisodeController {
+  private readonly deps: RlControllerDeps;
+  private readonly now: () => number;
+  private readonly playerName: string;
+  private readonly ownershipTimeoutMs: number;
+  private readonly spawnTimeoutMs: number;
+  private readonly maxEpisodeWallMs: number;
+  private readonly rconTarget: RlRconTarget;
+
+  private ownerClientId: string | null = null;
+  private episode: EpisodeState | null = null;
+  private cache: CachedStep | null = null;
+  private busy = false;
+  private serial = 0;
+
+  /**
+   * Deliberately NOT reset by `reset()`: section 10.3 documents that the
+   * `attackIssued` feature can carry over from the previous episode. A step
+   * clears it before issuing a new action.
+   */
+  private actionIssued = false;
+
+  private physicsTicks = 0;
+  private diedSinceReset = false;
+  private readonly journal: RlJournalRecord[] = [];
+  private readonly journalIds = new Set<string>();
+  private readonly unsubscribers: Array<() => void> = [];
+  private visibleFallbackWarned = false;
+
+  constructor(deps: RlControllerDeps) {
+    this.deps = deps;
+    this.now = deps.now ?? Date.now;
+    this.playerName = deps.playerName ?? deps.bot.username ?? 'RLFighter';
+    this.ownershipTimeoutMs = deps.ownershipTimeoutMs ?? RL_OWNERSHIP_TIMEOUT_MS;
+    this.spawnTimeoutMs = deps.spawnTimeoutMs ?? 10000;
+    this.maxEpisodeWallMs = deps.maxEpisodeWallMs ?? RL_MAX_EPISODE_WALL_MS;
+    this.rconTarget = {
+      host: deps.rconTarget?.host ?? RL_TRAINING_RCON.host,
+      port: deps.rconTarget?.port ?? RL_TRAINING_RCON.port,
+      password: deps.rconTarget?.password ?? '',
+    };
+    this.subscribeBody();
+  }
+
+  // -------------------------------------------------------------------------
+  // Public API
+  // -------------------------------------------------------------------------
+
+  async reset(req: ResetRequest): Promise<RlResetResponse> {
+    return this.withMutation(async () => {
+      const readiness = this.readiness();
+      if (!readiness.ready) throw new RlUnavailableError(readiness.reason ?? 'rl bridge not ready');
+      if (this.ownerClientId && this.ownerClientId !== req.clientId) {
+        throw new RlConflictError('training session is owned by another client');
+      }
+      // Documented gap: a failed reset may leave the HTTP owner held; only a
+      // matching-client stop (or a restart) releases it.
+      this.ownerClientId = req.clientId;
+
+      await this.stopEpisode('reset');
+      this.cache = null;
+
+      const seed = req.seed ?? 42;
+      const stage: RlStage = req.stage ?? 'stationary';
+      if (!Number.isSafeInteger(seed) || seed < 0) throw new RlBadRequestError('seed must be a non-negative safe integer');
+      const spawn = lcgSpawn(seed);
+
+      // 1) Kill only RL-tagged targets and arena items; never touch the rest of
+      //    the world.
+      await this.rcon(`kill @e[tag=mc_rl_target]`);
+      await this.rcon(`kill @e[type=minecraft:item,x=-12,y=79,z=-12,dx=24,dy=5,dz=24]`);
+
+      // 2) Explicit respawn only when the body is dead/invalid. Auto-respawn is
+      //    disabled for the training bot so the death latch survives.
+      const entityInvalid = (this.bot as any).entity == null || (this.bot as any).entity?.isValid === false;
+      const healthNow = finiteOr((this.bot as any).health, 0);
+      if (healthNow <= 0 || this.diedSinceReset || entityInvalid) {
+        await this.respawnExplicit();
+      }
+
+      // 3) Fix the player state.
+      await this.rcon(`effect clear ${this.playerName}`);
+      await this.rcon(`gamemode survival ${this.playerName}`);
+      await this.rcon(`tp ${this.playerName} 0.5 80 0.5`);
+      await this.rcon(`effect give ${this.playerName} minecraft:instant_health 1 10 true`);
+      await this.rcon(`effect give ${this.playerName} minecraft:saturation 1 10 true`);
+      await this.rcon(`clear ${this.playerName}`);
+      for (const item of RL_EQUIPMENT_NAMES) {
+        await this.rcon(`give ${this.playerName} minecraft:${item} 1`);
+      }
+      await this.waitForInventory(RL_EQUIPMENT_NAMES);
+      await this.waitTicks(1);
+      await this.waitForTeleport();
+      await this.equipPlayer();
+
+      // 4) Summon exactly one tagged zombie at the deterministic point.
+      const known = new Set(Object.keys((this.bot as any).entities ?? {}).map((id) => Number(id)));
+      const noai = stage === 'stationary' ? ',NoAI:1b' : '';
+      await this.rcon(
+        `summon minecraft:zombie ${spawn.x} 80 ${spawn.z} ` +
+          `{Tags:["mc_rl_target"],PersistenceRequired:1b,Silent:1b${noai},DeathLootTable:"minecraft:empty"}`,
+      );
+      await this.waitTicks(3);
+      const target = this.adoptTarget(known, spawn);
+      const targetAudit = await this.rcon(
+        `data get entity @e[type=minecraft:zombie,tag=mc_rl_target,limit=1] UUID`,
+      );
+      const targetUuid = parseUuid(targetAudit);
+      if (!targetUuid) throw new RlConflictError('target uuid unconfirmed');
+      const posText = await this.rcon(`data get entity ${targetUuid} Pos`);
+      const targetPos = parsePositionText(posText);
+      if (!targetPos || Math.hypot(targetPos.x - spawn.x, targetPos.y - 80, targetPos.z - spawn.z) > 1.5) {
+        throw new RlConflictError('target position unconfirmed');
+      }
+
+      // 5) Equip the target and confirm the equipment via RCON.
+      await this.rcon(`item replace entity ${targetUuid} weapon.mainhand with minecraft:iron_sword`);
+      await this.rcon(`item replace entity ${targetUuid} weapon.offhand with minecraft:shield`);
+      await this.rcon(`item replace entity ${targetUuid} armor.chest with minecraft:iron_chestplate`);
+      const targetEquipment = await this.rcon(`data get entity ${targetUuid} equipment`);
+      if (!targetEquipment.includes('iron_sword') || !targetEquipment.includes('shield')) {
+        throw new RlConflictError('target equipment unconfirmed');
+      }
+      // 6) Initial look: idealYaw +- pi/3 around the target.
+      const botPos = this.botPosition();
+      const idealYaw = Math.atan2(-(spawn.x - botPos.x), -(spawn.z - botPos.z));
+      const initialYaw = idealYaw + (2 * spawn.r3 - 1) * (Math.PI / 3);
+      await aimBody(this.bot, initialYaw, 0);
+      await this.waitTicks(2);
+
+      // 7) Read back the player's own sword and off-hand slot 45.
+      this.requirePlayerEquipment();
+
+      // 8) Authoritative target health before the episode exists.
+      const healthText = await this.rcon(`data get entity ${targetUuid} Health`);
+      const targetHealth = parseHealthText(healthText);
+      if (targetHealth == null || !Number.isFinite(targetHealth)) {
+        throw new RlConflictError('target health unconfirmed');
+      }
+
+      // 9) Episode identity, then body ownership; only then return.
+      const selfHealthAfterSetup = Math.max(0, finiteOr((this.bot as any).health, healthNow));
+      const serial = ++this.serial;
+      const episodeId = `rl-${serial}-${seed}`;
+      const taskId = `rl-task-${serial}-${seed}`;
+      const channel = new EpisodeChannel(episodeId);
+      const episode: EpisodeState = {
+        episodeId,
+        serial,
+        seed,
+        stage,
+        clientId: req.clientId,
+        taskId,
+        channel,
+        targetUuid,
+        targetEntityId: target.id,
+        targetHeight: finiteOr(target.height, 1.8),
+        targetLastPos: { x: spawn.x, y: 80, z: spawn.z },
+        stepId: 0,
+        episodeTicks: 0,
+        startedAt: this.now(),
+        lastAttackTick: this.tick() - RL_ATTACK_COOLDOWN_TICKS,
+        lastLegalAttackTick: -1000,
+        attackedTarget: false,
+        targetDead: false,
+        targetGone: false,
+        killConfirmed: false,
+        selfHealth: selfHealthAfterSetup,
+        targetHealth,
+        lastSelfDamage: 0,
+        lastTargetDamage: 0,
+        oldDistance: 0,
+        died: false,
+        outOfArena: false,
+        terminal: false,
+        terminalReason: null,
+        shieldActive: false,
+        controlTicks: 0,
+      };
+      this.episode = episode;
+      registerPendingEpisodeChannel(channel);
+      const submission: TaskSubmission = {
+        taskId,
+        skillId: RL_EPISODE_SKILL_ID,
+        params: {},
+        priority: PRIORITY.Plan,
+        origin: 'rl',
+        sessionId: this.safeSessionId(),
+        intentRevision: this.safeIntentRevision(),
+      };
+      let outcome: SubmitOutcome;
+      try {
+        outcome = this.deps.scheduler.submit(submission);
+      } catch (err) {
+        outcome = { accepted: false, status: 'unavailable', reasons: [this.errorText(err)] };
+      }
+      if (!outcome.accepted) {
+        discardPendingEpisodeChannel(episodeId);
+        this.episode = null;
+        throw new RlConflictError('body ownership not acquired', outcome.reasons);
+      }
+      try {
+        await channel.waitReady(this.ownershipTimeoutMs);
+        if (!channel.isReady() || channel.isClosed()) throw new Error('episode skill did not claim the channel');
+      } catch (err) {
+        discardPendingEpisodeChannel(episodeId);
+        this.episode = null;
+        try {
+          this.deps.scheduler.cancel({ taskId, reason: 'rl-reset-ownership-timeout' });
+        } catch {
+          // ignore
+        }
+        releaseRlBody(this.bot);
+        throw new RlUnavailableError(`body ownership not acquired: ${this.errorText(err)}`);
+      }
+
+      this.diedSinceReset = false;
+      const distance = this.distanceToTarget(episode);
+      episode.oldDistance = distance;
+      const observation = this.buildObservation(episode);
+      const info = this.buildInfo(episode, {
+        rewardComponents: this.zeroComponents(),
+        controlTicks: 0,
+        terminated: false,
+        truncated: false,
+        reason: null,
+      });
+      this.log('rl reset complete', {
+        episodeId,
+        seed,
+        stage,
+        spawnX: spawn.x,
+        spawnZ: spawn.z,
+        targetUuid,
+        targetHealth,
+      });
+      return { observation, info };
+    });
+  }
+
+  async step(req: StepRequest): Promise<RlStepResponse> {
+    return this.withMutation(async () => {
+      if (this.ownerClientId && this.ownerClientId !== req.clientId) {
+        throw new RlConflictError('training session is owned by another client');
+      }
+      if (!this.ownerClientId) throw new RlConflictError('training session has no owner; reset first');
+      const readiness = this.readiness();
+      if (!readiness.ready) throw new RlUnavailableError(readiness.reason ?? 'rl bridge not ready');
+      const action = validateAction(req.action);
+      if (!action.ok) throw new RlBadRequestError('invalid action', action.reasons);
+      const value = action.value;
+      const key = actionKey(value);
+
+      const episode = this.episode;
+      if (!episode || episode.episodeId !== req.episodeId) {
+        throw new RlConflictError('stale episode');
+      }
+      // Duplicate replay: same episode + step + action returns the cached
+      // response without issuing a new action.
+      if (this.cache && this.cache.episodeId === req.episodeId && this.cache.stepId === req.stepId) {
+        if (this.cache.actionKey === key) return cloneResponse(this.cache.response);
+        throw new RlConflictError('conflicting replay for the same stepId');
+      }
+      if (req.stepId !== episode.stepId + 1) {
+        throw new RlConflictError(`out-of-order stepId: expected ${episode.stepId + 1}, got ${req.stepId}`);
+      }
+      if (episode.terminal) throw new RlConflictError('episode already terminated');
+
+      const response = await this.runStep(episode, req.stepId, value);
+      this.cache = { episodeId: episode.episodeId, stepId: req.stepId, actionKey: key, response };
+      if (response.terminated || response.truncated) {
+        this.recordJournal(response, episode);
+      }
+      return cloneResponse(response);
+    });
+  }
+
+  async stop(clientId: string): Promise<{ stopped: true }> {
+    return this.withMutation(async () => {
+      if (this.ownerClientId && this.ownerClientId !== clientId) {
+        throw new RlConflictError('training session is owned by another client');
+      }
+      await this.stopEpisode('stop');
+      this.ownerClientId = null;
+      this.cache = null;
+      return { stopped: true };
+    });
+  }
+
+  health(): RlHealth {
+    const readiness = this.readiness();
+    const episode = this.episode;
+    return {
+      protocolVersion: RL_PROTOCOL_VERSION,
+      ready: readiness.ready,
+      fullReady: readiness.ready && episode != null && !episode.terminal,
+      observationSize: RL_OBSERVATION_SIZE,
+      actionNvec: [...RL_ACTION_NVEC],
+      actionTicks: RL_ACTION_TICKS,
+      actionTickMode: RL_ACTION_TICK_MODE,
+      featureNames: [...RL_FEATURE_NAMES],
+      ownerActive: this.ownerClientId !== null,
+      server: this.deps.server ?? { host: RL_TRAINING_SERVER.host, port: RL_TRAINING_SERVER.port },
+      isolated: true,
+      reason: readiness.reason ?? (episode?.terminal ? `episode_terminal:${episode.terminalReason ?? 'unknown'}` : null),
+    };
+  }
+
+  /** Test/observation hook: terminal journal (capped, deduplicated by episode). */
+  journalEntries(): readonly RlJournalRecord[] {
+    return this.journal.slice();
+  }
+
+  journalSize(): number {
+    return this.journal.length;
+  }
+
+  /** Detaches bot event handlers (used by tests and graceful shutdown). */
+  close(): void {
+    for (const off of this.unsubscribers.splice(0)) {
+      try {
+        off();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Step execution
+  // -------------------------------------------------------------------------
+
+  private async runStep(episode: EpisodeState, stepId: number, action: number[]): Promise<RlStepResponse> {
+    const [forwardHead = 0, strafeHead = 0, yawHead = 0, pitchHead = 0, attackHead = 0, shieldHead = 0] = action;
+    const yawOptions = [0, -15, -5, 5, 15];
+    const pitchOptions = [0, -10, 10];
+    const yawDeltaDeg = yawOptions[yawHead] ?? 0;
+    const pitchDeltaDeg = pitchOptions[pitchHead] ?? 0;
+    const shielding = shieldHead === 1;
+
+    const channel = episode.channel;
+    if (channel.isClosed()) throw new RlConflictError('episode body ownership is gone');
+
+    const selfAtStart = this.currentSelfHealth(episode);
+    const targetAtStart = episode.targetHealth;
+    const oldDistance = this.distanceToTarget(episode);
+    episode.controlTicks = 0;
+    this.actionIssued = false;
+    episode.shieldActive = false;
+
+    let invalidAttack = false;
+    let controlTicks = 0;
+    try {
+      // Clear stale controls/actionIssued before the new action.
+      await this.send(channel, { kind: 'controls', clear: true });
+      if (shielding) await this.send(channel, { kind: 'shield', on: false });
+
+      // Non-force look increments.
+      await this.send(channel, { kind: 'look', yawDeltaDeg, pitchDeltaDeg });
+
+      // Movement held for the whole step.
+      await this.send(channel, {
+        kind: 'controls',
+        forward: forwardHead === 1,
+        back: forwardHead === 2,
+        left: strafeHead === 1,
+        right: strafeHead === 2,
+      });
+      if (shielding) {
+        await this.send(channel, { kind: 'shield', on: true });
+        episode.shieldActive = true;
+      }
+
+      // Attack decision: one legal single attack at most.
+      if (attackHead === 1) {
+        const legality = this.attackLegality(episode, shielding);
+        if (!legality.ok) {
+          invalidAttack = true;
+          this.log('rl: invalid attack', { episodeId: episode.episodeId, reason: legality.reason });
+        } else {
+          // Mark the attribution window before the packets go out: the kill
+          // event can arrive while `attack` is still resolving.
+          episode.attackedTarget = true;
+          episode.lastLegalAttackTick = this.tick();
+          const result = await channel.request({ kind: 'attack', targetId: legality.targetId }, 2000);
+          if (result.attackIssued === true) {
+            this.actionIssued = true;
+            episode.lastAttackTick = this.tick();
+          } else {
+            episode.attackedTarget = false;
+            episode.lastLegalAttackTick = -1000;
+            invalidAttack = true;
+          }
+        }
+      }
+
+      // Hold for at least 4 real physics ticks; death/target-dead may interrupt
+      // early, but accounting still credits at least RL_ACTION_TICKS.
+      const tickBefore = this.tick();
+      const wait = await this.send(
+        channel,
+        { kind: 'waitTicks', ticks: RL_ACTION_TICKS, targetId: episode.targetEntityId },
+        5000,
+      );
+      const tickAfter = this.tick();
+      controlTicks = Math.max(0, tickAfter - tickBefore, wait.controlTicks ?? 0);
+      episode.episodeTicks += Math.max(RL_ACTION_TICKS, controlTicks);
+      episode.controlTicks = controlTicks;
+    } catch (err) {
+      // Control/transport failures are failures, never a fake truncated step.
+      this.releaseEpisodeBody(episode, 'control-error');
+      throw new RlTransportError(`rl step control failure: ${this.errorText(err)}`);
+    } finally {
+      // Clear controls and shield before the observation is taken (documented
+      // consequence: shieldActive is usually 0).
+      try {
+        await channel.request({ kind: 'controls', clear: true }, 1000);
+      } catch {
+        // ignore
+      }
+      try {
+        await channel.request({ kind: 'shield', on: false }, 1000);
+      } catch {
+        // ignore
+      }
+      episode.shieldActive = false;
+    }
+
+    // Authoritative target health (RCON), or 0 when the target is dead.
+    const targetPresent = this.targetEntity(episode) != null;
+    if (targetPresent) {
+      const entity = this.targetEntity(episode) as any;
+      episode.targetLastPos = {
+        x: finiteOr(entity.position?.x, episode.targetLastPos.x),
+        y: finiteOr(entity.position?.y, episode.targetLastPos.y),
+        z: finiteOr(entity.position?.z, episode.targetLastPos.z),
+      };
+      episode.targetHeight = finiteOr(entity.height, episode.targetHeight);
+    }
+    let newTargetHealth: number;
+    if (episode.targetDead) {
+      newTargetHealth = 0;
+    } else {
+      try {
+        const text = await this.rcon(`data get entity ${episode.targetUuid} Health`);
+        const parsed = parseHealthText(text);
+        if (parsed == null || !Number.isFinite(parsed)) throw new Error('target health unreadable');
+        newTargetHealth = parsed;
+      } catch (err) {
+        if (!targetPresent || episode.targetGone) {
+          newTargetHealth = episode.targetHealth;
+        } else {
+          throw new RlTransportError(`target health query failed: ${this.errorText(err)}`);
+        }
+      }
+    }
+    const newSelfHealth = this.currentSelfHealth(episode);
+    const distance = this.distanceToTarget(episode);
+    const outOfArena = this.isOutOfArena();
+
+    const selfDamage = Math.max(0, selfAtStart - newSelfHealth);
+    const targetDamage = Math.max(0, targetAtStart - newTargetHealth);
+    const kill = episode.killConfirmed;
+    const death = episode.died || newSelfHealth <= 0;
+    const wallMs = this.now() - episode.startedAt;
+    const timeout = episode.episodeTicks >= RL_MAX_EPISODE_TICKS || wallMs > this.maxEpisodeWallMs;
+    const distanceShaping = 0.03 * (Math.min(oldDistance, 8) - Math.min(distance, 8));
+    const rewardComponents: Record<string, number> = {
+      targetDamage: 0.25 * targetDamage,
+      selfDamage: -0.3 * selfDamage,
+      kill: kill ? 5 : 0,
+      deathOrArena: death || outOfArena ? -5 : 0,
+      invalidAttack: invalidAttack ? -0.03 : 0,
+      timeCost: -0.01,
+      timeout: timeout ? -0.5 : 0,
+      distanceShaping,
+    };
+    const reward =
+      0.25 * targetDamage -
+      0.3 * selfDamage +
+      (kill ? 5 : 0) -
+      (death || outOfArena ? 5 : 0) -
+      (invalidAttack ? 0.03 : 0) -
+      0.01 -
+      (timeout ? 0.5 : 0) +
+      distanceShaping;
+    rewardComponents.total = reward;
+
+    // Update latches / previous-step values for the next observation.
+    episode.selfHealth = newSelfHealth;
+    episode.targetHealth = newTargetHealth;
+    episode.lastSelfDamage = selfDamage;
+    episode.lastTargetDamage = targetDamage;
+    episode.oldDistance = distance;
+    episode.controlTicks = controlTicks;
+    episode.stepId = stepId;
+    episode.outOfArena = outOfArena;
+
+    // Termination priority: kill > death > out-of-arena > target-lost
+    // (truncated) > 400 ticks / 60 s wall clock (timeout).
+    let terminated = false;
+    let truncated = false;
+    let reason: string | null = null;
+    if (kill) {
+      terminated = true;
+      reason = 'kill';
+    } else if (death) {
+      terminated = true;
+      reason = 'death';
+    } else if (outOfArena) {
+      terminated = true;
+      reason = 'out-of-arena';
+    } else if (episode.targetDead || !targetPresent || episode.targetGone) {
+      truncated = true;
+      reason = 'target-lost-unconfirmed';
+    } else if (episode.episodeTicks >= RL_MAX_EPISODE_TICKS || wallMs > this.maxEpisodeWallMs) {
+      truncated = true;
+      reason = 'timeout';
+    }
+
+    if (terminated || truncated) {
+      episode.terminal = true;
+      episode.terminalReason = reason;
+    }
+
+    const observation = this.buildObservation(episode);
+    const info = this.buildInfo(episode, {
+      rewardComponents,
+      controlTicks,
+      terminated,
+      truncated,
+      reason,
+      invalidAttack,
+    });
+    const response: RlStepResponse = { observation, reward, terminated, truncated, info };
+
+    if (terminated || truncated) {
+      // A terminal episode keeps the HTTP owner (documented gap) but releases
+      // the body so the next reset can take it without waiting for cleanup.
+      this.releaseEpisodeBody(episode, `terminal-${reason ?? 'end'}`);
+    }
+    return response;
+  }
+
+  /** Sends one body command and treats an unacknowledged command as fatal. */
+  private async send(
+    channel: EpisodeChannel,
+    input: Parameters<EpisodeChannel['request']>[0],
+    timeoutMs = 2000,
+  ): Promise<Awaited<ReturnType<EpisodeChannel['request']>>> {
+    const result = await channel.request(input, timeoutMs);
+    if (!result.ok) {
+      throw new RlTransportError(`rl body command ${input.kind} failed: ${result.error ?? 'unknown'}`);
+    }
+    return result;
+  }
+
+  private buildInfo(
+    episode: EpisodeState,
+    overrides: {
+      rewardComponents: Record<string, number>;
+      controlTicks: number;
+      terminated: boolean;
+      truncated: boolean;
+      reason: string | null;
+      invalidAttack?: boolean;
+    },
+  ): RlInfo {
+    return {
+      episodeId: episode.episodeId,
+      stepId: episode.stepId,
+      stage: episode.stage,
+      seed: episode.seed,
+      rewardComponents: overrides.rewardComponents,
+      controlTicks: overrides.controlTicks,
+      death: episode.died || episode.selfHealth <= 0,
+      killConfirmed: episode.killConfirmed,
+      featureNames: RL_FEATURE_NAMES,
+      episodeTicks: episode.episodeTicks,
+      terminated: overrides.terminated,
+      truncated: overrides.truncated,
+      reason: overrides.reason,
+      selfHealth: episode.selfHealth,
+      targetHealth: episode.targetHealth,
+      outOfArena: episode.outOfArena,
+      invalidAttack: overrides.invalidAttack === true,
+    };
+  }
+
+  private zeroComponents(): Record<string, number> {
+    return {
+      targetDamage: 0,
+      selfDamage: 0,
+      kill: 0,
+      deathOrArena: 0,
+      invalidAttack: 0,
+      timeCost: 0,
+      timeout: 0,
+      distanceShaping: 0,
+      total: 0,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // Observation (exact 10.3 order)
+  // -------------------------------------------------------------------------
+
+  private buildObservation(episode: EpisodeState): number[] {
+    const bot: any = this.bot;
+    const selfPos = this.botPosition();
+    const targetEntity = this.targetEntity(episode);
+    const targetPresent = targetEntity != null;
+    const t = targetPresent
+      ? {
+          x: finiteOr(targetEntity.position?.x, episode.targetLastPos.x),
+          y: finiteOr(targetEntity.position?.y, episode.targetLastPos.y),
+          z: finiteOr(targetEntity.position?.z, episode.targetLastPos.z),
+        }
+      : episode.targetLastPos;
+    const dx = t.x - selfPos.x;
+    const dy = t.y - selfPos.y;
+    const dz = t.z - selfPos.z;
+    const d = Math.hypot(dx, dy, dz);
+    const h = Math.hypot(dx, dz);
+    const H = Math.min(finiteOr(targetEntity?.height, 1.8), 1.8);
+    const yaw = finiteOr(bot.entity?.yaw, 0);
+    const pitch = finiteOr(bot.entity?.pitch, 0);
+    const yawTarget = Math.atan2(-dx, -dz);
+    const yawError = wrapPi(yawTarget - yaw);
+    const pitchTarget = Math.atan2(dy + 0.55 * H - 1.62, h);
+    const pitchError = pitchTarget - pitch;
+    const forward = { x: -Math.sin(yaw), y: 0, z: -Math.cos(yaw) };
+    const right = { x: -Math.cos(yaw), y: 0, z: Math.sin(yaw) };
+    const velocity = {
+      x: finiteOr(bot.entity?.velocity?.x, 0),
+      y: finiteOr(bot.entity?.velocity?.y, 0),
+      z: finiteOr(bot.entity?.velocity?.z, 0),
+    };
+    const targetVelocity = targetPresent
+      ? {
+          x: finiteOr(targetEntity?.velocity?.x, 0),
+          y: finiteOr(targetEntity?.velocity?.y, 0),
+          z: finiteOr(targetEntity?.velocity?.z, 0),
+        }
+      : { x: 0, y: 0, z: 0 };
+    const dot = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): number =>
+      a.x * b.x + a.y * b.y + a.z * b.z;
+    const tick = this.tick();
+    const visible = this.isVisible(selfPos, t, H, targetPresent);
+    const inAttackRange = d <= RL_ATTACK_RANGE;
+    const hasWeapon = this.heldWeaponName() === 'iron_sword';
+    const edges = {
+      forward: this.groundAt(selfPos.x + forward.x * 0.5, selfPos.y - 0.5, selfPos.z + forward.z * 0.5),
+      back: this.groundAt(selfPos.x - forward.x * 0.5, selfPos.y - 0.5, selfPos.z - forward.z * 0.5),
+      left: this.groundAt(selfPos.x - right.x * 0.5, selfPos.y - 0.5, selfPos.z - right.z * 0.5),
+      right: this.groundAt(selfPos.x + right.x * 0.5, selfPos.y - 0.5, selfPos.z + right.z * 0.5),
+    };
+    const frontBlocked = this.solidAt(
+      selfPos.x + forward.x * 0.6,
+      selfPos.y + 0.5,
+      selfPos.z + forward.z * 0.6,
+    );
+
+    const features = [
+      episode.selfHealth / 20,
+      episode.targetHealth / 20,
+      d / 12,
+      yawError / Math.PI,
+      pitchError / (Math.PI / 2),
+      Math.sin(yawError),
+      Math.cos(yawError),
+      clamp((tick - episode.lastAttackTick) / RL_ATTACK_COOLDOWN_TICKS, 0, 1),
+      visible ? 1 : 0,
+      bot.entity?.onGround === false ? 0 : 1,
+      dot(velocity, forward) / 0.6,
+      dot(velocity, right) / 0.6,
+      velocity.y / 0.6,
+      dot(targetVelocity, forward) / 0.6,
+      dot(targetVelocity, right) / 0.6,
+      targetPresent ? 1 : 0,
+      episode.lastSelfDamage / 20,
+      episode.lastTargetDamage / 20,
+      Math.max(0, 1 - episode.episodeTicks / RL_MAX_EPISODE_TICKS),
+      edges.forward ? 1 : 0,
+      edges.back ? 1 : 0,
+      edges.left ? 1 : 0,
+      edges.right ? 1 : 0,
+      frontBlocked ? 1 : 0,
+      dx / 12,
+      dz / 12,
+      dy / 4,
+      episode.shieldActive ? 1 : 0,
+      this.actionIssued ? 1 : 0,
+      episode.stage === 'pursuit' ? 1 : 0,
+      inAttackRange ? 1 : 0,
+      hasWeapon ? 1 : 0,
+    ];
+    return features.map((value) => {
+      if (!Number.isFinite(value)) return 0;
+      return clamp(value, -1, 1);
+    });
+  }
+
+  private isVisible(
+    selfPos: { x: number; y: number; z: number },
+    targetPos: { x: number; y: number; z: number },
+    targetHeight: number,
+    targetPresent: boolean,
+  ): boolean {
+    if (!targetPresent) return false;
+    const world: any = (this.bot as any).world;
+    if (typeof world?.raycast !== 'function') {
+      if (!this.visibleFallbackWarned) {
+        this.visibleFallbackWarned = true;
+        this.log('rl visibility: world.raycast unavailable, degrading to target-present');
+      }
+      return true;
+    }
+    const eye = { x: selfPos.x, y: selfPos.y + 1.62, z: selfPos.z };
+    const aim = { x: targetPos.x, y: targetPos.y + 0.55 * targetHeight, z: targetPos.z };
+    const full = Math.hypot(aim.x - eye.x, aim.y - eye.y, aim.z - eye.z);
+    if (!Number.isFinite(full) || full <= 0.3) return true;
+    const range = Math.max(0, full - 0.3);
+    const dir = { x: (aim.x - eye.x) / full, y: (aim.y - eye.y) / full, z: (aim.z - eye.z) / full };
+    try {
+      const hit = world.raycast(eye, dir, range);
+      return hit == null;
+    } catch {
+      return true;
+    }
+  }
+
+  private groundAt(x: number, y: number, z: number): boolean {
+    return this.solidAt(x, y, z);
+  }
+
+  private solidAt(x: number, y: number, z: number): boolean {
+    try {
+      const block = (this.bot as any).blockAt?.({
+        x: Math.floor(x),
+        y: Math.floor(y),
+        z: Math.floor(z),
+      });
+      return block?.boundingBox === 'block';
+    } catch {
+      return false;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Attack legality
+  // -------------------------------------------------------------------------
+
+  private attackLegality(
+    episode: EpisodeState,
+    shielding: boolean,
+  ): { ok: true; targetId: number } | { ok: false; reason: string } {
+    if (shielding) return { ok: false, reason: 'shielding' };
+    const target = this.targetEntity(episode);
+    if (!target) return { ok: false, reason: 'target_missing' };
+    const selfPos = this.botPosition();
+    const t = target.position;
+    const dx = t.x - selfPos.x;
+    const dy = t.y - selfPos.y;
+    const dz = t.z - selfPos.z;
+    const d = Math.hypot(dx, dy, dz);
+    if (!(d <= RL_ATTACK_RANGE)) return { ok: false, reason: 'out_of_range' };
+    const bot: any = this.bot;
+    const yaw = finiteOr(bot.entity?.yaw, 0);
+    const pitch = finiteOr(bot.entity?.pitch, 0);
+    const yawError = wrapPi(Math.atan2(-dx, -dz) - yaw);
+    if (!(Math.abs(yawError) < RL_ATTACK_YAW_TOLERANCE)) return { ok: false, reason: 'yaw_error' };
+    const H = Math.min(finiteOr(target.height, 1.8), 1.8);
+    const pitchTarget = Math.atan2(dy + 0.55 * H - 1.62, Math.hypot(dx, dz));
+    if (!(Math.abs(pitchTarget - pitch) < RL_ATTACK_PITCH_TOLERANCE)) return { ok: false, reason: 'pitch_error' };
+    if (!this.isVisible(selfPos, t, H, true)) return { ok: false, reason: 'not_visible' };
+    if (this.tick() - episode.lastAttackTick < RL_ATTACK_COOLDOWN_TICKS) return { ok: false, reason: 'cooldown' };
+    if (this.heldWeaponName() !== 'iron_sword') return { ok: false, reason: 'no_weapon' };
+    return { ok: true, targetId: episode.targetEntityId };
+  }
+
+  // -------------------------------------------------------------------------
+  // Reset helpers
+  // -------------------------------------------------------------------------
+
+  private adoptTarget(
+    known: Set<number>,
+    spawn: { x: number; z: number },
+  ): any {
+    const candidates: any[] = [];
+    for (const entity of Object.values((this.bot as any).entities ?? {}) as any[]) {
+      if (!entity || known.has(entity.id)) continue;
+      if (entity.name !== 'zombie') continue;
+      const d = Math.hypot(
+        finiteOr(entity.position?.x, Infinity) - spawn.x,
+        finiteOr(entity.position?.y, 80) - 80,
+        finiteOr(entity.position?.z, Infinity) - spawn.z,
+      );
+      if (d < 1.5) candidates.push(entity);
+    }
+    if (candidates.length === 0) throw new RlConflictError('target not spawned');
+    if (candidates.length > 1) throw new RlConflictError('target not unique');
+    const target = candidates[0];
+    if (target.id == null) throw new RlConflictError('target id unconfirmed');
+    return target;
+  }
+
+  private async equipPlayer(): Promise<void> {
+    const bot: any = this.bot;
+    const find = (name: string): any | null =>
+      ((bot.inventory?.items?.() ?? []) as any[]).find((item) => bareName(item) === name) ?? null;
+    const sword = find('iron_sword');
+    const shield = find('shield');
+    const chestplate = find('iron_chestplate');
+    if (!sword || !shield || !chestplate) throw new RlConflictError('player equipment missing from inventory');
+    try {
+      await bot.equip(sword, 'hand');
+      await bot.equip(shield, 'off-hand');
+      await bot.equip(chestplate, 'torso');
+    } catch (err) {
+      throw new RlConflictError(`player equip failed: ${this.errorText(err)}`);
+    }
+  }
+
+  private requirePlayerEquipment(): void {
+    const hand = this.heldWeaponName();
+    if (hand !== 'iron_sword') throw new RlConflictError('player sword unconfirmed');
+    const slots: any[] | undefined = (this.bot as any).inventory?.slots;
+    const offHand = bareName(slots?.[45]);
+    if (offHand !== 'shield') throw new RlConflictError('player off-hand slot 45 unconfirmed');
+    const torso = bareName(slots?.[6]) ?? bareName((this.bot as any).entity?.equipment?.[6]);
+    if (torso !== 'iron_chestplate') throw new RlConflictError('player chestplate unconfirmed');
+  }
+
+  private async waitForInventory(names: readonly string[]): Promise<void> {
+    const deadline = this.now() + 5000;
+    for (;;) {
+      const items = ((this.bot as any).inventory?.items?.() ?? []) as any[];
+      const present = new Set(items.map((item) => bareName(item)));
+      if (names.every((name) => present.has(name))) return;
+      if (this.now() > deadline) throw new RlConflictError(`equipment unconfirmed: ${names.join(',')}`);
+      await this.waitTicks(1);
+    }
+  }
+
+  private async waitForTeleport(): Promise<void> {
+    const deadline = this.now() + 3000;
+    for (;;) {
+      const pos = this.botPosition();
+      if (Math.hypot(pos.x - 0.5, pos.z - 0.5) <= 1.5) return;
+      if (this.now() > deadline) throw new RlConflictError('teleport unconfirmed');
+      await this.waitTicks(1);
+    }
+  }
+
+  private async respawnExplicit(): Promise<void> {
+    const bot: any = this.bot;
+    if (typeof bot.respawn !== 'function') {
+      throw new RlUnavailableError('explicit respawn requested but bot.respawn is unavailable');
+    }
+    try {
+      await bot.respawn();
+    } catch (err) {
+      throw new RlUnavailableError(`respawn failed: ${this.errorText(err)}`);
+    }
+    const deadline = this.now() + this.spawnTimeoutMs;
+    for (;;) {
+      const alive = bot.isAlive !== false && finiteOr(bot.health, 0) > 0;
+      if (alive) break;
+      if (this.now() > deadline) throw new RlUnavailableError('respawn timeout');
+      await this.waitTicks(1);
+    }
+    await this.waitTicks(3);
+  }
+
+  private async waitTicks(ticks: number, timeoutMs = 5000): Promise<void> {
+    const bot: any = this.bot;
+    const tickWait =
+      typeof bot.waitForTicks === 'function'
+        ? Promise.resolve(bot.waitForTicks(ticks))
+        : new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, ticks) * 50));
+    let timer: NodeJS.Timeout | null = null;
+    try {
+      await Promise.race([
+        tickWait,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new RlUnavailableError(`tick wait timed out after ${timeoutMs}ms`)), timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // RCON and state helpers
+  // -------------------------------------------------------------------------
+
+  private async rcon(command: string): Promise<string> {
+    try {
+      return await this.deps.rcon.command({
+        host: this.rconTarget.host,
+        port: this.rconTarget.port,
+        password: this.rconTarget.password,
+        command,
+      });
+    } catch (err) {
+      // Never include the password; commands are controlled training commands.
+      throw new RlTransportError(`rcon failed: ${this.errorText(err)}`);
+    }
+  }
+
+  private async stopEpisode(reason: string): Promise<void> {
+    const episode = this.episode;
+    this.episode = null;
+    if (!episode) {
+      releaseRlBody(this.bot);
+      return;
+    }
+    try {
+      await episode.channel.request({ kind: 'finish', reason }, 1000);
+    } catch {
+      // Channel may already be closed; the cancel below is authoritative.
+    }
+    episode.channel.shutdown(reason);
+    discardPendingEpisodeChannel(episode.episodeId);
+    releaseRlBody(this.bot);
+    try {
+      this.deps.scheduler.cancel({ taskId: episode.taskId, reason: `rl-${reason}` });
+    } catch (err) {
+      this.log('rl: scheduler cancel failed', { episodeId: episode.episodeId, error: this.errorText(err) });
+    }
+  }
+
+  private releaseEpisodeBody(episode: EpisodeState, reason: string): void {
+    try {
+      episode.channel.shutdown(reason);
+    } catch {
+      // ignore
+    }
+    releaseRlBody(this.bot);
+    try {
+      this.deps.scheduler.cancel({ taskId: episode.taskId, reason: `rl-${reason}` });
+    } catch {
+      // ignore
+    }
+  }
+
+  private recordJournal(response: RlStepResponse, episode: EpisodeState): void {
+    if (this.journalIds.has(episode.episodeId)) return;
+    const record: RlJournalRecord = {
+      episodeId: episode.episodeId,
+      stepId: response.info.stepId,
+      seed: episode.seed,
+      stage: episode.stage,
+      reward: response.reward,
+      terminated: response.terminated,
+      truncated: response.truncated,
+      reason: response.info.reason,
+      at: this.now(),
+    };
+    this.journalIds.add(record.episodeId);
+    this.journal.push(record);
+    while (this.journal.length > RL_JOURNAL_CAPACITY) {
+      const dropped = this.journal.shift();
+      if (dropped) this.journalIds.delete(dropped.episodeId);
+    }
+    if (this.deps.journalPath) {
+      try {
+        appendFileSync(this.deps.journalPath, `${JSON.stringify(record)}\n`, 'utf8');
+      } catch (err) {
+        this.log('rl: journal append failed', { error: this.errorText(err) });
+      }
+    }
+  }
+
+  private subscribeBody(): void {
+    const bot: any = this.bot;
+    const on = (event: string, handler: (...args: any[]) => void): void => {
+      if (typeof bot?.on !== 'function') return;
+      bot.on(event, handler);
+      this.unsubscribers.push(() => {
+        try {
+          bot.removeListener(event, handler);
+        } catch {
+          // ignore
+        }
+      });
+    };
+    on('physicsTick', () => {
+      this.physicsTicks += 1;
+    });
+    on('death', () => {
+      this.diedSinceReset = true;
+      const episode = this.episode;
+      if (!episode || episode.terminal) return;
+      episode.died = true;
+      episode.selfHealth = 0;
+      // Death immediately clears controls; the tick wait also breaks early.
+      releaseRlBody(this.bot);
+    });
+    on('health', () => {
+      const episode = this.episode;
+      if (!episode) return;
+      const health = finiteOr((this.bot as any).health, NaN);
+      if (!Number.isFinite(health)) return;
+      if (health <= 0) {
+        episode.died = true;
+        episode.selfHealth = 0;
+      } else if (!episode.died) {
+        episode.selfHealth = health;
+      }
+    });
+    on('entityDead', (entity: any) => {
+      const episode = this.episode;
+      if (!episode || entity?.id !== episode.targetEntityId) return;
+      episode.targetDead = true;
+      const recent = this.tick() - episode.lastLegalAttackTick;
+      if (episode.attackedTarget && recent >= 0 && recent < RL_ATTACK_ATTRIBUTION_TICKS) {
+        episode.killConfirmed = true;
+      }
+    });
+    on('entityGone', (entity: any) => {
+      const episode = this.episode;
+      if (!episode || entity?.id !== episode.targetEntityId) return;
+      episode.targetGone = true;
+    });
+  }
+
+  private currentSelfHealth(episode: EpisodeState): number {
+    if (episode.died) return 0;
+    const health = finiteOr((this.bot as any).health, episode.selfHealth);
+    if (Number.isFinite(health)) episode.selfHealth = health;
+    return Math.max(0, episode.selfHealth);
+  }
+
+  private targetEntity(episode: EpisodeState): any | null {
+    return (this.bot as any).entities?.[episode.targetEntityId] ?? null;
+  }
+
+  private distanceToTarget(episode: EpisodeState): number {
+    const self = this.botPosition();
+    const target = this.targetEntity(episode);
+    const t = target?.position ?? episode.targetLastPos;
+    return Math.hypot(t.x - self.x, t.y - self.y, t.z - self.z);
+  }
+
+  private botPosition(): { x: number; y: number; z: number } {
+    const pos = (this.bot as any).entity?.position;
+    return {
+      x: finiteOr(pos?.x, 0.5),
+      y: finiteOr(pos?.y, 80),
+      z: finiteOr(pos?.z, 0.5),
+    };
+  }
+
+  private heldWeaponName(): string | null {
+    const bot: any = this.bot;
+    const quickBarSlot = typeof bot.quickBarSlot === 'number' ? bot.quickBarSlot : 0;
+    return bareName(bot.heldItem) ?? bareName(bot.inventory?.slots?.[36 + quickBarSlot]) ?? null;
+  }
+
+  private isOutOfArena(): boolean {
+    const pos = this.botPosition();
+    return Math.abs(pos.x) > RL_ARENA_LIMIT_XZ || Math.abs(pos.z) > RL_ARENA_LIMIT_XZ || pos.y < RL_ARENA_MIN_Y || pos.y > RL_ARENA_MAX_Y;
+  }
+
+  private tick(): number {
+    if (this.deps.tickSource) return this.deps.tickSource();
+    const counter = (this.bot as any).physicsTickCounter;
+    if (typeof counter === 'number' && Number.isFinite(counter)) return counter;
+    return this.physicsTicks;
+  }
+
+  private readiness(): { ready: boolean; reason: string | null } {
+    const bot: any = this.bot;
+    if (!bot) return { ready: false, reason: 'bot unavailable' };
+    if (!bot.entity) return { ready: false, reason: 'bot has no entity yet' };
+    if (bot.entity.isValid === false) return { ready: false, reason: 'bot entity invalid' };
+    if (typeof bot.health !== 'number' || !Number.isFinite(bot.health)) {
+      return { ready: false, reason: 'bot health unreadable' };
+    }
+    if (!bot.game) return { ready: false, reason: 'game state not ready' };
+    return { ready: true, reason: null };
+  }
+
+  private safeSessionId(): string {
+    try {
+      return this.deps.scheduler.sessionId();
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  private safeIntentRevision(): number {
+    try {
+      return this.deps.scheduler.intentRevision();
+    } catch {
+      return 0;
+    }
+  }
+
+  private async withMutation<T>(work: () => Promise<T>): Promise<T> {
+    if (this.busy) throw new RlConflictError('another mutation is in progress');
+    this.busy = true;
+    try {
+      return await work();
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private log(message: string, extra?: Record<string, unknown>): void {
+    this.deps.log?.(message, extra);
+  }
+
+  private errorText(err: unknown): string {
+    if (err instanceof RlRequestError) return err.message;
+    if (err instanceof RlChannelError) return err.message;
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  private get bot(): Bot {
+    return this.deps.bot;
+  }
+}

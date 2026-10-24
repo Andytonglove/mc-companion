@@ -128,7 +128,11 @@ def summarize_observation(
     max_tokens: int = DEFAULT_MAX_TOKENS,
 ) -> str:
     """Build the bounded prompt summary for one observation."""
-    if not isinstance(observation, Mapping):
+    if (
+        not isinstance(observation, Mapping)
+        or not observation
+        or not isinstance(observation.get("bot"), Mapping)
+    ):
         return "（没有可用的游戏快照）"
     options = SummaryOptions(max_tokens=max_tokens)
     lines: list[str] = []
@@ -158,9 +162,7 @@ def summarize_observation(
             distance_text = (
                 f"{float(distance):.1f}m" if isinstance(distance, (int, float)) else "?"
             )
-            pieces.append(
-                f"{entity.get('name', '?')} {distance_text} @ {_position(entity.get('position'))}"
-            )
+            pieces.append(f"{entity.get('name', '?')} {distance_text}")
         line = "敌对 " + str(len(hostiles)) + "：" + "、".join(pieces)
         if len(hostiles) > len(shown):
             line += f"…(+{len(hostiles) - len(shown)}个)"
@@ -213,6 +215,11 @@ def summarize_observation(
             continue
         kept.append(line)
     if omitted and kept:
+        kept.append(f"（摘要已截断：省略 {omitted} 行）")
+    while kept and estimate_tokens("\n".join(kept)) > options.max_tokens and len(kept) > 1:
+        kept.pop(-2)
+        omitted += 1
+    if omitted and kept and not kept[-1].startswith("（摘要已截断"):
         kept.append(f"（摘要已截断：省略 {omitted} 行）")
     return "\n".join(kept) if kept else _truncate_line(lines[0] if lines else "（空）")
 

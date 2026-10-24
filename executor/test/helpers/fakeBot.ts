@@ -388,8 +388,16 @@ export function createFakeBot(opts: FakeBotOptions = {}): FakeBotHarness {
     );
   };
 
-  bot.blockAt = (pos: Vec3Like): any | null => world.get(key(pos)) ?? null;
-  bot.getBlock = (pos: Vec3Like): any | null => bot.blockAt(pos);
+  // Mirror mineflayer's contract: blockAt() calls pos.floored(), so a plain
+  // {x,y,z} object must fail here too. A permissive fake previously masked a
+  // live-only bug where skills passed plain objects and silently saw "no block".
+  bot.blockAt = (pos: any): any | null => {
+    if (!pos || typeof pos.floored !== 'function') {
+      throw new TypeError('pos.floored is not a function');
+    }
+    return world.get(key(pos.floored())) ?? null;
+  };
+  bot.getBlock = (pos: Vec3Like): any | null => bot.blockAt(pos instanceof Vec3 ? pos : new Vec3(pos.x, pos.y, pos.z));
   bot.canSeeBlock = (block: any): boolean => block != null;
   bot.digTime = (): number => 100;
   bot.canDigBlock = (block: any): boolean =>
@@ -487,12 +495,17 @@ export function createFakeBot(opts: FakeBotOptions = {}): FakeBotHarness {
       calls.unequip.push(destination);
     });
 
+  const activation = { main: false, offhand: false };
   bot.activateItem = (offHand?: boolean): Promise<void> => {
-    if (offHand) slots.activeOffhand = true;
-    else bot.activeItem = true;
+    if (offHand) activation.offhand = true;
+    else activation.main = true;
+    bot.activeItem = activation.main;
     return Promise.resolve();
   };
+  bot.isActivating = (offHand?: boolean): boolean => (offHand ? activation.offhand : activation.main);
   bot.deactivateItem = (): Promise<void> => {
+    activation.main = false;
+    activation.offhand = false;
     bot.activeItem = false;
     return Promise.resolve();
   };

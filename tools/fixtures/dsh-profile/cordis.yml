@@ -1,0 +1,28 @@
+# Fixture DSH desktop profile used by tools/start-planner-dsh.test.mjs.
+# Values are obviously fake; no real endpoint, key or credential is present.
+- id: llm-router
+  name: '@deepseek-ai/dsh-llm-pi-ai'
+  config:
+    retryPolicy:
+      mode: normal
+    providers:
+      bmb:
+        displayName: BMB Gateway
+        apiKeyEnv: BMB_API_KEY
+        api: openai-completions
+        baseURL: https://gateway.example.test/v1
+        models:
+          - id: deepseek-v4.1-flash
+            contextWindow: 262144
+          - id: deepseek-v4.1-pro
+- id: locale
+  name: '@deepseek-ai/dsh-client-locale'
+  config:
+    preference: zh
+- id: desktop-terminal
+  name: dsh-plugin-desktop/terminal
+  disabled: !!js process.platform === 'linux'
+  config:
+    note: >-
+      folded note line one
+      line two

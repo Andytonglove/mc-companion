@@ -52,8 +52,19 @@ MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m unittest discover -s tes
 - 不能把 HTTP 202 当动作完成；未知副作用标记 `effectState=unknown` 且不自动重试。
 - 训练成绩只统计模型独立输出动作的结果，脚本教师代打不计入模型成绩。
 
-## 状态
+## 状态（本机实测，2026-10-24）
 
-本仓库的构建/测试结果与真实服务器验收结果分开记录：前者可重跑，后者依赖本机
-Minecraft 1.21.6 服务端与（部分场景）真人主人账号。见 `validation/` 与
-`docs/KNOWN_GAPS.md`。
+| 验收 | 结果 |
+|---|---|
+| executor 类型检查 + 构建 + 编译产物测试 | 通过；**395/395** 测试 |
+| planner pytest | **549 passed, 3 skipped**（skip 为跨语言用例，需夹具） |
+| 跨语言 HTTP（真实 TS 桥夹具 + 真实 Python 协调器） | **3 passed** |
+| rl unittest（fake bridge） | **88 passed** |
+| tools 自测 | **19 passed**（9 + 10） |
+| 真实 1.21.6 专服，bot-only | **12/12 场景**：合成链、放桌、装备回读、采矿双证、采集、击杀、68 格小屋 |
+
+一键复跑：`node scripts/verify-all.mjs`（写 `validation/verification-summary.json`）。
+实服技能验收：`node scripts/live-acceptance.mjs`（证据 `validation/live-skill-acceptance.json`）。
+
+这些数字是**本机观测值**，不是重跑保证；训练/RL 没有真实服务器成绩。已知缺口、未验证项
+与本次修复过的真实缺陷见 `docs/KNOWN_GAPS.md`。

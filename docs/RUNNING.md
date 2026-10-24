@@ -154,12 +154,32 @@ cd planner
 MC_INTEGRATION_READY="$PWD/runs/http-ready.json" .venv/bin/python -B -m pytest tests/test_http_chain.py -q -p no:cacheprovider
 ```
 
+一键回归（Node/planner/RL/tools 全部套件，结果写 `validation/verification-summary.json`）：
+
+```bash
+node scripts/verify-all.mjs            # 全部；--only executor / --skip-slow 可裁剪
+```
+
 实服验收（需要活着的 1.21.6 世界与主人账号）：
 
 ```bash
 node tools/verify-advanced-live.mjs            # 只读 + 独立计划；--allow-mutations 才发 cancel/fault
 node tools/verify-rl-live.mjs                  # RL 协议；--allow-rcon-kill 才执行致死测试
 ```
+
+bot-only 技能验收（无需主人，RCON 场景搭建 + 独立计划，证据写
+`validation/live-skill-acceptance.json`）：
+
+```bash
+# executor 已在本机 8766 运行；.server 已 setup 并启动
+node scripts/live-acceptance.mjs               # 12 场景：合成/放置/装备/采矿/采集/战斗/建屋
+node scripts/live-acceptance.mjs --skip-combat --skip-build
+node scripts/live-acceptance.mjs --only-build  # 只重跑小屋
+```
+
+隔离技能验收需要让确定性战斗计划不被优先级 0 的自卫反射抢占，可在**测试终端**设置
+`MC_DISABLE_REFLEX=1` 启动 executor；这是测试专用开关，不属于产品配置，生产不要设置。
+反射本身的触发/优先级由单元测试覆盖（`test/runtime/reflex.test.ts`）。
 
 ## 5. 停止与故障处理
 

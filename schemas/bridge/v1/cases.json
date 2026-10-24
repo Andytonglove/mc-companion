@@ -11,7 +11,13 @@
           "intentRevision": 1,
           "requestId": "standalone-request",
           "planId": "standalone-plan",
-          "steps": [{ "taskId": "standalone-plan-s0", "skillId": "inventory", "params": {} }]
+          "steps": [
+            {
+              "taskId": "standalone-plan-s0",
+              "skillId": "inventory",
+              "params": {}
+            }
+          ]
         }
       },
       {
@@ -28,13 +34,19 @@
             {
               "taskId": "plan-example-s0",
               "skillId": "craft_item",
-              "params": { "item": "wooden_pickaxe", "count": 1 },
+              "params": {
+                "item": "wooden_pickaxe",
+                "count": 1
+              },
               "reason": "按有限配方使用现有原料"
             },
             {
               "taskId": "plan-example-s1",
               "skillId": "equip_item",
-              "params": { "item": "wooden_pickaxe", "slot": "hand" },
+              "params": {
+                "item": "wooden_pickaxe",
+                "slot": "hand"
+              },
               "reason": "实际主手装备确认"
             }
           ]
@@ -49,13 +61,36 @@
           "requestId": "request-four",
           "planId": "plan-four",
           "steps": [
-            { "taskId": "plan-four-s0", "skillId": "collect_blocks", "params": { "block": "oak_log", "count": 2 } },
-            { "taskId": "plan-four-s1", "skillId": "craft_item", "params": { "item": "oak_planks", "count": 4 } },
-            { "taskId": "plan-four-s2", "skillId": "place_block", "params": { "block": "crafting_table" } },
+            {
+              "taskId": "plan-four-s0",
+              "skillId": "collect_blocks",
+              "params": {
+                "block": "oak_log",
+                "count": 2
+              }
+            },
+            {
+              "taskId": "plan-four-s1",
+              "skillId": "craft_item",
+              "params": {
+                "item": "oak_planks",
+                "count": 4
+              }
+            },
+            {
+              "taskId": "plan-four-s2",
+              "skillId": "place_block",
+              "params": {
+                "block": "crafting_table"
+              }
+            },
             {
               "taskId": "plan-four-s3",
               "skillId": "follow",
-              "params": { "distance": 3, "durationMs": 5000 }
+              "params": {
+                "distance": 3,
+                "durationMs": 5000
+              }
             }
           ]
         }
@@ -72,7 +107,10 @@
             {
               "taskId": "plan-follow-s0",
               "skillId": "follow",
-              "params": { "distance": 3, "durationMs": 1000 }
+              "params": {
+                "distance": 3,
+                "durationMs": 1000
+              }
             }
           ]
         }
@@ -91,7 +129,10 @@
             {
               "taskId": "plan-recovery-s0",
               "skillId": "collect_blocks",
-              "params": { "block": "oak_log", "count": 4 }
+              "params": {
+                "block": "oak_log",
+                "count": 4
+              }
             }
           ]
         }
@@ -114,7 +155,9 @@
             {
               "taskId": "plan-timeout-s1",
               "skillId": "equip_item",
-              "params": { "mode": "best_armor" },
+              "params": {
+                "mode": "best_armor"
+              },
               "timeoutMs": 3600000
             }
           ]
@@ -146,11 +189,31 @@
           "requestId": "request-five",
           "planId": "plan-five",
           "steps": [
-            { "taskId": "p-s0", "skillId": "inventory", "params": {} },
-            { "taskId": "p-s1", "skillId": "inventory", "params": {} },
-            { "taskId": "p-s2", "skillId": "inventory", "params": {} },
-            { "taskId": "p-s3", "skillId": "inventory", "params": {} },
-            { "taskId": "p-s4", "skillId": "inventory", "params": {} }
+            {
+              "taskId": "p-s0",
+              "skillId": "inventory",
+              "params": {}
+            },
+            {
+              "taskId": "p-s1",
+              "skillId": "inventory",
+              "params": {}
+            },
+            {
+              "taskId": "p-s2",
+              "skillId": "inventory",
+              "params": {}
+            },
+            {
+              "taskId": "p-s3",
+              "skillId": "inventory",
+              "params": {}
+            },
+            {
+              "taskId": "p-s4",
+              "skillId": "inventory",
+              "params": {}
+            }
           ]
         }
       },
@@ -165,7 +228,13 @@
           "requestId": "request-extra",
           "planId": "plan-extra",
           "priority": 1,
-          "steps": [{ "taskId": "plan-extra-s0", "skillId": "inventory", "params": {} }]
+          "steps": [
+            {
+              "taskId": "plan-extra-s0",
+              "skillId": "inventory",
+              "params": {}
+            }
+          ]
         }
       },
       {
@@ -199,11 +268,31 @@
           "requestId": "request-five-semantic",
           "planId": "plan-five-semantic",
           "steps": [
-            { "taskId": "q-s0", "skillId": "inventory", "params": {} },
-            { "taskId": "q-s1", "skillId": "inventory", "params": {} },
-            { "taskId": "q-s2", "skillId": "inventory", "params": {} },
-            { "taskId": "q-s3", "skillId": "inventory", "params": {} },
-            { "taskId": "q-s4", "skillId": "inventory", "params": {} }
+            {
+              "taskId": "q-s0",
+              "skillId": "inventory",
+              "params": {}
+            },
+            {
+              "taskId": "q-s1",
+              "skillId": "inventory",
+              "params": {}
+            },
+            {
+              "taskId": "q-s2",
+              "skillId": "inventory",
+              "params": {}
+            },
+            {
+              "taskId": "q-s3",
+              "skillId": "inventory",
+              "params": {}
+            },
+            {
+              "taskId": "q-s4",
+              "skillId": "inventory",
+              "params": {}
+            }
           ]
         }
       },
@@ -218,8 +307,18 @@
           "requestId": "request-follow-tail",
           "planId": "plan-follow-tail",
           "steps": [
-            { "taskId": "plan-follow-tail-s0", "skillId": "follow", "params": { "distance": 3 } },
-            { "taskId": "plan-follow-tail-s1", "skillId": "inventory", "params": {} }
+            {
+              "taskId": "plan-follow-tail-s0",
+              "skillId": "follow",
+              "params": {
+                "distance": 3
+              }
+            },
+            {
+              "taskId": "plan-follow-tail-s1",
+              "skillId": "inventory",
+              "params": {}
+            }
           ]
         }
       },
@@ -234,7 +333,12 @@
           "requestId": "request-timeout-zero",
           "planId": "plan-timeout-zero",
           "steps": [
-            { "taskId": "plan-timeout-zero-s0", "skillId": "inventory", "params": {}, "timeoutMs": 0 }
+            {
+              "taskId": "plan-timeout-zero-s0",
+              "skillId": "inventory",
+              "params": {},
+              "timeoutMs": 0
+            }
           ]
         }
       },
@@ -253,7 +357,7 @@
               "taskId": "plan-reason-long-s0",
               "skillId": "inventory",
               "params": {},
-              "reason": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              "reason": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
             }
           ]
         }
@@ -270,7 +374,14 @@
           "planId": "plan-recovery-bad",
           "recoveryAttempt": 1,
           "steps": [
-            { "taskId": "plan-recovery-bad-s0", "skillId": "collect_blocks", "params": { "block": "oak_log", "count": 1 } }
+            {
+              "taskId": "plan-recovery-bad-s0",
+              "skillId": "collect_blocks",
+              "params": {
+                "block": "oak_log",
+                "count": 1
+              }
+            }
           ]
         }
       },
@@ -287,7 +398,14 @@
           "rootFailureId": "task-original",
           "recoveryAttempt": 2,
           "steps": [
-            { "taskId": "plan-recovery-two-s0", "skillId": "collect_blocks", "params": { "block": "oak_log", "count": 1 } }
+            {
+              "taskId": "plan-recovery-two-s0",
+              "skillId": "collect_blocks",
+              "params": {
+                "block": "oak_log",
+                "count": 1
+              }
+            }
           ]
         }
       },
@@ -301,7 +419,13 @@
           "intentRevision": 1,
           "requestId": "request-version",
           "planId": "plan-version",
-          "steps": [{ "taskId": "plan-version-s0", "skillId": "inventory", "params": {} }]
+          "steps": [
+            {
+              "taskId": "plan-version-s0",
+              "skillId": "inventory",
+              "params": {}
+            }
+          ]
         }
       },
       {
@@ -314,7 +438,13 @@
           "intentRevision": -1,
           "requestId": "request-rev",
           "planId": "plan-rev",
-          "steps": [{ "taskId": "plan-rev-s0", "skillId": "inventory", "params": {} }]
+          "steps": [
+            {
+              "taskId": "plan-rev-s0",
+              "skillId": "inventory",
+              "params": {}
+            }
+          ]
         }
       },
       {
@@ -327,7 +457,13 @@
           "intentRevision": 1,
           "requestId": "request-task-id",
           "planId": "plan-task-id",
-          "steps": [{ "taskId": "", "skillId": "inventory", "params": {} }]
+          "steps": [
+            {
+              "taskId": "",
+              "skillId": "inventory",
+              "params": {}
+            }
+          ]
         }
       },
       {
@@ -340,7 +476,13 @@
           "intentRevision": 1,
           "requestId": "request-params",
           "planId": "plan-params",
-          "steps": [{ "taskId": "plan-params-s0", "skillId": "inventory", "params": [] }]
+          "steps": [
+            {
+              "taskId": "plan-params-s0",
+              "skillId": "inventory",
+              "params": []
+            }
+          ]
         }
       },
       {
@@ -353,7 +495,13 @@
           "intentRevision": 1,
           "requestId": "request-unknown",
           "planId": "plan-unknown",
-          "steps": [{ "taskId": "plan-unknown-s0", "skillId": "teleport", "params": {} }]
+          "steps": [
+            {
+              "taskId": "plan-unknown-s0",
+              "skillId": "teleport",
+              "params": {}
+            }
+          ]
         }
       },
       {
@@ -367,8 +515,16 @@
           "requestId": "request-dup",
           "planId": "plan-dup",
           "steps": [
-            { "taskId": "plan-dup-s0", "skillId": "inventory", "params": {} },
-            { "taskId": "plan-dup-s0", "skillId": "inventory", "params": {} }
+            {
+              "taskId": "plan-dup-s0",
+              "skillId": "inventory",
+              "params": {}
+            },
+            {
+              "taskId": "plan-dup-s0",
+              "skillId": "inventory",
+              "params": {}
+            }
           ]
         }
       },
@@ -386,7 +542,10 @@
             {
               "taskId": "plan-params-schema-s0",
               "skillId": "collect_blocks",
-              "params": { "block": "oak_log", "count": "many" }
+              "params": {
+                "block": "oak_log",
+                "count": "many"
+              }
             }
           ]
         }
@@ -409,7 +568,14 @@
           "updatedAt": 1700000000000,
           "revision": 1,
           "steps": [
-            { "taskId": "plan-example-s0", "skillId": "craft_item", "params": { "item": "wooden_pickaxe" }, "status": "pending" }
+            {
+              "taskId": "plan-example-s0",
+              "skillId": "craft_item",
+              "params": {
+                "item": "wooden_pickaxe"
+              },
+              "status": "pending"
+            }
           ]
         }
       },
@@ -432,8 +598,12 @@
                 "status": "success",
                 "durationMs": 12,
                 "effectState": "known",
-                "metrics": { "totalCount": 4 },
-                "data": { "kind": "inventory" }
+                "metrics": {
+                  "totalCount": 4
+                },
+                "data": {
+                  "kind": "inventory"
+                }
               }
             }
           ]
@@ -455,7 +625,13 @@
         "name": "bad_status",
         "check": "schema",
         "reason": "status vocabulary is closed",
-        "payload": { "schemaVersion": "1", "planId": "p", "status": "finished", "revision": 0, "steps": [] }
+        "payload": {
+          "schemaVersion": "1",
+          "planId": "p",
+          "status": "finished",
+          "revision": 0,
+          "steps": []
+        }
       },
       {
         "name": "bad_step_status",
@@ -466,7 +642,14 @@
           "planId": "p2",
           "status": "running",
           "revision": 1,
-          "steps": [{ "taskId": "t", "skillId": "inventory", "params": {}, "status": "queued" }]
+          "steps": [
+            {
+              "taskId": "t",
+              "skillId": "inventory",
+              "params": {},
+              "status": "queued"
+            }
+          ]
         }
       },
       {
@@ -484,7 +667,11 @@
               "skillId": "inventory",
               "params": {},
               "status": "success",
-              "result": { "taskId": "t", "skillId": "inventory", "status": "success" }
+              "result": {
+                "taskId": "t",
+                "skillId": "inventory",
+                "status": "success"
+              }
             }
           ]
         }

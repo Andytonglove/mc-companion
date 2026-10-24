@@ -1,0 +1,718 @@
+{
+  "generatedAt": "2026-10-24T18:54:10.633Z",
+  "baseUrl": "http://127.0.0.1:8766",
+  "server": {
+    "version": "Server version info:id = 1.21.6name = 1.21.6data = 4435series = mainprotocol = 7",
+    "seed": "Seed: [476179100]"
+  },
+  "setup": [
+    {
+      "command": "gamerule keepInventory true",
+      "out": "Gamerule keepInventory is now set to: true"
+    },
+    {
+      "command": "gamerule doDaylightCycle false",
+      "out": "Gamerule doDaylightCycle is now set to: false"
+    },
+    {
+      "command": "gamerule doWeatherCycle false",
+      "out": "Gamerule doWeatherCycle is now set to: false"
+    },
+    {
+      "command": "gamerule naturalRegeneration true",
+      "out": "Gamerule naturalRegeneration is now set to: true"
+    },
+    {
+      "command": "gamerule mobGriefing false",
+      "out": "Gamerule mobGriefing is now set to: false"
+    },
+    {
+      "command": "difficulty normal",
+      "out": "The difficulty did not change; it is already set to normal"
+    },
+    {
+      "command": "time set 6000",
+      "out": "Set the time to 6000"
+    },
+    {
+      "command": "weather clear",
+      "out": "Set the weather to clear"
+    },
+    {
+      "command": "fill -18 68 -18 18 68 18 minecraft:grass_block",
+      "out": "Successfully filled 13 block(s)"
+    },
+    {
+      "command": "fill -18 69 -18 18 76 18 minecraft:air",
+      "out": "Successfully filled 68 block(s)"
+    },
+    {
+      "command": "fill -4 69 -4 -3 70 -4 minecraft:oak_log",
+      "out": "Successfully filled 4 block(s)"
+    },
+    {
+      "command": "setblock 4 69 4 minecraft:coal_ore",
+      "out": "Changed the block at 4, 69, 4"
+    },
+    {
+      "command": "setblock 4 70 4 minecraft:coal_ore",
+      "out": "Changed the block at 4, 70, 4"
+    },
+    {
+      "command": "setblock 5 69 4 minecraft:coal_ore",
+      "out": "Changed the block at 5, 69, 4"
+    },
+    {
+      "command": "clear Companion",
+      "out": "Removed 12 item(s) from player Companion"
+    },
+    {
+      "command": "give Companion oak_log 16",
+      "out": "Gave 16 [Oak Log] to Companion"
+    },
+    {
+      "command": "give Companion iron_pickaxe 1",
+      "out": "Gave 1 [Iron Pickaxe] to Companion"
+    },
+    {
+      "command": "give Companion iron_sword 1",
+      "out": "Gave 1 [Iron Sword] to Companion"
+    },
+    {
+      "command": "tp Companion 0.5 69 0.5",
+      "out": "Teleported Companion to 0.500000, 69.000000, 0.500000"
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "bridge-and-catalogue",
+      "passed": true,
+      "at": "2026-10-24T18:54:10.913Z",
+      "details": {
+        "health": {
+          "ok": true,
+          "schemaVersion": "1",
+          "capabilities": [
+            "plans",
+            "command-claims"
+          ],
+          "sessionId": "s-1",
+          "intentRevision": 0,
+          "state": "idle",
+          "faults": []
+        },
+        "skillCount": 13
+      }
+    },
+    {
+      "name": "scenario-setup",
+      "passed": true,
+      "at": "2026-10-24T18:54:16.314Z",
+      "details": {
+        "position": {
+          "x": 0.5,
+          "y": 69,
+          "z": 0.5
+        },
+        "health": 20,
+        "inventory": [
+          {
+            "name": "oak_log",
+            "count": 16,
+            "slot": 36
+          },
+          {
+            "name": "iron_pickaxe",
+            "count": 1,
+            "slot": 37
+          },
+          {
+            "name": "iron_sword",
+            "count": 1,
+            "slot": 38
+          }
+        ]
+      }
+    },
+    {
+      "name": "craft-planks",
+      "passed": true,
+      "at": "2026-10-24T18:54:16.776Z",
+      "planId": "live-1792868056316-1",
+      "status": "done",
+      "elapsedMs": 460,
+      "steps": [
+        {
+          "skillId": "craft_item",
+          "status": "success",
+          "data": {
+            "kind": "crafted",
+            "item": "oak_planks",
+            "actualCount": 8,
+            "requestedCount": 8,
+            "consumed": [
+              {
+                "name": "oak_log",
+                "count": 2
+              }
+            ],
+            "crafts": [
+              {
+                "item": "oak_planks",
+                "operations": 2,
+                "resultCount": 4
+              }
+            ],
+            "operations": 2,
+            "grid": "2x2",
+            "cursor": null
+          },
+          "effectState": "known"
+        }
+      ],
+      "verify": {
+        "data": {
+          "kind": "crafted",
+          "item": "oak_planks",
+          "actualCount": 8,
+          "requestedCount": 8,
+          "consumed": [
+            {
+              "name": "oak_log",
+              "count": 2
+            }
+          ],
+          "crafts": [
+            {
+              "item": "oak_planks",
+              "operations": 2,
+              "resultCount": 4
+            }
+          ],
+          "operations": 2,
+          "grid": "2x2",
+          "cursor": null
+        }
+      }
+    },
+    {
+      "name": "craft-table",
+      "passed": true,
+      "at": "2026-10-24T18:54:17.205Z",
+      "planId": "live-1792868056780-2",
+      "status": "done",
+      "elapsedMs": 424,
+      "steps": [
+        {
+          "skillId": "craft_item",
+          "status": "success",
+          "data": {
+            "kind": "crafted",
+            "item": "crafting_table",
+            "actualCount": 1,
+            "requestedCount": 1,
+            "consumed": [
+              {
+                "name": "oak_planks",
+                "count": 4
+              }
+            ],
+            "crafts": [
+              {
+                "item": "crafting_table",
+                "operations": 1,
+                "resultCount": 1
+              }
+            ],
+            "operations": 1,
+            "grid": "2x2",
+            "cursor": null
+          },
+          "effectState": "known"
+        }
+      ],
+      "verify": {
+        "data": {
+          "kind": "crafted",
+          "item": "crafting_table",
+          "actualCount": 1,
+          "requestedCount": 1,
+          "consumed": [
+            {
+              "name": "oak_planks",
+              "count": 4
+            }
+          ],
+          "crafts": [
+            {
+              "item": "crafting_table",
+              "operations": 1,
+              "resultCount": 1
+            }
+          ],
+          "operations": 1,
+          "grid": "2x2",
+          "cursor": null
+        }
+      }
+    },
+    {
+      "name": "place-table",
+      "passed": true,
+      "at": "2026-10-24T18:54:17.775Z",
+      "planId": "live-1792868057207-3",
+      "status": "done",
+      "elapsedMs": 443,
+      "steps": [
+        {
+          "skillId": "place_block",
+          "status": "success",
+          "data": {
+            "kind": "placed",
+            "created": true,
+            "block": "crafting_table",
+            "position": {
+              "x": -1,
+              "y": 69,
+              "z": 0
+            },
+            "count": 1
+          },
+          "effectState": "known"
+        }
+      ],
+      "verify": {
+        "data": {
+          "kind": "placed",
+          "created": true,
+          "block": "crafting_table",
+          "position": {
+            "x": -1,
+            "y": 69,
+            "z": 0
+          },
+          "count": 1
+        },
+        "worldSolid": true
+      }
+    },
+    {
+      "name": "craft-sword",
+      "passed": true,
+      "at": "2026-10-24T18:54:18.200Z",
+      "planId": "live-1792868057779-4",
+      "status": "done",
+      "elapsedMs": 421,
+      "steps": [
+        {
+          "skillId": "craft_item",
+          "status": "success",
+          "data": {
+            "kind": "crafted",
+            "item": "wooden_sword",
+            "actualCount": 1,
+            "requestedCount": 1,
+            "consumed": [
+              {
+                "name": "oak_planks",
+                "count": 4
+              },
+              {
+                "name": "stick",
+                "count": 1
+              }
+            ],
+            "crafts": [
+              {
+                "item": "stick",
+                "operations": 1,
+                "resultCount": 4
+              },
+              {
+                "item": "wooden_sword",
+                "operations": 1,
+                "resultCount": 1
+              }
+            ],
+            "operations": 2,
+            "grid": "3x3",
+            "cursor": null,
+            "table": {
+              "x": -1,
+              "y": 69,
+              "z": 0
+            }
+          },
+          "effectState": "known"
+        }
+      ],
+      "verify": {
+        "data": {
+          "kind": "crafted",
+          "item": "wooden_sword",
+          "actualCount": 1,
+          "requestedCount": 1,
+          "consumed": [
+            {
+              "name": "oak_planks",
+              "count": 4
+            },
+            {
+              "name": "stick",
+              "count": 1
+            }
+          ],
+          "crafts": [
+            {
+              "item": "stick",
+              "operations": 1,
+              "resultCount": 4
+            },
+            {
+              "item": "wooden_sword",
+              "operations": 1,
+              "resultCount": 1
+            }
+          ],
+          "operations": 2,
+          "grid": "3x3",
+          "cursor": null,
+          "table": {
+            "x": -1,
+            "y": 69,
+            "z": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "equip-sword",
+      "passed": true,
+      "at": "2026-10-24T18:54:18.214Z",
+      "planId": "live-1792868058203-5",
+      "status": "done",
+      "elapsedMs": 8,
+      "steps": [
+        {
+          "skillId": "equip_item",
+          "status": "success",
+          "data": {
+            "kind": "equipped",
+            "item": "wooden_sword",
+            "slot": "hand",
+            "equipment": {
+              "hand": "wooden_sword",
+              "off-hand": null,
+              "head": null,
+              "torso": null,
+              "legs": null,
+              "feet": null
+            }
+          },
+          "effectState": "known"
+        }
+      ],
+      "verify": {
+        "data": {
+          "kind": "equipped",
+          "item": "wooden_sword",
+          "slot": "hand",
+          "equipment": {
+            "hand": "wooden_sword",
+            "off-hand": null,
+            "head": null,
+            "torso": null,
+            "legs": null,
+            "feet": null
+          }
+        },
+        "hand": "wooden_sword"
+      }
+    },
+    {
+      "name": "equip-pickaxe",
+      "passed": true,
+      "at": "2026-10-24T18:54:18.225Z",
+      "planId": "live-1792868058216-6",
+      "status": "done",
+      "elapsedMs": 6,
+      "steps": [
+        {
+          "skillId": "equip_item",
+          "status": "success",
+          "data": {
+            "kind": "equipped",
+            "item": "iron_pickaxe",
+            "slot": "hand",
+            "equipment": {
+              "hand": "iron_pickaxe",
+              "off-hand": null,
+              "head": null,
+              "torso": null,
+              "legs": null,
+              "feet": null
+            }
+          },
+          "effectState": "known"
+        }
+      ],
+      "verify": {
+        "hand": "iron_pickaxe"
+      }
+    },
+    {
+      "name": "mine-coal-ore",
+      "passed": true,
+      "at": "2026-10-24T18:54:22.743Z",
+      "planId": "live-1792868058227-7",
+      "status": "done",
+      "elapsedMs": 4134,
+      "steps": [
+        {
+          "skillId": "mine_blocks",
+          "status": "success",
+          "metrics": {
+            "collected": 2
+          },
+          "data": {
+            "kind": "mined",
+            "count": 2,
+            "countUnit": "blocks",
+            "block": "coal_ore",
+            "blocks": [
+              {
+                "x": 4,
+                "y": 69,
+                "z": 4,
+                "name": "coal_ore"
+              },
+              {
+                "x": 4,
+                "y": 70,
+                "z": 4,
+                "name": "coal_ore"
+              }
+            ],
+            "drops": [
+              {
+                "name": "coal",
+                "count": 3
+              }
+            ]
+          },
+          "effectState": "known"
+        }
+      ],
+      "verify": {
+        "data": {
+          "kind": "mined",
+          "count": 2,
+          "countUnit": "blocks",
+          "block": "coal_ore",
+          "blocks": [
+            {
+              "x": 4,
+              "y": 69,
+              "z": 4,
+              "name": "coal_ore"
+            },
+            {
+              "x": 4,
+              "y": 70,
+              "z": 4,
+              "name": "coal_ore"
+            }
+          ],
+          "drops": [
+            {
+              "name": "coal",
+              "count": 3
+            }
+          ]
+        },
+        "blocksNow": [
+          "air",
+          "air",
+          "solid"
+        ]
+      }
+    },
+    {
+      "name": "collect-logs",
+      "passed": true,
+      "at": "2026-10-24T18:54:32.576Z",
+      "planId": "live-1792868062746-8",
+      "status": "done",
+      "elapsedMs": 9830,
+      "steps": [
+        {
+          "skillId": "collect_blocks",
+          "status": "success",
+          "metrics": {
+            "collected": 2
+          },
+          "data": {
+            "kind": "collect",
+            "requested": 2,
+            "collected": 2,
+            "radius": 32
+          },
+          "effectState": "known"
+        }
+      ],
+      "verify": {
+        "data": {
+          "kind": "collect",
+          "requested": 2,
+          "collected": 2,
+          "radius": 32
+        },
+        "metrics": {
+          "collected": 2
+        }
+      }
+    },
+    {
+      "name": "attack-zombie",
+      "passed": true,
+      "at": "2026-10-24T18:54:42.152Z",
+      "planId": "live-1792868072832-9",
+      "status": "done",
+      "elapsedMs": 9320,
+      "steps": [
+        {
+          "skillId": "equip_item",
+          "status": "success",
+          "data": {
+            "kind": "equipped",
+            "item": "iron_sword",
+            "slot": "hand",
+            "equipment": {
+              "hand": "iron_sword",
+              "off-hand": null,
+              "head": null,
+              "torso": null,
+              "legs": null,
+              "feet": null
+            }
+          },
+          "effectState": "known"
+        },
+        {
+          "skillId": "attack_mob",
+          "status": "success",
+          "metrics": {
+            "killed": 1
+          },
+          "data": {
+            "kind": "combat",
+            "target": "hostile",
+            "requestedCount": 1,
+            "killed": [
+              {
+                "id": 4290,
+                "name": "zombie"
+              }
+            ],
+            "weapon": "iron_sword",
+            "effectState": "known"
+          },
+          "effectState": "known"
+        }
+      ],
+      "verify": {
+        "data": {
+          "kind": "combat",
+          "target": "hostile",
+          "requestedCount": 1,
+          "killed": [
+            {
+              "id": 4290,
+              "name": "zombie"
+            }
+          ],
+          "weapon": "iron_sword",
+          "effectState": "known"
+        },
+        "killed": 1
+      }
+    },
+    {
+      "name": "build-hut",
+      "passed": true,
+      "at": "2026-10-24T18:56:04.117Z",
+      "planId": "live-1792868083996-10",
+      "status": "done",
+      "elapsedMs": 80121,
+      "steps": [
+        {
+          "skillId": "build_shelter",
+          "status": "success",
+          "metrics": {
+            "placed": 68,
+            "skipped": 0,
+            "attempted": 68,
+            "uncertain": 0
+          },
+          "data": {
+            "kind": "built",
+            "complete": true,
+            "blueprint": "hut_5x5",
+            "material": "oak_planks",
+            "origin": {
+              "x": -12,
+              "y": 69,
+              "z": -8
+            },
+            "clearance": 8.276472678623424,
+            "placed": 68,
+            "skipped": 0,
+            "attempted": 68,
+            "uncertain": 0,
+            "worldCounts": {
+              "total": 68,
+              "roof": 25,
+              "base": 25,
+              "interiorAir": 27,
+              "doorway": 2,
+              "windows": 3
+            }
+          },
+          "effectState": "known"
+        }
+      ],
+      "verify": {
+        "data": {
+          "kind": "built",
+          "complete": true,
+          "blueprint": "hut_5x5",
+          "material": "oak_planks",
+          "origin": {
+            "x": -12,
+            "y": 69,
+            "z": -8
+          },
+          "clearance": 8.276472678623424,
+          "placed": 68,
+          "skipped": 0,
+          "attempted": 68,
+          "uncertain": 0,
+          "worldCounts": {
+            "total": 68,
+            "roof": 25,
+            "base": 25,
+            "interiorAir": 27,
+            "doorway": 2,
+            "windows": 3
+          }
+        }
+      }
+    }
+  ],
+  "summary": {
+    "passed": 12,
+    "failed": 0,
+    "skipped": 0,
+    "ok": true
+  }
+}
