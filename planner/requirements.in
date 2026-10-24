@@ -1,0 +1,3 @@
+# Direct runtime dependencies only. The integrator generates the hash-pinned lock.
+httpx==0.28.1
+python-dotenv==1.2.4

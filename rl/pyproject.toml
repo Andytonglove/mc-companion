@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mc-rl"
+version = "0.1.0"
+description = "Isolated reinforcement-learning client and training pipeline for mc-companion"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Proprietary" }
+dependencies = [
+  "numpy==2.2.4",
+  "gymnasium==1.0.0",
+  "stable-baselines3==2.5.0",
+  "torch==2.5.1",
+  "tensorboard==2.19.0",
+  "httpx==0.28.1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest==8.3.4",
+]
+
+[project.scripts]
+mc-rl-train = "mc_rl.train:main"
+mc-rl-evaluate = "mc_rl.evaluate:main"
+mc-rl-smoke = "mc_rl.smoke:main"
+mc-rl-imitation = "mc_rl.imitation:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"
+filterwarnings = [
+  "ignore::DeprecationWarning",
+]
+
+[tool.unittest]
+start-directory = "tests"

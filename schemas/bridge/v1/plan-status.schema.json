@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mc-companion.local/schemas/bridge/v1/plan-status.schema.json",
+  "title": "PlanStatus",
+  "description": "Authoritative plan record returned by GET /plans/:id and POST /plans. Unknown history uses status=unknown, steps=[], revision=0.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "planId", "status", "revision", "steps"],
+  "properties": {
+    "schemaVersion": { "const": "1" },
+    "planId": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "sessionId": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "intentRevision": { "type": "integer", "minimum": 0 },
+    "requestId": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "commandId": { "type": "integer", "minimum": 0 },
+    "priority": { "type": "integer", "enum": [0, 1, 2, 3] },
+    "status": {
+      "enum": ["accepted", "running", "done", "failed", "cancelled", "unknown"]
+    },
+    "acceptedAt": { "type": "integer", "minimum": 0 },
+    "updatedAt": { "type": "integer", "minimum": 0 },
+    "revision": { "type": "integer", "minimum": 0 },
+    "expiresAt": { "type": "integer", "minimum": 0 },
+    "rootFailureId": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "recoveryAttempt": { "type": "integer", "minimum": 1 },
+    "steps": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/step" }
+    }
+  },
+  "$defs": {
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "skillId", "params", "status"],
+      "properties": {
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "skillId": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "params": { "type": "object" },
+        "originalParams": { "type": "object" },
+        "status": {
+          "enum": [
+            "pending",
+            "running",
+            "success",
+            "failed",
+            "preempted",
+            "timeout",
+            "unavailable",
+            "cancelled"
+          ]
+        },
+        "result": { "$ref": "#/$defs/result" }
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "skillId", "status", "durationMs"],
+      "properties": {
+        "taskId": { "type": "string" },
+        "skillId": { "type": "string" },
+        "status": {
+          "enum": [
+            "success",
+            "failed",
+            "preempted",
+            "timeout",
+            "unavailable",
+            "cancelled"
+          ]
+        },
+        "durationMs": { "type": "number", "minimum": 0 },
+        "effectState": { "enum": ["known", "unknown"] },
+        "reason": { "type": "string" },
+        "cancelReason": { "type": "string" },
+        "metrics": { "type": "object", "additionalProperties": { "type": "number" } },
+        "data": { "type": "object" },
+        "planId": { "type": "string" },
+        "stepIndex": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

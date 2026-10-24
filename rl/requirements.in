@@ -1,0 +1,8 @@
+# Direct runtime dependencies for the isolated RL package.
+# The integrator resolves and hashes the full lock from this file.
+numpy==2.2.4
+gymnasium==1.0.0
+stable-baselines3==2.5.0
+torch==2.5.1
+tensorboard==2.19.0
+httpx==0.28.1

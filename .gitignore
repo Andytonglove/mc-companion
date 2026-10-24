@@ -1,0 +1,51 @@
+# dependencies
+node_modules/
+.npm-cache/
+.pip-cache/
+.venv/
+**/.venv/
+
+# build output
+executor/dist/
+dist/
+build/
+*.tsbuildinfo
+
+# environment / credentials
+.env
+*.env.local
+**/.env
+!.env.example
+**.pem
+**.key
+secrets/
+
+# minecraft servers and worlds (never commit worlds, logs, jars)
+.server/
+.server-rl/
+server.jar
+eula.txt
+world/
+world_nether/
+world_the_end/
+rl-world/
+logs/
+
+# planner / RL runtime data
+planner/runs/
+rl/runs/
+*.npz
+*.zip
+!executor/package-lock.json
+
+# caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.DS_Store
+*.log
+
+# local tools
+.tools/

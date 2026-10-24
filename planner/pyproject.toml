@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mc-planner"
+version = "0.1.0"
+description = "Reliable Python coordinator, planner and optional judge for mc-companion"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "UNLICENSED" }
+dependencies = [
+  "httpx==0.28.1",
+  "python-dotenv==1.2.4",
+]
+
+[project.optional-dependencies]
+test = [
+  "pytest==8.3.4",
+  "jsonschema==4.23.0",
+]
+
+[project.scripts]
+mc-planner = "mc_planner.daemon:main"
+mc-planner-verify-model = "mc_planner.verify_model:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["mc_planner*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = [
+  "integration: cross-language HTTP chain against the Node in-memory fixture (needs MC_INTEGRATION_READY)",
+]
+addopts = "-ra"

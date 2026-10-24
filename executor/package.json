@@ -1,0 +1,39 @@
+{
+  "name": "mc-companion-executor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "mc-companion Node/TypeScript executor: single-body scheduler, 13 deterministic skills, HTTP bridge, RL bridge",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "build:test": "tsc -p tsconfig.json",
+    "test": "npm run build:test && node --test dist/test",
+    "run:built": "node dist/src/index.js",
+    "test:ts": "tsx --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "ajv": "8.20.0",
+    "minecraft-data": "3.117.0",
+    "mineflayer": "4.39.0",
+    "mineflayer-armor-manager": "2.0.1",
+    "mineflayer-collectblock": "1.6.0",
+    "mineflayer-pathfinder": "2.4.5",
+    "mineflayer-pvp": "1.3.2",
+    "mineflayer-tool": "1.2.0",
+    "prismarine-block": "1.23.0",
+    "prismarine-entity": "2.6.0",
+    "prismarine-item": "1.18.0",
+    "prismarine-recipe": "1.5.0",
+    "prismarine-windows": "2.10.0",
+    "vec3": "0.1.10"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.5",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}

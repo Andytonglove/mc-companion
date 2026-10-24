@@ -1,0 +1,494 @@
+{
+  "schemaVersion": "1",
+  "description": "Shared positive/negative cases for schemas/bridge/v1. Both executor (Ajv 2020) and planner (jsonschema / fail-closed subset) must agree on every entry. check=schema means a pure JSON-Schema validator rejects it; check=semantic means the schema accepts it but the protocol layer must reject it; check=both means either layer is acceptable.",
+  "planRequest": {
+    "valid": [
+      {
+        "name": "single_inventory_step",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-current",
+          "intentRevision": 1,
+          "requestId": "standalone-request",
+          "planId": "standalone-plan",
+          "steps": [{ "taskId": "standalone-plan-s0", "skillId": "inventory", "params": {} }]
+        }
+      },
+      {
+        "name": "craft_then_equip",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 7,
+          "commandId": 42,
+          "requestId": "request-example",
+          "planId": "plan-example",
+          "expiresAt": 1900000000000,
+          "steps": [
+            {
+              "taskId": "plan-example-s0",
+              "skillId": "craft_item",
+              "params": { "item": "wooden_pickaxe", "count": 1 },
+              "reason": "按有限配方使用现有原料"
+            },
+            {
+              "taskId": "plan-example-s1",
+              "skillId": "equip_item",
+              "params": { "item": "wooden_pickaxe", "slot": "hand" },
+              "reason": "实际主手装备确认"
+            }
+          ]
+        }
+      },
+      {
+        "name": "four_steps_max",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 3,
+          "requestId": "request-four",
+          "planId": "plan-four",
+          "steps": [
+            { "taskId": "plan-four-s0", "skillId": "collect_blocks", "params": { "block": "oak_log", "count": 2 } },
+            { "taskId": "plan-four-s1", "skillId": "craft_item", "params": { "item": "oak_planks", "count": 4 } },
+            { "taskId": "plan-four-s2", "skillId": "place_block", "params": { "block": "crafting_table" } },
+            {
+              "taskId": "plan-four-s3",
+              "skillId": "follow",
+              "params": { "distance": 3, "durationMs": 5000 }
+            }
+          ]
+        }
+      },
+      {
+        "name": "follow_with_duration",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 4,
+          "requestId": "request-follow",
+          "planId": "plan-follow",
+          "steps": [
+            {
+              "taskId": "plan-follow-s0",
+              "skillId": "follow",
+              "params": { "distance": 3, "durationMs": 1000 }
+            }
+          ]
+        }
+      },
+      {
+        "name": "recovery_attempt_one",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 5,
+          "requestId": "request-recovery",
+          "planId": "plan-recovery",
+          "rootFailureId": "task-original",
+          "recoveryAttempt": 1,
+          "steps": [
+            {
+              "taskId": "plan-recovery-s0",
+              "skillId": "collect_blocks",
+              "params": { "block": "oak_log", "count": 4 }
+            }
+          ]
+        }
+      },
+      {
+        "name": "timeout_bounds",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 6,
+          "requestId": "request-timeout",
+          "planId": "plan-timeout",
+          "steps": [
+            {
+              "taskId": "plan-timeout-s0",
+              "skillId": "inventory",
+              "params": {},
+              "timeoutMs": 1
+            },
+            {
+              "taskId": "plan-timeout-s1",
+              "skillId": "equip_item",
+              "params": { "mode": "best_armor" },
+              "timeoutMs": 3600000
+            }
+          ]
+        }
+      }
+    ],
+    "invalid": [
+      {
+        "name": "zero_steps",
+        "check": "schema",
+        "reason": "steps must contain 1..4 entries",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 1,
+          "requestId": "request-empty",
+          "planId": "plan-empty",
+          "steps": []
+        }
+      },
+      {
+        "name": "five_steps",
+        "check": "schema",
+        "reason": "at most four steps may be accepted atomically",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 1,
+          "requestId": "request-five",
+          "planId": "plan-five",
+          "steps": [
+            { "taskId": "p-s0", "skillId": "inventory", "params": {} },
+            { "taskId": "p-s1", "skillId": "inventory", "params": {} },
+            { "taskId": "p-s2", "skillId": "inventory", "params": {} },
+            { "taskId": "p-s3", "skillId": "inventory", "params": {} },
+            { "taskId": "p-s4", "skillId": "inventory", "params": {} }
+          ]
+        }
+      },
+      {
+        "name": "extra_top_level_field",
+        "check": "schema",
+        "reason": "additionalProperties must be false at the top level",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 1,
+          "requestId": "request-extra",
+          "planId": "plan-extra",
+          "priority": 1,
+          "steps": [{ "taskId": "plan-extra-s0", "skillId": "inventory", "params": {} }]
+        }
+      },
+      {
+        "name": "step_extra_field",
+        "check": "schema",
+        "reason": "steps only allow taskId/skillId/params/timeoutMs/reason",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 1,
+          "requestId": "request-step-extra",
+          "planId": "plan-step-extra",
+          "steps": [
+            {
+              "taskId": "plan-step-extra-s0",
+              "skillId": "inventory",
+              "params": {},
+              "retries": 2
+            }
+          ]
+        }
+      },
+      {
+        "name": "five_step_semantic",
+        "check": "both",
+        "reason": "identical semantic rule enforced by the plan layer",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 1,
+          "requestId": "request-five-semantic",
+          "planId": "plan-five-semantic",
+          "steps": [
+            { "taskId": "q-s0", "skillId": "inventory", "params": {} },
+            { "taskId": "q-s1", "skillId": "inventory", "params": {} },
+            { "taskId": "q-s2", "skillId": "inventory", "params": {} },
+            { "taskId": "q-s3", "skillId": "inventory", "params": {} },
+            { "taskId": "q-s4", "skillId": "inventory", "params": {} }
+          ]
+        }
+      },
+      {
+        "name": "non_last_follow_without_duration",
+        "check": "semantic",
+        "reason": "a follow step that is not last must carry an explicit durationMs",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 2,
+          "requestId": "request-follow-tail",
+          "planId": "plan-follow-tail",
+          "steps": [
+            { "taskId": "plan-follow-tail-s0", "skillId": "follow", "params": { "distance": 3 } },
+            { "taskId": "plan-follow-tail-s1", "skillId": "inventory", "params": {} }
+          ]
+        }
+      },
+      {
+        "name": "timeout_zero",
+        "check": "schema",
+        "reason": "timeoutMs must be >= 1",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 2,
+          "requestId": "request-timeout-zero",
+          "planId": "plan-timeout-zero",
+          "steps": [
+            { "taskId": "plan-timeout-zero-s0", "skillId": "inventory", "params": {}, "timeoutMs": 0 }
+          ]
+        }
+      },
+      {
+        "name": "reason_too_long",
+        "check": "schema",
+        "reason": "reason is capped at 200 characters",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 2,
+          "requestId": "request-reason-long",
+          "planId": "plan-reason-long",
+          "steps": [
+            {
+              "taskId": "plan-reason-long-s0",
+              "skillId": "inventory",
+              "params": {},
+              "reason": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          ]
+        }
+      },
+      {
+        "name": "recovery_without_root_failure",
+        "check": "schema",
+        "reason": "recoveryAttempt requires rootFailureId",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 2,
+          "requestId": "request-recovery-bad",
+          "planId": "plan-recovery-bad",
+          "recoveryAttempt": 1,
+          "steps": [
+            { "taskId": "plan-recovery-bad-s0", "skillId": "collect_blocks", "params": { "block": "oak_log", "count": 1 } }
+          ]
+        }
+      },
+      {
+        "name": "recovery_attempt_two",
+        "check": "schema",
+        "reason": "only one recovery attempt is allowed",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 2,
+          "requestId": "request-recovery-two",
+          "planId": "plan-recovery-two",
+          "rootFailureId": "task-original",
+          "recoveryAttempt": 2,
+          "steps": [
+            { "taskId": "plan-recovery-two-s0", "skillId": "collect_blocks", "params": { "block": "oak_log", "count": 1 } }
+          ]
+        }
+      },
+      {
+        "name": "schema_version_is_number",
+        "check": "schema",
+        "reason": "schemaVersion is the string \"1\"",
+        "payload": {
+          "schemaVersion": 1,
+          "sessionId": "s-example",
+          "intentRevision": 1,
+          "requestId": "request-version",
+          "planId": "plan-version",
+          "steps": [{ "taskId": "plan-version-s0", "skillId": "inventory", "params": {} }]
+        }
+      },
+      {
+        "name": "intent_revision_negative",
+        "check": "schema",
+        "reason": "intentRevision must be a non-negative integer",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": -1,
+          "requestId": "request-rev",
+          "planId": "plan-rev",
+          "steps": [{ "taskId": "plan-rev-s0", "skillId": "inventory", "params": {} }]
+        }
+      },
+      {
+        "name": "empty_task_id",
+        "check": "schema",
+        "reason": "taskId must be a non-empty string",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 1,
+          "requestId": "request-task-id",
+          "planId": "plan-task-id",
+          "steps": [{ "taskId": "", "skillId": "inventory", "params": {} }]
+        }
+      },
+      {
+        "name": "params_not_object",
+        "check": "schema",
+        "reason": "params must be a JSON object",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 1,
+          "requestId": "request-params",
+          "planId": "plan-params",
+          "steps": [{ "taskId": "plan-params-s0", "skillId": "inventory", "params": [] }]
+        }
+      },
+      {
+        "name": "unknown_skill",
+        "check": "semantic",
+        "reason": "plan steps must reference a catalogued skill",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 1,
+          "requestId": "request-unknown",
+          "planId": "plan-unknown",
+          "steps": [{ "taskId": "plan-unknown-s0", "skillId": "teleport", "params": {} }]
+        }
+      },
+      {
+        "name": "duplicate_task_ids",
+        "check": "semantic",
+        "reason": "taskIds must be unique inside a plan",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 1,
+          "requestId": "request-dup",
+          "planId": "plan-dup",
+          "steps": [
+            { "taskId": "plan-dup-s0", "skillId": "inventory", "params": {} },
+            { "taskId": "plan-dup-s0", "skillId": "inventory", "params": {} }
+          ]
+        }
+      },
+      {
+        "name": "params_schema_violation",
+        "check": "semantic",
+        "reason": "bound params must satisfy the skill paramsSchema (count must be an integer 1..256)",
+        "payload": {
+          "schemaVersion": "1",
+          "sessionId": "s-example",
+          "intentRevision": 1,
+          "requestId": "request-params-schema",
+          "planId": "plan-params-schema",
+          "steps": [
+            {
+              "taskId": "plan-params-schema-s0",
+              "skillId": "collect_blocks",
+              "params": { "block": "oak_log", "count": "many" }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "planStatus": {
+    "valid": [
+      {
+        "name": "accepted_plan",
+        "payload": {
+          "schemaVersion": "1",
+          "planId": "plan-example",
+          "sessionId": "s-example",
+          "intentRevision": 7,
+          "requestId": "request-example",
+          "priority": 1,
+          "status": "accepted",
+          "acceptedAt": 1700000000000,
+          "updatedAt": 1700000000000,
+          "revision": 1,
+          "steps": [
+            { "taskId": "plan-example-s0", "skillId": "craft_item", "params": { "item": "wooden_pickaxe" }, "status": "pending" }
+          ]
+        }
+      },
+      {
+        "name": "done_with_result",
+        "payload": {
+          "schemaVersion": "1",
+          "planId": "plan-done",
+          "status": "done",
+          "revision": 3,
+          "steps": [
+            {
+              "taskId": "plan-done-s0",
+              "skillId": "inventory",
+              "params": {},
+              "status": "success",
+              "result": {
+                "taskId": "plan-done-s0",
+                "skillId": "inventory",
+                "status": "success",
+                "durationMs": 12,
+                "effectState": "known",
+                "metrics": { "totalCount": 4 },
+                "data": { "kind": "inventory" }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "unknown_envelope",
+        "payload": {
+          "schemaVersion": "1",
+          "planId": "plan-unknown-history",
+          "status": "unknown",
+          "revision": 0,
+          "steps": []
+        }
+      }
+    ],
+    "invalid": [
+      {
+        "name": "bad_status",
+        "check": "schema",
+        "reason": "status vocabulary is closed",
+        "payload": { "schemaVersion": "1", "planId": "p", "status": "finished", "revision": 0, "steps": [] }
+      },
+      {
+        "name": "bad_step_status",
+        "check": "schema",
+        "reason": "step status must be pending/running or a TaskStatus",
+        "payload": {
+          "schemaVersion": "1",
+          "planId": "p2",
+          "status": "running",
+          "revision": 1,
+          "steps": [{ "taskId": "t", "skillId": "inventory", "params": {}, "status": "queued" }]
+        }
+      },
+      {
+        "name": "result_missing_duration",
+        "check": "schema",
+        "reason": "TaskResult requires taskId/skillId/status/durationMs",
+        "payload": {
+          "schemaVersion": "1",
+          "planId": "p3",
+          "status": "done",
+          "revision": 2,
+          "steps": [
+            {
+              "taskId": "t",
+              "skillId": "inventory",
+              "params": {},
+              "status": "success",
+              "result": { "taskId": "t", "skillId": "inventory", "status": "success" }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

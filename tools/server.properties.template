@@ -1,0 +1,20 @@
+# Managed template for the formal (single-owner) Minecraft 1.21.6 server.
+# tools/setup-server.mjs renders this file into .server/server.properties.
+# Do not hand-edit the generated file: setup detects template drift and refuses;
+# `--force` only exists to re-render this template (it never changes the RCON
+# password and is never used in normal steps).
+#
+# The server is loopback-only and uses offline identities for a single local
+# main player; it must never be exposed to the internet as-is.
+# The RCON password is generated on first setup and never overwritten.
+# Never commit the rendered file (it contains the password).
+server-port=25566
+server-ip=127.0.0.1
+online-mode=false
+difficulty=normal
+level-name=world-p0-baseline
+level-seed=mc-companion-p0-1
+enable-rcon=true
+rcon.port=25575
+rcon.password=${RCON_PASSWORD}
+broadcast-rcon-to-ops=true

@@ -1,0 +1,16 @@
+# Pinned direct runtime dependencies (Python 3.11, CPU-only training).
+#
+# install order used by the reproduction runbook (13.4):
+#   python -m venv rl/.venv
+#   .\rl\.venv\Scripts\python.exe -m pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+#   .\rl\.venv\Scripts\python.exe -m pip install -r rl/requirements.txt
+#
+# A fully-resolved, hashed lock (including transitive dependencies) is
+# produced by the integrator; this file deliberately lists only the direct
+# dependency set and must stay in sync with rl/requirements.in.
+numpy==2.2.4
+gymnasium==1.0.0
+stable-baselines3==2.5.0
+torch==2.5.1
+tensorboard==2.19.0
+httpx==0.28.1

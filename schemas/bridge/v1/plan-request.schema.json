@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mc-companion.local/schemas/bridge/v1/plan-request.schema.json",
+  "title": "PlanRequest",
+  "description": "Atomic plan submission (1..4 steps). See AGENT_REPRODUCTION_SPEC.md section 6.2.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "sessionId", "intentRevision", "requestId", "planId", "steps"],
+  "properties": {
+    "schemaVersion": { "const": "1" },
+    "sessionId": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "intentRevision": { "type": "integer", "minimum": 0 },
+    "commandId": { "type": "integer", "minimum": 0 },
+    "requestId": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "planId": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "expiresAt": { "type": "integer", "minimum": 0 },
+    "rootFailureId": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "recoveryAttempt": { "const": 1 },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": { "$ref": "#/$defs/step" }
+    }
+  },
+  "dependentRequired": {
+    "rootFailureId": ["recoveryAttempt"],
+    "recoveryAttempt": ["rootFailureId"]
+  },
+  "$defs": {
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "skillId", "params"],
+      "properties": {
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "skillId": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "params": { "type": "object" },
+        "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 3600000 },
+        "reason": { "type": "string", "maxLength": 200 }
+      }
+    }
+  }
+}
