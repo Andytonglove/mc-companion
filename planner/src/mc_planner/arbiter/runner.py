@@ -325,6 +325,7 @@ class PlanningRunner:
                 skills=skills,
                 deadline=deadline,
                 hint=retry_hint,
+                goal_text=goal_for_prompt(goal),
                 max_attempts=max(1, admissions.remaining),
             )
             admissions.consume(

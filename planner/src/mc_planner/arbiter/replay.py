@@ -34,6 +34,7 @@ class StubPlanner:
         skills: Any = None,
         deadline: float | None = None,
         hint: str | None = None,
+        goal_text: str | None = None,
         max_attempts: int = 2,
     ) -> PlannerResult:
         if deadline is not None and self.clock() >= deadline:
@@ -190,6 +191,7 @@ class ReplayPlanner:
         skills: Any = None,
         deadline: float | None = None,
         hint: str | None = None,
+        goal_text: str | None = None,
         max_attempts: int = 2,
     ) -> PlannerResult:
         if deadline is not None and self.clock() >= deadline:
@@ -236,6 +238,7 @@ class OfflinePlanner:
         skills: Any = None,
         deadline: float | None = None,
         hint: str | None = None,
+        goal_text: str | None = None,
         max_attempts: int = 2,
     ) -> PlannerResult:
         return PlannerResult(
