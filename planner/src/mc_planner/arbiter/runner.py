@@ -91,7 +91,8 @@ def _coverage_retry_hint(outcome: PlanningOutcome) -> str:
     return (
         "上一份计划没有覆盖目标"
         + (f"（缺：{missing}）" if missing else "")
-        + "。必须用技能实现该目标，重新输出完整的 JSON 计划。"
+        + "。制作类目标必须用 craft_item 产出该物品，不能用 place_block 或 "
+        "inventory 代替；重新输出完整的 JSON 计划。"
     )
 
 
@@ -278,8 +279,14 @@ class PlanningRunner:
 
         retry_hint = hint
         outcome: PlanningOutcome | None = None
+        # One corrective re-ask ("repair") is allowed even when the command's
+        # two-admission budget was spent on the advisory judge plus the first
+        # plan: it never loops, and it is still a single, bounded extra call.
+        repair_left = 1
         for attempt in range(2):
-            if admissions.remaining <= 0 or self._clock() >= deadline:
+            if self._clock() >= deadline:
+                break
+            if admissions.remaining <= 0 and repair_left <= 0:
                 break
             planner_result: PlannerResult = self.planner.plan(
                 request_text=request_text,
@@ -287,7 +294,7 @@ class PlanningRunner:
                 skills=skills,
                 deadline=deadline,
                 hint=retry_hint,
-                max_attempts=admissions.remaining,
+                max_attempts=max(1, admissions.remaining),
             )
             admissions.consume(
                 max(1, planner_result.attempts) if planner_result.ok else planner_result.attempts
@@ -305,12 +312,13 @@ class PlanningRunner:
             if not planner_result.ok:
                 if (
                     attempt == 0
-                    and admissions.remaining > 0
+                    and repair_left > 0
                     and (planner_result.error_code or "") in RETRYABLE_PLAN_ERRORS
                 ):
                     # One corrective re-ask for malformed output (never repair the
                     # text ourselves; the second answer still goes through the
                     # same strict parser).
+                    repair_left -= 1
                     retry_hint = _malformed_plan_hint(planner_result)
                     self._log("planning output was malformed; retrying once with a hint")
                     continue
@@ -346,8 +354,9 @@ class PlanningRunner:
                 outcome.kind == "failed"
                 and outcome.reason == "coverage"
                 and attempt == 0
-                and admissions.remaining > 0
+                and repair_left > 0
             ):
+                repair_left -= 1
                 retry_hint = _coverage_retry_hint(outcome)
                 self._log("plan did not cover the goal; retrying once with the gap")
                 continue
@@ -408,6 +417,7 @@ class PlanningRunner:
                 kind="failed",
                 reason="coverage",
                 feedback=_feedback("；".join(part for part in parts if part)),
+                steps=steps,
                 goal=goal,
                 coverage=report,
                 judge=judge_verdict,

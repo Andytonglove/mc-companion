@@ -853,6 +853,10 @@ class Coordinator:
         # no_plan / failed
         record["phase"] = PHASE_FAILED if outcome.kind == "failed" else PHASE_DONE
         record["lastError"] = outcome.reason or None
+        if outcome.kind == "failed" and outcome.steps:
+            # Keep what the model actually proposed when the plan was refused,
+            # so a coverage rejection can be diagnosed after the fact.
+            record["rejectedSteps"] = [step.to_wire() for step in outcome.steps]
         put_record(self.state, record)
         self._save()
         if outcome.feedback:
