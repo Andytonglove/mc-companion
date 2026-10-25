@@ -1,0 +1,108 @@
+{
+ "budget": {
+  "attempts": 1,
+  "byModel": {
+   "deepseek-flash": 0.0003445
+  },
+  "entries": [
+   [
+    1792895720.085887,
+    0.0003445,
+    "deepseek-flash"
+   ]
+  ],
+  "inflight": [],
+  "limitUsd": 1.0,
+  "windowSeconds": 3600.0
+ },
+ "commands": {
+  "1": {
+   "ackDetail": null,
+   "ackStatus": null,
+   "acked": false,
+   "atMs": 1792895718508,
+   "attempts": 1,
+   "commandId": 1,
+   "deadlineS": 1792895728.508,
+   "duplicateReceipt": false,
+   "feedbackIds": [
+    "request-059cec768a7c77f3762e3ad9-done"
+   ],
+   "intentRevision": 0,
+   "kind": "control",
+   "lastError": null,
+   "modelCalls": 1,
+   "nextPollAtMs": 1792895720611,
+   "payload": {
+    "commandId": 1,
+    "expiresAt": 1792895728508,
+    "intentRevision": 0,
+    "planId": "plan-059cec768a7c77f3762e3ad9",
+    "requestId": "request-059cec768a7c77f3762e3ad9",
+    "schemaVersion": "1",
+    "sessionId": "s-1",
+    "steps": [
+     {
+      "params": {
+       "block": "oak_log",
+       "count": 2,
+       "radius": 32
+      },
+      "reason": "收集两块橡木原木",
+      "skillId": "collect_blocks",
+      "taskId": "plan-059cec768a7c77f3762e3ad9-s0"
+     },
+     {
+      "params": {},
+      "reason": "汇报背包数量",
+      "skillId": "inventory",
+      "taskId": "plan-059cec768a7c77f3762e3ad9-s1"
+     }
+    ]
+   },
+   "phase": "done",
+   "planId": "plan-059cec768a7c77f3762e3ad9",
+   "planRevision": 7,
+   "planStatus": "done",
+   "requestId": "request-059cec768a7c77f3762e3ad9",
+   "sessionChanged": false,
+   "sessionId": "s-1",
+   "submittedAtMs": 1792895720094,
+   "superseded": false,
+   "text": "收集两块橡木原木，然后汇报背包数量",
+   "verification": [
+    {
+     "ok": true,
+     "reason": "",
+     "target": "collect oak_log x2",
+     "taskId": "plan-059cec768a7c77f3762e3ad9-s0"
+    },
+    {
+     "ok": true,
+     "reason": "",
+     "target": "inventory",
+     "taskId": "plan-059cec768a7c77f3762e3ad9-s1"
+    }
+   ],
+   "verificationComplete": true
+  }
+ },
+ "connectedOnce": true,
+ "cursor": 1,
+ "intentRevision": 0,
+ "lastGap": false,
+ "outbox": [
+  {
+   "attempts": 1,
+   "commandId": 1,
+   "intentRevision": 0,
+   "messageId": "request-059cec768a7c77f3762e3ad9-done",
+   "reason": null,
+   "sessionId": "s-1",
+   "status": "sent",
+   "text": "完成了：收集两块橡木原木，然后汇报背包数量"
+  }
+ ],
+ "sessionId": "s-1",
+ "version": 1
+}

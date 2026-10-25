@@ -52,6 +52,16 @@ function createArena(): Arena {
     },
   };
   rcon.handler = (command: string): string => {
+    // Arena preparation (spec 10.1) runs once before the first episode.
+    if (command.startsWith('gamerule ')) return 'ok';
+    if (command.startsWith('time set ')) return 'ok';
+    if (command.startsWith('weather ')) return 'ok';
+    if (command.startsWith('difficulty ')) return 'ok';
+    if (command.startsWith('setworldspawn ')) return 'ok';
+    if (command.startsWith('forceload ')) return 'ok';
+    if (command.startsWith('fill ')) return 'ok';
+    if (command.startsWith('spawnpoint ')) return 'ok';
+    if (command.startsWith('execute if block')) return 'Test passed';
     if (command.startsWith('kill @e')) return 'Killed 0 entities';
     if (command.startsWith('effect ')) return 'ok';
     if (command.startsWith('gamemode')) return 'ok';

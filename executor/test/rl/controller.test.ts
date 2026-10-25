@@ -71,6 +71,16 @@ function createHarness(options: Partial<Pick<RlHarness, 'failEquipment' | 'failH
   rcon.handler = (command: string): string => {
     if (command.startsWith('kill @e[tag=mc_rl_target]')) return 'Killed 1 entity';
     if (command.startsWith('kill @e[type=minecraft:item')) return 'Killed 0 entities';
+    // Arena preparation (spec 10.1) runs once before the first episode.
+    if (command.startsWith('gamerule ')) return 'set';
+    if (command.startsWith('time set ')) return 'Set the time';
+    if (command.startsWith('weather ')) return 'Set the weather';
+    if (command.startsWith('difficulty ')) return 'Set difficulty';
+    if (command.startsWith('setworldspawn ')) return 'Set the world spawn point';
+    if (command.startsWith('forceload ')) return 'Added chunk';
+    if (command.startsWith('fill ')) return 'Successfully filled 0 block(s)';
+    if (command.startsWith('execute if block')) return 'Test passed';
+    if (command.startsWith('spawnpoint ')) return 'Set spawn point';
     if (command.startsWith('effect clear')) return '';
     if (command.startsWith('gamemode')) return 'Set gamemode';
     if (command.startsWith('tp ')) {
@@ -582,6 +592,35 @@ test('unknown actions are rejected before touching the body', async () => {
       /invalid action/i,
     );
     assert.equal(harness.scheduler.submissions.length, 1);
+  } finally {
+    harness.close();
+  }
+});
+
+test('parseUuid accepts the 1.21.6 int-array form as well as the dashed form', async () => {
+  const { parseUuid } = await import('../../src/rl/controller.js');
+  assert.equal(
+    parseUuid('Zombie has the following entity data: [I; 723619576, -873184567, -1796739271, -905544689]'),
+    '2b218ef8-cbf4-42c9-94e7-ef39ca067c0f',
+  );
+  assert.equal(
+    parseUuid('UUID: 123E4567-E89B-12D3-A456-426614174000'),
+    '123e4567-e89b-12d3-a456-426614174000',
+  );
+  assert.equal(parseUuid('no uuid here'), null);
+});
+
+test('reset prepares the training arena exactly once (spec 10.1)', async () => {
+  const harness = createHarness();
+  try {
+    await harness.controller.reset({ seed: 7, stage: 'stationary', clientId: CLIENT });
+    const first = harness.rcon.commands.filter((c: string) => c.includes('fill -12 79 -12 12 79 12 minecraft:stone'));
+    assert.equal(first.length, 1, 'arena platform is created on the first reset');
+    const worldspawn = harness.rcon.commands.filter((c: string) => c.startsWith('setworldspawn 0 80 0'));
+    assert.equal(worldspawn.length, 1);
+    await harness.controller.reset({ seed: 8, stage: 'stationary', clientId: CLIENT });
+    const again = harness.rcon.commands.filter((c: string) => c.includes('fill -12 79 -12 12 79 12 minecraft:stone'));
+    assert.equal(again.length, 1, 'later resets do not rebuild the world snapshot');
   } finally {
     harness.close();
   }

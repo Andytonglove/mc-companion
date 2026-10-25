@@ -49,3 +49,6 @@ __pycache__/
 
 # local tools
 .tools/
+
+# python editable install metadata
+*.egg-info/

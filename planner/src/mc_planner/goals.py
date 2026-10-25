@@ -988,7 +988,10 @@ def _check_result(
             return f"实际丢弃 {count} < 目标 {wanted}"
         return None
     if target.kind in ("collect", "mine"):
-        if kind not in ("collected", "mined", "collected_blocks", "mine"):
+        # The deterministic executor reports successful collect_blocks results
+        # with kind="collect"; "collected"/"collected_blocks"/"mine" are kept for
+        # older payloads and for the mining skill.
+        if kind not in ("collect", "collected", "mined", "collected_blocks", "mine"):
             return f"结果 kind={kind!r}，不是采集/采矿结果"
         if target.item and not item_matches(target.item, data.get("block") or data.get("item")):
             return "采集方块与目标不一致"

@@ -327,8 +327,18 @@ function cloneResponse<T>(value: T): T {
 }
 
 export function parseUuid(text: string): string | null {
-  const match = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/.exec(text);
-  return match ? match[0].toLowerCase() : null;
+  const dashed = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/.exec(text);
+  if (dashed) return dashed[0].toLowerCase();
+  // Minecraft 1.21.6 answers `data get entity <selector> UUID` with an int
+  // array: `[I; 723619576, -873184567, -1796739271, -905544689]`. Two signed
+  // 32-bit halves per 64-bit half, big-endian.
+  const asInts = /\[\s*I;\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*\]/.exec(text);
+  if (!asInts) return null;
+  const hex = asInts
+    .slice(1, 5)
+    .map((raw) => (Number(raw) >>> 0).toString(16).padStart(8, '0'))
+    .join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
 export function parseHealthText(text: string): number | null {
@@ -383,6 +393,8 @@ export class RlEpisodeController {
 
   private physicsTicks = 0;
   private diedSinceReset = false;
+  /** The training arena is prepared once per bridge process (spec 10.1). */
+  private arenaPrepared = false;
   private readonly journal: RlJournalRecord[] = [];
   private readonly journalIds = new Set<string>();
   private readonly unsubscribers: Array<() => void> = [];
@@ -407,6 +419,49 @@ export class RlEpisodeController {
   // Public API
   // -------------------------------------------------------------------------
 
+  /**
+   * One-time arena preparation on the training server (spec 10.1). Reset never
+   * rebuilds the whole world; the platform, walls, gamerules and spawn point are
+   * created once and only entities/items are reset per episode.
+   */
+  private async prepareArena(): Promise<void> {
+    const commands = [
+      'gamerule doDaylightCycle false',
+      'gamerule doWeatherCycle false',
+      'gamerule doMobSpawning false',
+      'gamerule doPatrolSpawning false',
+      'gamerule doTraderSpawning false',
+      'gamerule doFireTick false',
+      'gamerule naturalRegeneration false',
+      'gamerule keepInventory true',
+      'gamerule mobGriefing false',
+      'time set midnight',
+      'weather clear',
+      'difficulty normal',
+      'setworldspawn 0 80 0',
+      'forceload add -16 -16 16 16',
+      'fill -12 79 -12 12 79 12 minecraft:stone',
+      'fill -12 80 -12 12 84 12 minecraft:air',
+      'fill -12 80 -12 -12 83 12 minecraft:barrier',
+      'fill 12 80 -12 12 83 12 minecraft:barrier',
+      'fill -12 80 -12 12 83 -12 minecraft:barrier',
+      'fill -12 80 12 12 83 12 minecraft:barrier',
+      `spawnpoint ${this.playerName} 0 80 0`,
+      `tp ${this.playerName} 0.5 80 0.5`,
+    ];
+    for (const command of commands) {
+      await this.rcon(command);
+    }
+    await this.waitTicks(5);
+    // Never teleport the body onto a missing platform: a fall into the void
+    // kills it and (with respawn:false) wedges the next bridge start.
+    const platform = await this.rcon('execute if block 0 79 0 minecraft:stone');
+    if (!platform.includes('Test passed')) {
+      throw new RlUnavailableError('arena platform missing after prepare');
+    }
+    this.arenaPrepared = true;
+  }
+
   async reset(req: ResetRequest): Promise<RlResetResponse> {
     return this.withMutation(async () => {
       const readiness = this.readiness();
@@ -420,6 +475,9 @@ export class RlEpisodeController {
 
       await this.stopEpisode('reset');
       this.cache = null;
+      if (!this.arenaPrepared) {
+        await this.prepareArena();
+      }
 
       const seed = req.seed ?? 42;
       const stage: RlStage = req.stage ?? 'stationary';
@@ -654,7 +712,7 @@ export class RlEpisodeController {
     return {
       protocolVersion: RL_PROTOCOL_VERSION,
       ready: readiness.ready,
-      fullReady: readiness.ready && episode != null && !episode.terminal,
+      fullReady: readiness.ready && this.arenaPrepared && (episode == null || !episode.terminal),
       observationSize: RL_OBSERVATION_SIZE,
       actionNvec: [...RL_ACTION_NVEC],
       actionTicks: RL_ACTION_TICKS,

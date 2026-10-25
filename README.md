@@ -62,9 +62,14 @@ MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m unittest discover -s tes
 | rl unittest（fake bridge） | **88 passed** |
 | tools 自测 | **19 passed**（9 + 10） |
 | 真实 1.21.6 专服，bot-only | **12/12 场景**：合成链、放桌、装备回读、采矿双证、采集、击杀、68 格小屋 |
+| 反射线上 | selfDefense 触发并执行；selfPreservation `lava_escape`→`flee` |
+| 隔离 RL 协议（真实训练服 + RCON 致死） | **15/15** |
+| 真实模型 → 原子计划 → 执行 → 反馈 | 成功（`deepseek-flash`，$0.00034） |
+| RL 训练链路（演示→BC→PPO→评估） | 流程跑通；模型质量未达标（BC 0/5、BC→PPO 0/5 击杀） |
 
 一键复跑：`node scripts/verify-all.mjs`（写 `validation/verification-summary.json`）。
 实服技能验收：`node scripts/live-acceptance.mjs`（证据 `validation/live-skill-acceptance.json`）。
+完整证据矩阵与真实模型/RL 实验记录见 [docs/REPRODUCTION_REPORT.md](docs/REPRODUCTION_REPORT.md)。
 
 这些数字是**本机观测值**，不是重跑保证；训练/RL 没有真实服务器成绩。已知缺口、未验证项
 与本次修复过的真实缺陷见 `docs/KNOWN_GAPS.md`。

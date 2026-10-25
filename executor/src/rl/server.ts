@@ -383,21 +383,60 @@ export async function main(options: RlMainOptions = {}): Promise<void> {
   });
 
   await new Promise<void>((resolvePromise, rejectPromise) => {
-    const timer = setTimeout(() => rejectPromise(new Error('training bot spawn timed out after 20000ms')), 20000);
+    const timer = setTimeout(() => {
+      clearInterval(deathPoll);
+      rejectPromise(new Error('training bot spawn timed out after 20000ms'));
+    }, 20000);
     timer.unref?.();
+    // With respawn:false a body that died in a previous session logs in dead and
+    // never emits `spawn`. The bridge must recover explicitly before it can own
+    // an episode; otherwise every restart would hang for 20s and exit.
+    let respawnRequested = false;
+    const requestRespawn = (): void => {
+      if (respawnRequested) return;
+      respawnRequested = true;
+      try {
+        (bot as any).respawn?.();
+        log('training bot was dead on login; explicit respawn requested');
+      } catch (err) {
+        log('explicit respawn failed', { error: err instanceof Error ? err.message : String(err) });
+      }
+    };
+    bot.once('death', requestRespawn);
+    const deathPoll = setInterval(() => {
+      if (typeof bot.health === 'number' && bot.health <= 0) requestRespawn();
+    }, 500);
+    deathPoll.unref?.();
     bot.once('spawn', () => {
       clearTimeout(timer);
+      clearInterval(deathPoll);
       resolvePromise();
     });
     bot.once('error', (err: Error) => {
       clearTimeout(timer);
+      clearInterval(deathPoll);
       rejectPromise(err);
     });
     bot.once('end', () => {
       clearTimeout(timer);
+      clearInterval(deathPoll);
       rejectPromise(new Error('training bot connection ended before spawn'));
     });
   });
+
+  // Post-spawn the bridge must not pretend to be ready after the game dropped
+  // the connection (a sleeping laptop / server restart leaves a zombie socket:
+  // physics ticks stop and every reset then fails with "tick wait timed out").
+  // Exit so a supervisor restarts the bridge and re-establishes the body.
+  const onDisconnect = (reason: unknown): void => {
+    log('training bot disconnected; exiting so the bridge can be restarted', {
+      reason: reason instanceof Error ? reason.message : String(reason),
+    });
+    const timer = setTimeout(() => process.exit(1), 50);
+    timer.unref?.();
+  };
+  bot.once('end', onDisconnect);
+  bot.once('kicked', onDisconnect);
 
   const { TaskScheduler } = (await import('../core/scheduler.js')) as unknown as {
     TaskScheduler: new (deps: any) => any;

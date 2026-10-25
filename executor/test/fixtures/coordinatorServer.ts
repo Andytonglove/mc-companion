@@ -105,7 +105,7 @@ function inventorySkill(): SkillDefinition<Record<string, never>> {
         ok: true,
         effectState: 'known',
         metrics: { totalItems: total, distinctItems: stacks.length },
-        data: { stacks },
+        data: { kind: 'inventory', stacks, items: stacks, totalCount: total },
       };
     },
   };
@@ -191,13 +191,14 @@ function collectBlocksSkill(): SkillDefinition<{ block: string; count: number; r
           reason: `collected only ${collected}/${count} ${drop.name}`,
           effectState: 'known',
           metrics: { collected, requested: count },
+          data: { kind: 'collect', item: drop.name, requested: count, collected },
         };
       }
       return {
         ok: true,
         effectState: 'known',
         metrics: { collected, requested: count },
-        data: { item: drop.name },
+        data: { kind: 'collect', item: drop.name, requested: count, collected },
       };
     },
   };
@@ -241,7 +242,7 @@ function followSkill(): SkillDefinition<{ distance: number; durationMs: number }
         };
         signal.addEventListener('abort', onAbort, { once: true });
       });
-      return { ok: true, effectState: 'known', metrics: { durationMs } };
+      return { ok: true, effectState: 'known', metrics: { durationMs }, data: { kind: 'followed', durationMs, distance: params.distance } };
     },
     cancel: () => {
       // The AbortSignal listener in `run` does the actual stopping.
