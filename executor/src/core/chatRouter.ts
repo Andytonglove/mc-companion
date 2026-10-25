@@ -95,7 +95,17 @@ const STOP_WORDS = new Set(['停', '停下', '停一下', '停一停', '停止',
 
 const COME_PATTERNS = [/^过来$/, /^过来一下$/, /^快点过来$/, /^到这来$/, /^到我这来$/, /^来我这$/, /^come$/, /^come here$/, /^come to me$/];
 
-const FOLLOW_PATTERNS = [/^跟着我$/, /^跟着我走$/, /^跟随我$/, /^跟我$/, /^跟上$/, /^follow me$/, /^follow$/];
+const FOLLOW_PATTERNS = [
+  /^跟着我$/,
+  /^跟着我走$/,
+  /^跟随我$/,
+  /^跟我$/,
+  /^跟我来$/,
+  /^跟我走$/,
+  /^跟上我?$/,
+  /^follow me$/,
+  /^follow$/,
+];
 
 const GREETING_PATTERNS = [
   /^(你好|您好|嗨|哈喽|早上好|早安|晚上好|晚安|在吗|在么|在不在|人呢|有人吗|hi|hello|hey)(呀|啊|哦|哈)?$/,

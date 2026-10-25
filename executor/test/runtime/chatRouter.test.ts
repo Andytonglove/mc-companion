@@ -216,3 +216,13 @@ test('player chat translates include the 1.21.6 vanilla key', () => {
   assert.equal(isPlayerChatTranslate('commands.message.display.incoming'), false);
   assert.equal(isPlayerChatTranslate(undefined), true);
 });
+
+test('follow phrases include 跟我来/跟我走/跟上我', () => {
+  const { router, scheduler } = setup();
+  for (const message of ['跟我来', '跟我走', '跟上我']) {
+    const result = router.handle('Owner', message);
+    assert.equal(result.rule, 'follow');
+    assert.equal(result.kind, 'control');
+  }
+  assert.equal(scheduler.submissions.filter((s) => s.skillId === 'follow').length, 3);
+});
