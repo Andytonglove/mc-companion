@@ -273,6 +273,9 @@ const REFLEX_PARAMS_SCHEMA = {
     mode: { type: 'string', enum: ['lava', 'oxygen', 'eat', 'flee', 'pvp', 'unstuck', 'regroup'] },
     targetId: { type: 'integer' },
     durationMs: { type: 'integer', minimum: 100, maximum: 5000 },
+    // regroup passes a follow distance (1..16); the skill reads it as
+    // params.distance, so the schema must allow it.
+    distance: { type: 'integer', minimum: 1, maximum: 16 },
   },
   additionalProperties: false,
 } as const;
