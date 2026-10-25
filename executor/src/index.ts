@@ -20,7 +20,12 @@ import type { Bot } from 'mineflayer';
 import { ConfigError, loadConfig, type ExecutorConfig } from './config.js';
 import { loadPlugins } from './plugins.js';
 import { buildObservation, ChatHistory } from './core/observation.js';
-import { ChatRouter, isPlayerChatTranslate, isStopSentence } from './core/chatRouter.js';
+import {
+  ChatRouter,
+  isPlayerChatTranslate,
+  isStopSentence,
+  looksLikeActionCommand,
+} from './core/chatRouter.js';
 import { classifyIntent, type IntentRoute } from './core/intentJudge.js';
 import { CommandLog, isClaimAuthoritativeForPlan } from './core/commands.js';
 import { TaskLedger } from './core/ledger.js';
@@ -319,7 +324,15 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     // else asks the typed judge first and falls back to the regex router when
     // the judge is disabled, slow or unsure.
     // Only the trusted host needs a route; other speakers are context only.
-    if (!intentJudge || self || username !== config.hostPlayer || isStopSentence(message)) {
+    // Action-like lines skip the routing judge: the planner's quick-action judge
+    // is then the single model call of the command.
+    if (
+      !intentJudge ||
+      self ||
+      username !== config.hostPlayer ||
+      isStopSentence(message) ||
+      looksLikeActionCommand(message)
+    ) {
       route(null);
       return;
     }

@@ -272,6 +272,27 @@ export const CHAT_FOLLOW_DISTANCE = 3;
 /** Natural-language stop phrasings ("先不要跟着我" must stop, not chat). */
 const STOP_PATTERN = /(不要|别|不用|别再)(跟着|跟了|跟我)|停止跟随|取消跟随/;
 
+/** Verbs that ask the bot to do something; such lines skip the routing judge. */
+const DO_PATTERN =
+  /(做|制作|合成|弄|搞|放|放置|给|扔|丢|装备|穿上|挖|砍|采|打|杀|建|造|跟随|跟着|过来|拿|collect|mine|gather|chop|dig|craft|place|give|drop|equip|follow|come|build|eat|attack|kill)/;
+
+/**
+ * True when the line is already unambiguous enough to skip the routing judge.
+ *
+ * Action-like lines go straight to the regex router (which forwards simple
+ * actions to the planner and its single quick-action judge); questions and
+ * small talk still ask the judge first.
+ */
+export function looksLikeActionCommand(message: unknown): boolean {
+  const sentence = normalizeSentence(typeof message === 'string' ? message : '');
+  if (!sentence) return false;
+  const lowered = sentence.toLowerCase();
+  if (isStopSentence(sentence)) return true;
+  const isQuestion = QUESTION_PATTERN.test(lowered) && !IMPERATIVE_PREFIX.test(lowered);
+  if (isQuestion) return false;
+  return DO_PATTERN.test(sentence);
+}
+
 /** True when a line asks the bot to stop (never waits for the judge). */
 export function isStopSentence(message: unknown): boolean {
   const sentence = normalizeSentence(typeof message === 'string' ? message : '').toLowerCase();

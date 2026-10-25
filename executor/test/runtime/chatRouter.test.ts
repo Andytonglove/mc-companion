@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createFakeBot } from '../helpers/fakeBot.js';
-import { ChatRouter, isPlayerChatTranslate } from '../../src/core/chatRouter.js';
+import {
+  ChatRouter,
+  isPlayerChatTranslate,
+  looksLikeActionCommand,
+} from '../../src/core/chatRouter.js';
 import { ChatHistory } from '../../src/core/observation.js';
 import type { SkillDefinition } from '../../src/core/types.js';
 import { FakeCommandLog, FakeScheduler } from './fakes.js';
@@ -264,4 +268,14 @@ test('natural-language refusals to follow are stop commands', () => {
   for (const message of ['先不要跟着我', '别跟着我', '不用跟了']) {
     assert.equal(router.handle('Owner', message).rule, 'stop', message);
   }
+});
+
+test('action-like lines skip the routing judge, questions do not', () => {
+  assert.equal(looksLikeActionCommand('做个木剑'), true);
+  assert.equal(looksLikeActionCommand('把木剑丢地上'), true);
+  assert.equal(looksLikeActionCommand('跟着我'), true);
+  assert.equal(looksLikeActionCommand('采集 3 个石头'), true);
+  assert.equal(looksLikeActionCommand('讲个笑话'), false);
+  assert.equal(looksLikeActionCommand('先做什么好'), false);
+  assert.equal(looksLikeActionCommand('这些够做个工作台吗'), false);
 });
