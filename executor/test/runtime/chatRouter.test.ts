@@ -5,6 +5,7 @@ import {
   ChatRouter,
   isPlayerChatTranslate,
   looksLikeActionCommand,
+  looksLikeReadOnlyQuery,
 } from '../../src/core/chatRouter.js';
 import { ChatHistory } from '../../src/core/observation.js';
 import type { SkillDefinition } from '../../src/core/types.js';
@@ -278,4 +279,13 @@ test('action-like lines skip the routing judge, questions do not', () => {
   assert.equal(looksLikeActionCommand('讲个笑话'), false);
   assert.equal(looksLikeActionCommand('先做什么好'), false);
   assert.equal(looksLikeActionCommand('这些够做个工作台吗'), false);
+});
+
+
+test('read-only asks skip the routing judge as well', () => {
+  assert.equal(looksLikeReadOnlyQuery('看看背包'), true);
+  assert.equal(looksLikeReadOnlyQuery('你在哪'), true);
+  assert.equal(looksLikeReadOnlyQuery('在吗'), true);
+  assert.equal(looksLikeReadOnlyQuery('做个木剑'), false);
+  assert.equal(looksLikeReadOnlyQuery('讲个笑话'), false);
 });

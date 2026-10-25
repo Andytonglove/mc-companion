@@ -293,6 +293,19 @@ export function looksLikeActionCommand(message: unknown): boolean {
   return DO_PATTERN.test(sentence);
 }
 
+/** Read-only asks (greeting/status/inventory) need no judge: the regex is exact. */
+export function looksLikeReadOnlyQuery(message: unknown): boolean {
+  const sentence = normalizeSentence(typeof message === 'string' ? message : '');
+  if (!sentence) return false;
+  if (countActionVerbs(sentence) > 0) return false;
+  const lowered = sentence.toLowerCase();
+  return (
+    GREETING_PATTERNS.some((re) => re.test(lowered)) ||
+    STATUS_QUERY_PATTERN.test(sentence) ||
+    INVENTORY_QUERY_PATTERN.test(sentence)
+  );
+}
+
 /** True when a line asks the bot to stop (never waits for the judge). */
 export function isStopSentence(message: unknown): boolean {
   const sentence = normalizeSentence(typeof message === 'string' ? message : '').toLowerCase();

@@ -25,6 +25,7 @@ import {
   isPlayerChatTranslate,
   isStopSentence,
   looksLikeActionCommand,
+  looksLikeReadOnlyQuery,
 } from './core/chatRouter.js';
 import { classifyIntent, type IntentRoute } from './core/intentJudge.js';
 import { CommandLog, isClaimAuthoritativeForPlan } from './core/commands.js';
@@ -331,7 +332,8 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
       self ||
       username !== config.hostPlayer ||
       isStopSentence(message) ||
-      looksLikeActionCommand(message)
+      looksLikeActionCommand(message) ||
+      looksLikeReadOnlyQuery(message)
     ) {
       route(null);
       return;
