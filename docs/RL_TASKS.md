@@ -1,0 +1,157 @@
+# RL 任务契约（mc-rl-v2）与训练 Runbook
+
+本文件描述 2026-10-25 引入的任务化 RL 契约 `mc-rl-v2`：把原先只支持"打斗"的
+`mc-rl-v1` 扩展为**同一观测/动作空间下的多任务**，新增 `navigate`（寻路/跳跃）任务。
+训练与评估仍然只走隔离训练服（25567）+ 隔离 RL 桥（8890），不接触正式世界。
+
+## 1. 为什么升级
+
+`mc-rl-v1` 的硬限制让它无法表达"不需要规划的低层控制"：
+
+- 观测固定 32 维、只描述"打斗目标"（僵尸位置/血量/可见性），没有目标点或地形；
+- 动作只有 6 个头，**没有 jump / sprint**，走不过缺口、上不了台阶；
+- 协议只有 `stage: stationary|pursuit`，没有任务概念，要加寻路必须另起一套桥。
+
+v2 的取舍：**同一套 48 维观测 + 8 头动作，所有任务共用**。打斗与寻路都能用同一
+策略容器训练/评估，后续可做多任务共享策略；代价是旧示范/旧权重作废，需要重采。
+
+## 2. 任务
+
+| task | 说明 | 终止条件（优先级从高到低） |
+|---|---|---|
+| `duel` | 与训练服上的 `mc_rl_target` 僵尸决斗；`stage` 仍为 `stationary`/`pursuit` | kill > death > out-of-arena > target-lost（truncated）> 400 ticks / 60 s |
+| `navigate` | 从走廊西端跑到东端终点；种子决定缺口/台阶/侧柱/门洞位置 | success > fell/death > out-of-course > 600 ticks / 60 s |
+
+`navigate` 的场地（`executor/src/rl/navigate.ts`，纯函数、种子确定）：
+
+- 石地板 y=79（范围 ±12），侧墙 z=±4、y=80..82，形成 7 格宽走廊；
+- 起点 (-9.5, 80, 0.5)，终点 (9.5, 80, 0.5)；终点判定：水平距离 ≤1.0 且 y∈[79.5,81.5]；
+- 两道横墙 x=-4 / x=2，各有 2 宽 2 高的门洞（z0∈{-1,0}，覆盖中线，第一阶段中线永远可通）；
+- x=-7..-6 一条 2 宽地板缺口（必须跳）；x=6 一格高台阶（必须跳上）；
+- 1..2 根侧柱（z=±2），只放在两侧，不堵中线；
+- 掉落判定 y<79.0；越界判定 |x|>11.5 或 |z|>5.5 或 y>84。
+
+> 第一阶段刻意保持"中线可通"：脚本教师（不含转向/寻门）就能 100% 完成，
+> 便于验证环境与训练链路。真正的绕障/避坑泛化需要下一阶段的随机门洞与地形课程。
+
+## 3. 观测（48 维 float32，范围 [-1,1]）
+
+前 32 维保持 v1 打斗特征顺序不变（老权重/文档可对照），第 32..47 维是任务扩展：
+
+| # | 名称 | 含义 |
+|---|---|---|
+| 0..31 | `selfHealth`…`hasWeapon` | v1 打斗特征（`navigate` 任务里把"焦点"换成终点） |
+| 32 | `goalForward` | 终点在本体坐标系的前向分量 /16 |
+| 33 | `goalRight` | 终点在本体坐标系的右向分量 /16 |
+| 34 | `goalDy` | 终点与脚部高度差 /8 |
+| 35 | `goalDistance` | 到终点 3D 距离 /24 |
+| 36 | `goalSinYawError` | 终点方向 yaw 误差的正弦 |
+| 37 | `goalCosYawError` | 终点方向 yaw 误差的余弦 |
+| 38 | `gapAhead` | 前方 1.5 格处（脚下一格）无地面 |
+| 39 | `headBlocked` | 前方 0.6 格、头高处有实心方块 |
+| 40 | `wallAhead` | 前方 1.5 格、脚高处有实心方块 |
+| 41 | `solidLeft` | 左侧 0.9 格、脚高处实心 |
+| 42 | `solidRight` | 右侧 0.9 格、脚高处实心 |
+| 43 | `goalVelocityAlign` | 速度在目标方向上的分量 /0.6 |
+| 44 | `taskNavigate` | 当前任务是否为 navigate（1/0） |
+| 45 | `jumpReady` | 在地面且头顶 2 格无阻挡 |
+| 46 | `sprintActive` | 当前是否在疾跑 |
+| 47 | `courseProgress` | 1 − 当前距离/初始距离（clamp 0..1） |
+
+地形探测使用 `Vec3` 调 `bot.blockAt`。此前的 plain object 调用会被 mineflayer
+抛出 `pos.floored is not a function` 并被吞掉，导致所有探测恒为"空气"——v2 已修。
+
+## 4. 动作（8 头 MultiDiscrete）
+
+```
+MultiDiscrete([3, 3, 5, 3, 2, 2, 2, 2])
+头: forward(0/前/后) strafe(0/左/右) yaw(0,-15,-5,+5,+15 度)
+    pitch(0,-10,+10 度) attack(0/1) shield(0/1) jump(0/1) sprint(0/1)
+```
+
+每个 step 至少 4 个真实物理 tick（`actionTicks=4`，`hold-minimum-variable-step`）。
+`navigate` 任务里 attack/shield 会被接受但忽略；`duel` 任务同样可以 jump/sprint。
+
+## 5. 奖励
+
+`duel`（与 v1 相同权重）：
+
+```
+0.25*targetDamage - 0.3*selfDamage + 5*kill - 5*(death|outOfArena)
+- 0.03*invalidAttack - 0.01 - 0.5*timeout + 0.03*(min(oldD,8)-min(d,8))
+```
+
+`navigate`：
+
+```
+0.5*(oldDistance - distance) - 0.01 + 10*success - 5*fell - 5*outOfCourse - 0.5*timeout
+```
+
+其中 `success/fell/out-of-course` 是终止项，`timeout` 只在截断且未成功时计。
+奖励分量全部写入 `info.rewardComponents`（`progress/timeCost/success/fell/outOfCourse/timeout/total`）。
+
+## 6. 协议差异（相对 v1）
+
+- `protocolVersion: "mc-rl-v2"`；
+- `/health` 新增 `tasks: [{id, stages, observationSize, actionNvec, featureNames}]`；
+- `POST /reset` body 支持 `task: "duel"|"navigate"`（缺省 `duel` 保持 v1 客户端可用）；
+  `task=navigate` 时传 `stage` 会被 400 拒绝；
+- `info` 新增 `task`、`success`、`goalDistance`；
+- journal 记录新增 `task`；
+- 终止/截断语义不变（`terminated`/`truncated` 互斥，`reason` 字符串）。
+
+## 7. Python 训练/评估接口
+
+```bash
+cd rl
+
+# 诊断（脚本教师，navigate）
+MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m mc_rl.smoke \
+  --base-url http://127.0.0.1:8890 --policy scripted --task navigate --steps 64
+
+# 示范采集（种子决定场地布局）
+MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m mc_rl.imitation collect \
+  --base-url http://127.0.0.1:8890 --task navigate \
+  --run-dir runs/demos-nav --episodes 40 --max-steps 80 --seed 3000
+
+# 行为克隆
+.venv/bin/python -B -m mc_rl.imitation train \
+  --dataset runs/demos-nav/demonstrations.npz --run-dir runs/bc-nav --epochs 200 --batch-size 64
+
+# 独立评估（--task 必须与训练一致）
+MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m mc_rl.evaluate \
+  --base-url http://127.0.0.1:8890 --task navigate \
+  --model runs/bc-nav/bc_policy.zip --run-dir runs/eval-bc-nav --episodes 5
+
+# PPO 微调（从 BC 权重继续；CPU）
+cd ..
+node tools/start-rl-training.mjs --task navigate --resume rl/runs/bc-nav/bc_policy.zip \
+  --run-dir rl/runs/ppo-nav --total-timesteps 2048 --walltime-seconds 1200
+```
+
+`evaluation.json` 的 `aggregates` 现在同时给出 `successes/successRate/falls/outOfCourse/
+killRate/returns`；`train` 的 `episodes` 段增加 `successes/falls/outOfCourse`。
+`smoke` 的 `outcomes` 增加 `success/fall/outOfCourse`，并继续标注
+`training=false / scoreEligible=false`（脚本教师成绩不是模型成绩）。
+
+## 8. 本轮实测（2026-10-25，本机训练服）
+
+| 步骤 | 结果 |
+|---|---|
+| `navigate` 脚本教师 smoke（160 步 / 9 局） | 8 success、1 local-step-limit（步数上限），0 fall |
+| 示范采集（40 局，seed 3000） | 724 transitions |
+| BC（200 epochs） | holdout joint accuracy 1.0000 |
+| BC 独立评估（5 局） | **5/5 success**，meanReturn 19.14，successRate 1.0 |
+| PPO 微调（1024 步，从 BC 起步） | 56/56 训练期 bridge 局全部 success；独立评估 **5/5 success**、meanReturn 18.96 |
+
+这些数字是**本机观测值**，不是"已解决寻路"的结论：第一阶段场地中线可通，
+教师策略是确定性直走+跳跃，BC 复现它并不证明泛化。真正的绕障/随机门洞/复杂地形
+尚未验证（见 `docs/KNOWN_GAPS.md` §4.3）。
+
+## 9. 已知边界
+
+- `duel` 的质量问题**未随 v2 改善**：本轮没有重训打斗，也没有新的击杀率结论；
+- `navigate` 观测没有地图/LiDAR，只有 6 个方向探测，复杂迷宫不可学；
+- 掉落立即终止，但身体仍在下坠，重置路径依赖"先显式重生再 readiness"的修复；
+- HTTP owner 仍无 TTL（客户端崩溃需重启桥），这是 v1 遗留缺口；
+- 训练/评估与桥独占：同一时刻只能有一个 Gym 客户端持有 owner，第二个会 409。

@@ -1,8 +1,9 @@
 # mc-rl — isolated RL for mc-companion
 
 Python 3.10+ / 3.11 package implementing the client + training half of the
-isolated Minecraft 1.21.6 combat RL environment described in
-`AGENT_REPRODUCTION_SPEC.md` (sections 10, 11, 12-J, 13.4/13.5, 14.4).
+isolated Minecraft 1.21.6 task-oriented RL environment (`mc-rl-v2`: `duel` +
+`navigate`) described in `AGENT_REPRODUCTION_SPEC.md` (sections 10, 11, 12-J,
+13.4/13.5, 14.4) and `docs/RL_TASKS.md`.
 
 This package **never** drives the live game directly: every environment
 interaction goes through the authenticated Node RL bridge (`mc-rl-v1`)
@@ -13,7 +14,7 @@ the production executor.
 
 | module | purpose |
 |---|---|
-| `mc_rl.env` | Gymnasium client for the Node RL bridge (32-dim obs, `MultiDiscrete([3,3,5,3,2,2])`) |
+| `mc_rl.env` | Gymnasium client for the Node RL bridge (48-dim obs, `MultiDiscrete([3,3,5,3,2,2,2,2])`, `task=duel|navigate`) |
 | `mc_rl.artifacts` | atomic config/health/metrics/JSONL/NPZ/checkpoint writes + fresh-run guards |
 | `mc_rl.train` | SB3 PPO training, checkpoints, wall-clock truncation, resume, metrics |
 | `mc_rl.imitation` | `collect` scripted teacher demonstrations; `train` offline BC on the PPO policy container |
@@ -23,11 +24,11 @@ the production executor.
 ## Usage
 
 ```bash
-python -B -m mc_rl.smoke --base-url http://127.0.0.1:8890 --policy scripted --steps 128 --run-dir rl/runs/smoke-new
-python -B -m mc_rl.train --base-url http://127.0.0.1:8890 --run-dir rl/runs/ppo-new --total-timesteps 4096 --walltime-seconds 1800
-python -B -m mc_rl.evaluate --model rl/runs/ppo-new/final.zip --run-dir rl/runs/eval-new --episodes 3 --random-baseline
-python -B -m mc_rl.imitation collect --base-url http://127.0.0.1:8890 --run-dir rl/runs/demos-new --episodes 48 --max-steps 80 --seed 2000
-python -B -m mc_rl.imitation train --dataset rl/runs/demos-new/demonstrations.npz --run-dir rl/runs/bc-new
+python -B -m mc_rl.smoke --base-url http://127.0.0.1:8890 --task navigate --policy scripted --steps 64 --run-dir rl/runs/smoke-nav
+python -B -m mc_rl.train --base-url http://127.0.0.1:8890 --task navigate --run-dir rl/runs/ppo-nav --total-timesteps 2048 --walltime-seconds 1800
+python -B -m mc_rl.evaluate --task navigate --model rl/runs/ppo-nav/final.zip --run-dir rl/runs/eval-nav --episodes 5
+python -B -m mc_rl.imitation collect --base-url http://127.0.0.1:8890 --task navigate --run-dir rl/runs/demos-nav --episodes 40 --max-steps 80 --seed 3000
+python -B -m mc_rl.imitation train --dataset rl/runs/demos-nav/demonstrations.npz --run-dir rl/runs/bc-nav
 ```
 
 ## Tests

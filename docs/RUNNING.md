@@ -102,7 +102,7 @@ node tools/start-rl-server.mjs
 
 # 3.2 训练桥：必须运行编译产物（src 直跑会导致 ROOT 解析错误）
 npm --prefix executor run build
-node executor/dist/src/rl/server.js        # 固定 25567/25576/8890，token 文件 rl/runs/bridge-token.txt
+node executor/dist/src/rl/server.js        # 固定 25567/25576/8890，token 文件 rl/runs/bridge-token.txt；协议 mc-rl-v2（48 维观测 / 8 头动作 / duel+navigate）
 
 # 3.3 Python 依赖（CPU，独立 venv）
 cd rl
@@ -113,25 +113,38 @@ python3.11 -m venv .venv
 .venv/bin/python -m pip check
 
 # 3.4 诊断（脚本策略，明确不是学习成绩）
+# task 选择 duel（打斗，默认）或 navigate（寻路/跳跃）；v2 观测 48 维、8 头动作
 .venv/bin/python -B -m mc_rl.smoke --base-url http://127.0.0.1:8890 --policy scripted \
-  --steps 128 --run-dir runs/smoke-new
+  --task navigate --steps 64 --run-dir runs/smoke-nav-new
 
 # 3.5 示范 → BC → PPO 微调 → 独立评估（每条命令退出码 0 才继续）
+
+# 3.5.1 寻路（v2 新任务；本轮实测 5/5 success 的完整链路见 docs/RL_TASKS.md）
 .venv/bin/python -B -m mc_rl.imitation collect --base-url http://127.0.0.1:8890 \
-  --run-dir runs/demos-new --episodes 48 --max-steps 80 --seed 2000 --stage stationary
-.venv/bin/python -B -m mc_rl.imitation train --dataset runs/demos-new/demonstrations.npz \
-  --run-dir runs/bc-new --epochs 250 --batch-size 128 --learning-rate 0.001 --seed 42
-.venv/bin/python -B -m mc_rl.evaluate --model runs/bc-new/bc_policy.zip \
-  --run-dir runs/eval-bc-new --episodes 5 --seed 29000 --seed-offset 0 --stage stationary
-node ../tools/start-rl-training.mjs --resume runs/bc-new/bc_policy.zip --run-dir runs/ppo-bc-new \
-  --total-timesteps 2048 --walltime-seconds 1200 --checkpoint-freq 256 \
-  --learning-rate 0.00005 --ent-coef 0.001 --stage stationary --device cpu --num-threads 1
-.venv/bin/python -B -m mc_rl.evaluate --model runs/ppo-bc-new/final.zip \
-  --run-dir runs/eval-ppo-bc-new --episodes 5 --seed 29000 --seed-offset 0 --stage stationary
+  --task navigate --run-dir runs/demos-nav --episodes 40 --max-steps 80 --seed 3000
+.venv/bin/python -B -m mc_rl.imitation train --dataset runs/demos-nav/demonstrations.npz \
+  --run-dir runs/bc-nav --epochs 200 --batch-size 64 --learning-rate 0.001 --seed 42
+.venv/bin/python -B -m mc_rl.evaluate --task navigate --model runs/bc-nav/bc_policy.zip \
+  --run-dir runs/eval-bc-nav --episodes 5 --seed 42
+node ../tools/start-rl-training.mjs --task navigate --resume runs/bc-nav/bc_policy.zip \
+  --run-dir runs/ppo-nav --total-timesteps 2048 --walltime-seconds 1200 \
+  --checkpoint-freq 256 --device cpu --num-threads 1
+.venv/bin/python -B -m mc_rl.evaluate --task navigate --model runs/ppo-nav/final.zip \
+  --run-dir runs/eval-ppo-nav --episodes 5 --seed 42
+
+# 3.5.2 打斗（v1 链路保留；v2 未重训，质量结论仍是旧数字，见 docs/KNOWN_GAPS.md §4.3）
+.venv/bin/python -B -m mc_rl.imitation collect --base-url http://127.0.0.1:8890 \
+  --task duel --stage stationary --run-dir runs/demos-duel --episodes 48 --max-steps 80 --seed 2000
+.venv/bin/python -B -m mc_rl.imitation train --dataset runs/demos-duel/demonstrations.npz \
+  --run-dir runs/bc-duel --epochs 250 --batch-size 128 --learning-rate 0.001 --seed 42
+.venv/bin/python -B -m mc_rl.evaluate --task duel --stage stationary \
+  --model runs/bc-duel/bc_policy.zip --run-dir runs/eval-bc-duel --episodes 5
 ```
 
 训练/评估与桥是**独占**的：同一时刻只能有一个 Gym 客户端持有 owner，第二个客户端
 会得到 409。客户端崩溃后 owner 不会自动过期；确认身体已停后重启训练桥。
+`navigate` 出现掉落（y<79）后，重置会先显式重生再检查 readiness——这是 v2 修复的
+路径，旧桥遇到死亡会直接 503。
 
 ## 5. 自托管 judge（可选，v1/systemone）
 

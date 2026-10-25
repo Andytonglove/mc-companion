@@ -2,8 +2,8 @@
 
 Minecraft Java **1.21.6** 中文陪玩 Bot：Node/TypeScript 负责实时游戏控制、规则、
 十三项确定性技能、唯一身体调度与 HTTP 桥；Python 负责常驻可靠协调、LLM 规划与可选
-judge；另有完全隔离的结构化战斗 RL（Gymnasium + SB3 PPO，含真实示范采集、行为克隆、
-PPO 微调与独立种子评估）。
+judge；另有完全隔离的任务化 RL（`mc-rl-v2`：打斗 `duel` + 寻路 `navigate`，
+Gymnasium + SB3 PPO，含真实示范采集、行为克隆、PPO 微调与独立种子评估）。
 
 本仓库是依据 `AGENT_REPRODUCTION_SPEC.md`（1359 行规格）从空目录重建的实现。
 规格是行为的权威来源；`docs/INTERFACES.md` 固定跨模块签名。
@@ -56,21 +56,23 @@ MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m unittest discover -s tes
 
 | 验收 | 结果 |
 |---|---|
-| executor 类型检查 + 构建 + 编译产物测试 | 通过；**395/395** 测试 |
+| executor 类型检查 + 构建 + 编译产物测试 | 通过；**416/416** 测试 |
 | planner pytest | **553 passed, 3 skipped**（skip 为跨语言用例，需夹具） |
 | 跨语言 HTTP（真实 TS 桥夹具 + 真实 Python 协调器） | **3 passed** |
-| rl unittest（fake bridge） | **88 passed** |
+| rl unittest（fake bridge） | **91 passed** |
 | tools 自测 | **19 passed**（9 + 10） |
 | 真实 1.21.6 专服，bot-only | **12/12 场景**：合成链、放桌、装备回读、采矿双证、采集、击杀、68 格小屋 |
 | 反射线上 | selfDefense 触发并执行；selfPreservation `lava_escape`→`flee` |
 | 隔离 RL 协议（真实训练服 + RCON 致死） | **15/15** |
 | 真实模型 → 原子计划 → 执行 → 反馈 | 成功（`deepseek-flash`，$0.00034） |
 | 自托管 judge（v1/systemone，so1 + Qwen0.5B） | 真实概率、shadow 模式可接入 |
-| RL 训练链路（演示→BC→PPO→评估） | 流程跑通；模型质量未达标（BC 0/5、BC→PPO 0/5 击杀） |
+| RL 训练链路（演示→BC→PPO→评估） | 流程跑通；打斗质量未达标（BC 0/5、BC→PPO 0/5 击杀，未随 v2 重训） |
+| RL 寻路任务（mc-rl-v2 `navigate`） | 脚本教师 8/9 局到终点；BC 与 BC→PPO 独立评估均 **5/5 success**（第一阶段中线可通课程） |
 
 一键复跑：`node scripts/verify-all.mjs`（写 `validation/verification-summary.json`）。
 实服技能验收：`node scripts/live-acceptance.mjs`（证据 `validation/live-skill-acceptance.json`）。
-完整证据矩阵与真实模型/RL 实验记录见 [docs/REPRODUCTION_REPORT.md](docs/REPRODUCTION_REPORT.md)。
+完整证据矩阵与真实模型/RL 实验记录见 [docs/REPRODUCTION_REPORT.md](docs/REPRODUCTION_REPORT.md)；
+RL 任务契约与寻路 runbook 见 [docs/RL_TASKS.md](docs/RL_TASKS.md)。
 
 这些数字是**本机观测值**，不是重跑保证；训练/RL 没有真实服务器成绩。已知缺口、未验证项
 与本次修复过的真实缺陷见 `docs/KNOWN_GAPS.md`。

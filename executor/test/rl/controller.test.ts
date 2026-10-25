@@ -651,6 +651,22 @@ test('navigate reset builds the seeded course and returns a 48-dim task observat
   }
 });
 
+test('navigate terrain probes read blocks through a real Vec3', async () => {
+  const harness = createHarness();
+  try {
+    // Floor under the start and the whole straight corridor, plus a wall one
+    // and a half blocks ahead of the body.
+    harness.botHarness.fill('stone', { x: -11, y: 79, z: -1 }, { x: 8, y: 79, z: 2 });
+    harness.botHarness.setBlock('stone', { x: -8, y: 80, z: 0 });
+    const reset = await harness.controller.reset({ seed: 5, task: 'navigate', clientId: CLIENT });
+    assert.equal(reset.observation[38], 0, 'solid floor ahead means no gap');
+    assert.equal(reset.observation[40], 1, 'a wall ahead is detected');
+    assert.equal(reset.observation[45], 1, 'on ground with a clear head means jump-ready');
+  } finally {
+    harness.close();
+  }
+});
+
 test('navigate step terminates with success and a positive reward at the goal', async () => {
   const harness = createHarness();
   try {

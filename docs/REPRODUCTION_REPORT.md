@@ -31,10 +31,10 @@
 |---|---|---|
 | executor `tsc --noEmit` | exit 0 | 全仓严格类型检查 |
 | executor `npm run build` | exit 0 | `dist/src` 编译产物 |
-| executor 编译产物 `node --test` | **395 / 395** | 调度/台账/命令日志/原子计划/13 技能/桥/反射/运行时/RL 契约 |
+| executor 编译产物 `node --test` | **416 / 416** | 调度/台账/命令日志/原子计划/13 技能/桥/反射/运行时/RL 契约 |
 | planner `pytest` | **553 passed, 3 skipped** | 协调器/checkpoint/预算/严格 JSON/目标校验/judge/daemon/一次性恢复 |
 | 跨语言 HTTP | **3 passed** | 真实 TS 夹具 + 真实 Python 协调器（claim → 原子计划 → done → 重复 payload 200） |
-| rl `unittest` | **88 / 88** | Gym 客户端、PPO/BC/评估/产物（fake bridge） |
+| rl `unittest` | **91 / 91** | Gym 客户端、PPO/BC/评估/产物（fake bridge） |
 | tools 自测 | **19 / 19** | setup-rl-server 9 + start-planner-dsh 10 |
 
 ## 4. 真实 1.21.6 专服（bot-only）
@@ -72,7 +72,7 @@
 启动：`.server-rl`（25567/25576）→ `node executor/dist/src/rl/server.js`（8890）。
 证据 `validation/rl-live-verification.json`（`tools/verify-rl-live.mjs --allow-rcon-kill`）。
 
-**15 / 15 通过**：无 token 401、健康/32 维、reset（`rl-1-42`）、第二 client 409、
+**15 / 15 通过**：无 token 401、健康/48 维、reset（`rl-1-42`）、第二 client 409、
 step 契约、重复 step 同响应且不重复动作、同 step 不同动作 409、旧 episode 409、
 冲突后当前回合仍可 step、RCON 致死 → `selfHealth` 锁 0 且只终结一次、显式 reset 恢复
 （health 1）并可继续、`/stop` 释放 owner。

@@ -9,10 +9,10 @@
 
 | 范围 | 结果 | 证据 |
 |---|---|---|
-| executor 编译产物测试 | 395/395，typecheck/build 通过 | `verification-summary.json` |
+| executor 编译产物测试 | 416/416，typecheck/build 通过 | `verification-summary.json` |
 | planner pytest | 549 passed / 3 skipped | 同上 |
 | 跨语言 HTTP（真实桥夹具 + 协调器） | 3 passed | 同上 |
-| rl unittest（fake bridge） | 88/88 | 同上 |
+| rl unittest（fake bridge） | 91/91 | 同上 |
 | tools 自测 | 19/19 | 同上 |
 | 真实 1.21.6 专服 bot-only | 12/12 | `live-skill-acceptance.json` |
 | 反射线上（selfDefense / selfPreservation） | 任务触发并执行 | `reflex-live.json` |
@@ -40,7 +40,11 @@
    `spawn`；桥在登录后检测死亡并显式重生。
 9. **断线未检测**：训练服丢弃连接后桥仍报 `ready`，`reset` 卡在 tick 等待；桥在断线后
    记录并退出，交由 supervisor 重启。
-10. **跨层 kind 契约不一致**：`collect_blocks` 返回 `data.kind='collect'`，规划器目标校验
+10. **RL 地形探测用 plain object 调 `bot.blockAt`**：mineflayer 会抛
+    `pos.floored is not a function` 并被 `catch` 吞掉，导致 RL 观测里的
+    `gapAhead/headBlocked/wallAhead/solidLeft/solidRight` 恒为"空气"，寻路无法学。
+    已统一改 `Vec3` 并加 controller 回归测试。
+11. **跨层 kind 契约不一致**：`collect_blocks` 返回 `data.kind='collect'`，规划器目标校验
     只认 `'collected'/'mined'/...`，采集成功会被报"未确认"；已对齐（保留旧 kind 兼容）。
 
 ## 3. 未验证
@@ -76,12 +80,19 @@
 - `MC_DISABLE_REFLEX=1` 是**测试专用开关**（不在产品配置中），用于让确定性战斗计划
   不被优先级 0 的自卫反射抢占。
 
-### 4.3 RL
-- 协议与训练链路已在真实训练服跑通；但**模型质量未达可用水平**：本机 48 回合示范 →
-  BC（留出集 joint 80.6%、attack recall 0.96）→ 独立评估 **0/5 kill**；
-  BC→PPO 2048 步（80 次更新）后同种子评估仍 **0/5 kill**、均值 −2.75。
-  训练期探索采样 41/50 kill 不是模型成绩。没有移动僵尸/多目标/复杂地形结论。
-- `shieldActive` 观测通常恒 0（step 的 finally 先清盾再取观测）；reset 不清 `attackIssued`。
+### 4.3 RL（`mc-rl-v2`：duel + navigate）
+- 协议与训练链路已在真实训练服跑通，v2 新增 `navigate` 任务（48 维观测、8 头动作，
+  含 jump/sprint）。本轮实测：脚本教师 160 步 / 9 局 = **8 success + 1 步数上限**；
+  40 局示范（724 transitions）→ BC（留出集 joint 1.0000）→ 独立评估 **5/5 success**、
+  meanReturn 19.14；BC→PPO 1024 步（40 次更新）后独立评估仍 **5/5 success**、meanReturn 18.96。
+  **这只是第一阶段课程**（走廊中线永远可通，缺口/台阶/侧柱固定），
+  不代表泛化寻路；随机门洞、绕障、复杂地形、多目标均未验证。
+- **打斗质量未随 v2 改善**：本轮没有重训 duel，也没有新的击杀率结论；
+  v1 时期的 BC 0/5、BC→PPO 0/5 kill 仍是最后已知结果（旧权重/示范因观测变化作废）。
+- `navigate` 的终点/缺口/台阶由种子在 `executor/src/rl/navigate.ts` 里确定；观测只有
+  6 个方向探测，没有地图/LiDAR，迷宫类地形不可学。
+- `navigate` 掉落（y<79）后身体仍在下坠；重置路径必须先显式重生再 readiness 检查，
+  否则会 503（本轮已修）。`shieldActive` 仍通常恒 0；reset 不清 `attackIssued`。
 - 伤害/击杀归因是 UUID HP 差 + 近期合法攻击，不是服务器 killer 事件。
 - HTTP owner 无 TTL；客户端崩溃可能留下 owner，需要原 client stop 或重启桥。
 - CPU-only 强制；`tools/start-rl-training.mjs` 仍接受 cuda/mps，Python 会拒绝以避免虚报。

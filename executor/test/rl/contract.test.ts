@@ -178,7 +178,8 @@ test('the navigation course is deterministic and stays inside the corridor', () 
     assert.ok(Math.abs(first.start.z) <= 2.5);
     for (const door of first.doors) {
       assert.equal(door.z1, door.z0 + 1);
-      assert.ok(door.z0 >= -3 && door.z0 <= 2);
+      assert.ok(door.z0 >= -1 && door.z0 <= 0, 'door covers the corridor centre line');
+      assert.ok(door.z0 <= 0.5 && 0.5 < door.z1 + 1, 'straight path z=0.5 is inside the doorway');
     }
     assert.ok(first.commands.length > 6);
     assert.ok(first.pillars.length <= 2);

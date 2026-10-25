@@ -170,7 +170,8 @@ def _navigate_teacher_action(obs: np.ndarray) -> np.ndarray:
     if abs(yaw_error) < 0.6 and goal_distance > 0.6:
         action[0] = 1
     blocked = (
-        float(obs[FEATURE_INDEX["gapAhead"]]) > 0.5
+        float(obs[23]) > 0.5  # frontBlocked: the near probe catches 1-wide steps
+        or float(obs[FEATURE_INDEX["gapAhead"]]) > 0.5
         or float(obs[FEATURE_INDEX["headBlocked"]]) > 0.5
         or float(obs[FEATURE_INDEX["wallAhead"]]) > 0.5
     )

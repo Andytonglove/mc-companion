@@ -17,13 +17,25 @@ stops the Java server or the Node process.
 from __future__ import annotations
 
 __all__ = [
+    "ACTION_HEADS",
     "ACTION_NVEC",
+    "DEFAULT_TASK",
     "FEATURE_NAMES",
     "OBSERVATION_SIZE",
     "PROTOCOL_VERSION",
+    "TASKS",
     "MinecraftEnv",
 ]
 
-from .env import ACTION_NVEC, FEATURE_NAMES, OBSERVATION_SIZE, PROTOCOL_VERSION, MinecraftEnv
+from .env import (
+    ACTION_HEADS,
+    ACTION_NVEC,
+    DEFAULT_TASK,
+    FEATURE_NAMES,
+    OBSERVATION_SIZE,
+    PROTOCOL_VERSION,
+    TASKS,
+    MinecraftEnv,
+)
 
 __version__ = "0.1.0"

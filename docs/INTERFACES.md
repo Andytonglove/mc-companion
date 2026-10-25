@@ -441,7 +441,7 @@ export function rconCommand(opts: { host: string; port: number; password: string
 // controller.ts
 export class RlEpisodeController {
   constructor(deps: { bot: Bot; scheduler: TaskScheduler; rcon: RconPort; log?: ...; now?: () => number });
-  reset(req: { seed?: number; stage?: 'stationary' | 'pursuit'; clientId: string }):
+  reset(req: { seed?: number; stage?: 'stationary' | 'pursuit'; task?: 'duel' | 'navigate'; clientId: string }):
     Promise<{ observation: number[]; info: RlInfo }>;
   step(req: { episodeId: string; stepId: number; action: number[]; clientId: string }):
     Promise<{ observation: number[]; reward: number; terminated: boolean; truncated: boolean; info: RlInfo }>;
@@ -451,7 +451,7 @@ export class RlEpisodeController {
 
 // server.ts: `main()` + `createRlServer(deps)`; ROOT = resolve(dirname(import.meta.url), '../../../../')
 // so it MUST be run from dist: node dist/src/rl/server.js. Auth: X-Training-Token on every
-// route (constant-time), POSTs also X-Training-Client; protocolVersion mc-rl-v1;
+// route (constant-time), POSTs also X-Training-Client; protocolVersion mc-rl-v2;
 // body limit 8192; owner conflict 409; unready 503.
 
 // episodeSkill.ts
@@ -471,6 +471,6 @@ HTTP ownership; `POST /stop` releases body and HTTP owner but not the servers.
 - `schemas/bridge/v1/*.schema.json` + `cases.json` are shared with the Python
   planner tests. Node and Python must agree on every case.
 - Bridge protocol: spec §6. The Python coordinator talks only to these routes.
-- RL protocol: spec §10.6 (`mc-rl-v1`), consumed by `rl/src/mc_rl/env.py`.
+- RL protocol: spec §10.6 + `docs/RL_TASKS.md` (`mc-rl-v2`), consumed by `rl/src/mc_rl/env.py`.
 - Ports: formal 25566/25575/8766, RL 25567/25576/8890; code defaults stay
   55916/8765 per spec §2.3 unless a test sets env explicitly.
