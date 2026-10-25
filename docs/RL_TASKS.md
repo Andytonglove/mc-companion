@@ -158,7 +158,7 @@ killRate/returns`；`train` 的 `episodes` 段增加 `successes/falls/outOfCours
 | 纯 BC（80 局示范 / 1021 transitions，joint 0.898、attack recall 0.99） | 独立评估 **0/10**，全部超时；逐帧对比显示移动头不前进，击退后停在 3.5 格外狂按攻击（非法） |
 | DAgger（2 轮 × 30 局 learner 轨迹 + 教师标注，聚合成 1978 transitions） | 第 2 轮 rollout **10/30 kill**；最终 BC 独立评估 **10/10 kill**（5 刀一杀、0 受伤） |
 | PPO 微调（stationary，1024 步 / 40 updates，从 DAgger 策略起步） | 训练期 **81/81 局 kill、0 death**；独立评估 **10/10 kill**、meanReturn 9.91 |
-| 零样本 pursuit（会还手的僵尸） | DAgger 策略 2/4 kill；PPO 策略 **3/5 kill**（2 death），未达稳定 |
+| 零样本 pursuit（会还手的僵尸） | 静止策略零样本 3/5 kill；再从静止 PPO 策略做 pursuit 微调 1024 步（40 updates）→ 训练期 79 kill/24 death，独立评估 **8/10 kill**（2 death） |
 
 要点：
 
@@ -169,7 +169,7 @@ killRate/returns`；`train` 的 `episodes` 段增加 `successes/falls/outOfCours
 
 ## 10. 已知边界
 
-- `duel` 已在静止僵尸上达标（10/10 kill），但**会还手的僵尸只有约 60% 胜率**，未达稳定；盾牌动作头仍未被策略学会使用；
+- `duel` 已在静止僵尸上达标（10/10 kill），但**会还手的僵尸为 8/10（80%）**，仍有 2 次死亡；盾牌动作头仍未被策略学会使用；
 - `navigate` 观测没有地图/LiDAR，只有 6 个方向探测，复杂迷宫不可学；
 - 掉落立即终止，但身体仍在下坠，重置路径依赖"先显式重生再 readiness"的修复；
 - HTTP owner 仍无 TTL（客户端崩溃需重启桥），这是 v1 遗留缺口；

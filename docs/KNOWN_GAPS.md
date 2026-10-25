@@ -88,7 +88,7 @@
   **这只是第一阶段课程**（走廊中线永远可通，缺口/台阶/侧柱固定），
   不代表泛化寻路；随机门洞、绕障、复杂地形、多目标均未验证。
 - **打斗（duel）已重训**：80 局示范/1021 transitions → BC（joint 0.898）**0/10 kill**（移动头不前进，击退后停在射程外）；DAgger 2 轮（1978 transitions）后 **10/10 kill**；再从 DAgger 策略做 PPO 1024 步（40 updates），训练期 **81/81 kill**、独立评估 **10/10 kill**（5 刀一杀、0 受伤）。
-- **会还手的僵尸（pursuit）未达稳定**：零样本 PPO 策略 3/5 kill、2 death；DAgger 策略 2/4。盾牌动作头仍未被学会使用，pursuit 的短 PPO 微调曾出现退化（0 kill/7 death），未作为交付。
+- **会还手的僵尸（pursuit）**：静止 PPO 策略零样本 3/5 kill；再做 1024 步 pursuit 微调后独立评估 **8/10 kill**、2 death（meanReturn 4.66）。盾牌动作头仍基本未被使用，pursuit 短预算从零微调曾退化（0 kill/7 death），故采用“先静止、再 pursuit”的课程顺序。
 - `navigate` 的终点/缺口/台阶由种子在 `executor/src/rl/navigate.ts` 里确定；观测只有
   6 个方向探测，没有地图/LiDAR，迷宫类地形不可学。
 - `navigate` 掉落（y<79）后身体仍在下坠；重置路径必须先显式重生再 readiness 检查，
