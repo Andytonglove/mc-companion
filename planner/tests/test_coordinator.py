@@ -210,10 +210,9 @@ def test_no_feedback_still_acks(tmp_path):
     bridge = FakeBridge(commands=[make_command(1, text="随便来点什么")])
     report = run_once(make_coordinator(bridge, tmp_path, feedback=False))
     assert bridge.said == []
-    # Unparseable chat now takes the chat fallback (ack "done") but still never
-    # sends feedback while feedback is disabled.
-    assert bridge.acks and bridge.acks[0]["status"] == "done"
-    assert bridge.acks[0]["detail"] == "chat fallback"
+    # Unparseable control with leftovers is acked as no_plan; nothing is said
+    # while feedback is disabled.
+    assert bridge.acks and bridge.acks[0]["status"] == "no_plan"
     assert report["outbox"] == []
 
 
@@ -614,11 +613,9 @@ def test_claim_conflict_acknowledges_failure(tmp_path):
     assert report["commands"][0]["phase"] == "failed"
 
 
-def test_control_without_any_target_gets_a_chat_reply(tmp_path):
-    from mc_planner.dialogue import FALLBACK_CHAT
-
-    bridge = FakeBridge(commands=[make_command(1, kind="control", text="别乱跑")])
+def test_unparseable_control_is_reported_not_guessed(tmp_path):
+    bridge = FakeBridge(commands=[make_command(1, kind="control", text="嗯")])
     run_once(make_coordinator(bridge, tmp_path))
     assert bridge.plans_received == []
-    assert bridge.said, "chat fallback should say something"
-    assert bridge.said[0]["text"] == FALLBACK_CHAT
+    assert bridge.said
+    assert "不在我能执行的动作里" in bridge.said[0]["text"]

@@ -129,6 +129,7 @@ _ITEM_PHRASES: dict[str, str] = {
     "靴子": "iron_boots",
     # utility items
     "工作台": "crafting_table",
+    "工具台": "crafting_table",
     "合成台": "crafting_table",
     "棍子": "stick",
     "木棍": "stick",
@@ -219,6 +220,7 @@ UNSUPPORTED_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"熔炼|烧炼|smelt"), "熔炼"),
     (re.compile(r"城堡|摩天楼|高楼|城市|红石电路|redstone|complex build"), "复杂建筑/红石"),
     (re.compile(r"金剑|金镐|金斧|金工具|下界合金|netherite"), "金/下界合金工具护甲"),
+    (re.compile(r"收起来|拆掉|拆了|拆除|回收|pick\s*up\s+placed"), "拆除/回收方块"),
 )
 
 _CN_DIGITS = {
@@ -448,8 +450,8 @@ def _material_for_clause(clause: str) -> str | None:
 
 _VERB_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("build", re.compile(r"建(一个|个|一下)?(小屋|房子|房|庇护所)|盖(一个|个)?(小屋|房子|房)|build\s+(a\s+)?(hut|house|shelter)")),
-    ("place", re.compile(r"(放|放置|摆|place)[下在到于]?\s*(一个|个)?\s*(工作台|合成台|crafting_table)?\s*$|(工作台|合成台).{0,6}(放|放置)")),
-    ("craft", re.compile(r"合成|制作|做(?=一|个|把|张|根|些|\d)|craft|make\b")),
+    ("place", re.compile(r"(放|放置|摆|place)[下在到于]?来?\s*(一个|个)?\s*(工作台|合成台|工具台|crafting_table)?\s*$|(放|放置|摆)[下在到于]?\s*(地上|地下)|(工作台|合成台|工具台).{0,6}(放|放置)|(放|放置|摆)[下在到于]?\s*(我|这边|这里|那儿|旁边|边上|身边)")),
+    ("craft", re.compile(r"合成|制作|做(?=一|个|把|张|根|些|\d)|造(?=一|个|把|张|根|些|\d)|craft|make\b")),
     ("give", re.compile(r"给我|给主人|交给|递给|give\s+me|give\b")),
     ("drop", re.compile(r"扔掉|扔|丢(掉|下|弃)?|toss|drop\b")),
     ("equip", re.compile(r"装备|穿上|戴上|换上|equip|wear\b")),
@@ -537,7 +539,7 @@ def _parse_clause(
 
     if verb == "place":
         if item is None:
-            item = previous_item
+            item = previous_item or "crafting_table"
         if item != "crafting_table":
             return None, text
         return (
@@ -568,6 +570,10 @@ def _parse_clause(
             ),
             None,
         )
+
+    if verb in ("give", "drop") and re.search(r"采|挖|砍|收集|collect|mine|gather", text):
+        # "给我采点木头": the hand-over verb is polite framing for a gather ask.
+        verb = "collect"
 
     if verb in ("give", "drop"):
         if item is None:
@@ -687,6 +693,12 @@ def parse_goal(sentence: str) -> GoalSpec:
     goal = GoalSpec(sentence=original)
 
     remaining = _rewrite_transform_craft(lowered)
+    # "造个工具台放下来": split the trailing placement into its own clause so
+    # both the craft and the placement get planned.
+    if re.search(r"(造|做|合成|制作)", remaining) and re.search(
+        r"放下来|放下|放到地上|放地上", remaining
+    ):
+        remaining = re.sub(r"(?<!，)(放下来|放下|放到地上|放地上)", r"，\1", remaining, count=1)
     for pattern, label in UNSUPPORTED_PATTERNS:
         match = pattern.search(remaining)
         if match:

@@ -921,3 +921,24 @@ def test_bare_reng_counts_as_drop():
     goal = parse_goal("木斧扔地上")
     assert not goal.unresolved
     assert [(t.kind, t.item) for t in goal.targets] == [("drop", "wooden_axe")]
+
+
+def test_toolbench_alias_and_zao_verb():
+    goal = parse_goal("给我造个工具台")
+    assert [(t.kind, t.item) for t in goal.targets] == [("craft", "crafting_table")]
+
+
+def test_place_near_host_without_an_item():
+    goal = parse_goal("放我边上")
+    assert [(t.kind, t.item) for t in goal.targets] == [("place", "crafting_table")]
+
+
+def test_gather_phrase_with_give_framing():
+    goal = parse_goal("给我采点木头")
+    assert [(t.kind, t.item) for t in goal.targets] == [("collect", "logs")]
+
+
+def test_removing_placed_blocks_is_reported_unsupported():
+    goal = parse_goal("把所有的工具台都收起来")
+    assert goal.targets == []
+    assert "拆除/回收方块" in goal.unsupported
