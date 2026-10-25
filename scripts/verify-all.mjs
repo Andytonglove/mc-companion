@@ -61,6 +61,13 @@ const SUITES = [
     slow: true,
   },
   {
+    name: 'cross-language:http-chain',
+    cwd: ROOT,
+    cmd: 'node',
+    args: ['scripts/verify-cross-language.mjs'],
+    slow: true,
+  },
+  {
     name: 'rl:unittest',
     cwd: join(ROOT, 'rl'),
     cmd: '.venv/bin/python',
