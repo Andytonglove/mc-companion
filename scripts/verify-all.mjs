@@ -14,7 +14,7 @@
  *   node scripts/verify-all.mjs --skip-slow     # skip rl (torch import) and build
  */
 import { spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -60,6 +60,17 @@ const SUITES = [
     args: ['-B', '-m', 'pytest', 'tests', '-q', '-p', 'no:cacheprovider'],
     slow: true,
   },
+  ...(existsSync(join(ROOT, 'judge', '.venv', 'bin', 'python'))
+    ? [
+        {
+          name: 'judge:pytest',
+          cwd: join(ROOT, 'judge'),
+          cmd: '.venv/bin/python',
+          args: ['-B', '-m', 'pytest', 'tests', '-q', '-p', 'no:cacheprovider'],
+          slow: true,
+        },
+      ]
+    : []),
   {
     name: 'cross-language:http-chain',
     cwd: ROOT,

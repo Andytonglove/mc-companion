@@ -65,6 +65,7 @@ MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m unittest discover -s tes
 | 反射线上 | selfDefense 触发并执行；selfPreservation `lava_escape`→`flee` |
 | 隔离 RL 协议（真实训练服 + RCON 致死） | **15/15** |
 | 真实模型 → 原子计划 → 执行 → 反馈 | 成功（`deepseek-flash`，$0.00034） |
+| 自托管 judge（v1/systemone，so1 + Qwen0.5B） | 真实概率、shadow 模式可接入 |
 | RL 训练链路（演示→BC→PPO→评估） | 流程跑通；模型质量未达标（BC 0/5、BC→PPO 0/5 击杀） |
 
 一键复跑：`node scripts/verify-all.mjs`（写 `validation/verification-summary.json`）。

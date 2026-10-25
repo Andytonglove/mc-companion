@@ -52,3 +52,7 @@ __pycache__/
 
 # python editable install metadata
 *.egg-info/
+# judge venv and model cache
+judge/.venv/
+judge/.hf-cache/
+__pycache__/

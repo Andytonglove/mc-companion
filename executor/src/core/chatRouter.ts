@@ -61,6 +61,25 @@ export interface ChatRouterDeps {
   now?: () => number;
 }
 
+/** Translations that mean "a player typed this line" (spec 5.3 trust boundary).
+ *
+ * 1.21.6 through mineflayer 4.39 passes the vanilla key "<%s> %s" as the
+ * translate argument instead of "chat.type.text"; both forms must be accepted or
+ * every real player message is mistaken for system chat and dropped.
+ */
+export const PLAYER_CHAT_TRANSLATES: ReadonlySet<string> = new Set([
+  'chat.type.text',
+  'chat.type.announcement',
+  '<%s> %s',
+]);
+
+export function isPlayerChatTranslate(translate: unknown, jsonMsg?: unknown): boolean {
+  const fromJson = (jsonMsg as { json?: { translate?: unknown } } | undefined)?.json?.translate;
+  const value = typeof translate === 'string' ? translate : fromJson;
+  if (typeof value !== 'string') return true;
+  return PLAYER_CHAT_TRANSLATES.has(value);
+}
+
 export interface ChatRouteResult {
   handled: boolean;
   trusted: boolean;
@@ -79,7 +98,7 @@ const COME_PATTERNS = [/^过来$/, /^过来一下$/, /^快点过来$/, /^到这�
 const FOLLOW_PATTERNS = [/^跟着我$/, /^跟着我走$/, /^跟随我$/, /^跟我$/, /^跟上$/, /^follow me$/, /^follow$/];
 
 const GREETING_PATTERNS = [
-  /^(你好|您好|嗨|哈喽|早上好|早安|晚上好|晚安|hi|hello|hey)(呀|啊|哦|哈)?$/,
+  /^(你好|您好|嗨|哈喽|早上好|早安|晚上好|晚安|在吗|在么|在不在|人呢|有人吗|hi|hello|hey)(呀|啊|哦|哈)?$/,
 ];
 
 const STATUS_QUERY_PATTERN =
@@ -339,7 +358,9 @@ export class ChatRouter {
 
   private routeQuery(text: string, from: string, rule: string): ChatRouteResult {
     // Queries are read-only: no intent bump, no cancellation, no task.
-    const command = this.appendCommand('query', text, from, this.safeIntentRevision(), true);
+    // Not "handled by a rule": Node only records the query; the planner claims
+    // it and produces the read-only reply.
+    const command = this.appendCommand('query', text, from, this.safeIntentRevision(), false);
     this.deps.telemetry?.mark('chat:query', { rule });
     return { handled: true, trusted: true, kind: 'query', rule, commandId: command?.id };
   }

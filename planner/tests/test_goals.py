@@ -838,3 +838,34 @@ def test_unknown_effect_state_is_inconclusive():
     verification = verify_goal(goal, plan)
     assert not verification.complete
     assert "unknown" in verification.announcement()
+
+
+def test_transform_craft_sentence_counts_the_output():
+    """把 N 个原木做成木板 asks for N*4 NEW planks (1.21.6 recipe ratio)."""
+    goal = parse_goal("把 4 个橡木原木做成木板")
+    assert not goal.unresolved
+    assert len(goal.targets) == 1
+    target = goal.targets[0]
+    assert (target.kind, target.item, target.count) == ("craft", "planks", 16)
+
+    status = {
+        "status": "done",
+        "steps": [
+            {
+                "taskId": "t1",
+                "skillId": "craft_item",
+                "params": {"item": "oak_planks", "count": 16},
+                "status": "success",
+                "result": {
+                    "taskId": "t1",
+                    "skillId": "craft_item",
+                    "status": "success",
+                    "durationMs": 10,
+                    "effectState": "known",
+                    "data": {"kind": "crafted", "item": "oak_planks", "actualCount": 16},
+                },
+            }
+        ],
+    }
+    verification = verify_goal(goal, status)
+    assert verification.complete is True

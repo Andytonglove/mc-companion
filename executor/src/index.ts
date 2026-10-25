@@ -20,7 +20,7 @@ import type { Bot } from 'mineflayer';
 import { ConfigError, loadConfig, type ExecutorConfig } from './config.js';
 import { loadPlugins } from './plugins.js';
 import { buildObservation, ChatHistory } from './core/observation.js';
-import { ChatRouter } from './core/chatRouter.js';
+import { ChatRouter, isPlayerChatTranslate } from './core/chatRouter.js';
 import { CommandLog, isClaimAuthoritativeForPlan } from './core/commands.js';
 import { TaskLedger } from './core/ledger.js';
 import { Metrics } from './core/metrics.js';
@@ -300,7 +300,7 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
   bot.on('chat', (username: string, message: string, ...rest: any[]) => {
     if (typeof username !== 'string' || typeof message !== 'string') return;
     const translate = typeof rest[0] === 'string' ? rest[0] : undefined;
-    if (translate != null && translate !== 'chat.type.text' && translate !== 'chat.type.announcement') {
+    if (!isPlayerChatTranslate(translate, rest[1])) {
       // System/whisper chat is context, not a trusted command route.
       chatHistory.push(username, message);
       return;

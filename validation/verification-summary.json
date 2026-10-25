@@ -1,9 +1,9 @@
 {
-  "generatedAt": "2026-10-25T02:42:39.548Z",
+  "generatedAt": "2026-10-25T04:44:52.487Z",
   "node": "v26.3.1",
   "platform": "darwin/arm64",
   "git": {
-    "head": "7f7ef4e",
+    "head": "de44821",
     "dirty": true
   },
   "suites": [
@@ -13,7 +13,7 @@
       "cmd": "npm run typecheck",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 1437,
+      "durationMs": 1847,
       "counts": {},
       "ok": true
     },
@@ -23,7 +23,7 @@
       "cmd": "npm run build",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 1367,
+      "durationMs": 1488,
       "counts": {},
       "ok": true
     },
@@ -33,7 +33,7 @@
       "cmd": "npm run build:test",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 1784,
+      "durationMs": 1931,
       "counts": {},
       "ok": true
     },
@@ -43,10 +43,10 @@
       "cmd": "node --test dist/test/*/*.test.js",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 7012,
+      "durationMs": 7304,
       "counts": {
-        "ℹ tests (\\d+)": "397",
-        "ℹ pass (\\d+)": "397",
+        "ℹ tests (\\d+)": "399",
+        "ℹ pass (\\d+)": "399",
         "ℹ fail (\\d+)": "0"
       },
       "ok": true
@@ -57,10 +57,22 @@
       "cmd": ".venv/bin/python -B -m pytest tests -q -p no:cacheprovider",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 7107,
+      "durationMs": 7226,
       "counts": {
-        "(\\d+) passed": "553",
+        "(\\d+) passed": "554",
         "(\\d+) skipped": "3"
+      },
+      "ok": true
+    },
+    {
+      "suite": "judge:pytest",
+      "cwd": "/Users/sharedcare/Projects/mc-companion/judge",
+      "cmd": ".venv/bin/python -B -m pytest tests -q -p no:cacheprovider",
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 2273,
+      "counts": {
+        "(\\d+) passed": "13"
       },
       "ok": true
     },
@@ -70,7 +82,7 @@
       "cmd": "node scripts/verify-cross-language.mjs",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 1179,
+      "durationMs": 1192,
       "counts": {
         "(\\d+) passed": "3"
       },
@@ -82,7 +94,7 @@
       "cmd": ".venv/bin/python -B -m unittest discover -s tests -v",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 2850,
+      "durationMs": 4254,
       "counts": {
         "Ran (\\d+) tests": "88"
       },
@@ -94,7 +106,7 @@
       "cmd": "node tools/setup-rl-server.test.mjs",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 1030,
+      "durationMs": 1118,
       "counts": {
         "ℹ tests (\\d+)": "9",
         "ℹ pass (\\d+)": "9",
@@ -108,7 +120,7 @@
       "cmd": "node tools/start-planner-dsh.test.mjs",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 246,
+      "durationMs": 292,
       "counts": {
         "ℹ tests (\\d+)": "10",
         "ℹ pass (\\d+)": "10",

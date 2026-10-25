@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mc-judge"
+version = "0.1.0"
+description = "Local v1/systemone typed-decision server for the mc-companion judge (open-source JEV alternative)"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+so1 = ["open-alternative-jev>=0.1"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mc_judge"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

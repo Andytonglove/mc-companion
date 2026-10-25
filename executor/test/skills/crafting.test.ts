@@ -165,6 +165,31 @@ test('craftingSupport: planner fails on shortage without consuming the virtual s
   assert.equal(stock.get('oak_log'), 1);
 });
 
+test('craftingSupport: existing stock of the target does not cancel new output', () => {
+  // craft_item counts NEW items (the executor verifies the inventory delta), so a
+  // bot already holding 20 planks must still craft 16 when asked for 16.
+  const harness = createFakeBot({
+    inventory: [
+      { name: 'oak_planks', count: 20 },
+      { name: 'oak_log', count: 4 },
+    ],
+  });
+  const plan = planCrafting({
+    item: 'oak_planks',
+    count: 16,
+    stock: countMap(harness.bot),
+    recipes: createRecipeProvider(harness.bot),
+    hasNearbyTable: false,
+  });
+  assert.equal(plan.ok, true);
+  if (!plan.ok) return;
+  const planks = plan.groups.find((group) => group.item === 'oak_planks');
+  assert.ok(planks, 'the target must be crafted from scratch');
+  assert.equal(planks!.operations, 4);
+  const logs = plan.consumed.find((entry) => entry.name === 'oak_log');
+  assert.equal(logs?.count, 4);
+});
+
 test('craftingSupport: 3x3 plan includes the table cost when no table is nearby', () => {
   const harness = createFakeBot({ inventory: [{ name: 'oak_log', count: 2 }] });
   const plan = planCrafting({

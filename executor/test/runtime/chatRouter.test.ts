@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createFakeBot } from '../helpers/fakeBot.js';
-import { ChatRouter } from '../../src/core/chatRouter.js';
+import { ChatRouter, isPlayerChatTranslate } from '../../src/core/chatRouter.js';
 import { ChatHistory } from '../../src/core/observation.js';
 import type { SkillDefinition } from '../../src/core/types.js';
 import { FakeCommandLog, FakeScheduler } from './fakes.js';
@@ -173,7 +173,7 @@ test('compound actions go to the planner without a fast-path truncation', () => 
 test('read-only queries do not bump intent, cancel, or submit', () => {
   const { router, scheduler, commands } = setup();
   const intent = scheduler.intentRevision();
-  for (const message of ['背包里有什么', '你的状态怎么样', '你好']) {
+  for (const message of ['背包里有什么', '你的状态怎么样', '你好', '在吗', '在不在']) {
     const result = router.handle('Owner', message);
     assert.equal(result.handled, true);
     assert.equal(result.kind, 'query');
@@ -183,8 +183,10 @@ test('read-only queries do not bump intent, cancel, or submit', () => {
   assert.equal(scheduler.intentRevision(), intent);
   assert.equal(scheduler.submissions.length, 0);
   assert.equal(scheduler.cancels.length, 0);
-  assert.equal(commands.records.length, 3);
+  assert.equal(commands.records.length, 5);
   assert.ok(commands.records.every((record) => record.kind === 'query'));
+  // Queries are answered by the planner, so Node must not mark them handled.
+  assert.ok(commands.records.every((record) => record.handledByRule === false));
 });
 
 test('unrecognised trusted control sentences bump intent and reach the planner', () => {
@@ -204,4 +206,13 @@ test('own messages are ignored even when they carry the host name', () => {
   assert.equal(result.handled, false);
   assert.equal(result.trusted, false);
   assert.equal(commands.records.length, 0);
+});
+
+test('player chat translates include the 1.21.6 vanilla key', () => {
+  assert.equal(isPlayerChatTranslate('chat.type.text'), true);
+  assert.equal(isPlayerChatTranslate('<%s> %s'), true);
+  assert.equal(isPlayerChatTranslate(undefined, { json: { translate: '<%s> %s' } }), true);
+  assert.equal(isPlayerChatTranslate('multiplayer.player.joined'), false);
+  assert.equal(isPlayerChatTranslate('commands.message.display.incoming'), false);
+  assert.equal(isPlayerChatTranslate(undefined), true);
 });

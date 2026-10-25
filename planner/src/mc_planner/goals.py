@@ -635,6 +635,42 @@ def _parse_clause(clause: str) -> tuple[Target | None, str | None]:
     return None, text  # pragma: no cover - every verb is handled above
 
 
+
+_TRANSFORM_CRAFT = re.compile(
+    r"把\s*(?P<count>[0-9]+|[零一二两三四五六七八九十百千]+)\s*(?:个|块|根|条|张)?\s*"
+    r"(?P<src>[^\s，。；、,.;]{1,8}?)\s*"
+    r"(?:做成|制成|加工成|变成|转化为|合成)\s*"
+    r"(?P<dst>[^\s，。；、,.;]{1,8})"
+)
+
+
+def _rewrite_transform_craft(text: str) -> str:
+    """Rewrite "把 4 个橡木原木做成木板" as "合成 16 个 木板".
+
+    The goal verifier only knows craft targets with a count of NEW items; the
+    "make B out of A" phrasing states the input amount, so the conversion ratio
+    of the finite whitelist (1 log -> 4 planks, 1 plank -> 2 sticks) is applied
+    before clause parsing.  Unknown conversions are left untouched.
+    """
+    def repl(match: re.Match[str]) -> str:
+        raw_count = match.group("count")
+        count = int(raw_count) if raw_count.isdigit() else parse_chinese_number(raw_count)
+        if not count or count < 1:
+            return match.group(0)
+        src = _pick_item(match.group("src"))
+        dst = _pick_item(match.group("dst"))
+        if src is None or dst is None:
+            return match.group(0)
+        if src in LOG_ITEMS and (dst == "planks" or dst.endswith("_planks")):
+            produced = count * 4
+        elif (src == "planks" or src in PLANK_ITEMS) and dst == "stick":
+            produced = count * 2
+        else:
+            return match.group(0)
+        return f"合成 {produced} 个 {match.group('dst')}"
+
+    return _TRANSFORM_CRAFT.sub(repl, text)
+
 def parse_goal(sentence: str) -> GoalSpec:
     """Parse a host sentence into a :class:`GoalSpec` (finite templates)."""
     if not isinstance(sentence, str):
@@ -643,7 +679,7 @@ def parse_goal(sentence: str) -> GoalSpec:
     lowered = original.lower()
     goal = GoalSpec(sentence=original)
 
-    remaining = lowered
+    remaining = _rewrite_transform_craft(lowered)
     for pattern, label in UNSUPPORTED_PATTERNS:
         match = pattern.search(remaining)
         if match:

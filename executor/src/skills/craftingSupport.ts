@@ -408,7 +408,10 @@ function planItem(
 ): PlanSuccess | PlanFailure {
   if (need <= 0) return success([], new Map(), 0, false);
   const have = stock.get(item) ?? 0;
-  const use = Math.min(have, need);
+  // The root request means "produce `need` NEW items" (the executor verifies the
+  // inventory delta), so existing stock of the target must not cancel the work.
+  // Dependencies may legitimately consume stock.
+  const use = level === 0 ? 0 : Math.min(have, need);
   if (use > 0) stock.set(item, have - use);
   const remaining = need - use;
   if (remaining === 0) return success([], new Map(), 0, false);

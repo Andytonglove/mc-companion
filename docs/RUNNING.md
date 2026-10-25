@@ -124,6 +124,33 @@ node ../tools/start-rl-training.mjs --resume runs/bc-new/bc_policy.zip --run-dir
 训练/评估与桥是**独占**的：同一时刻只能有一个 Gym 客户端持有 owner，第二个客户端
 会得到 409。客户端崩溃后 owner 不会自动过期；确认身体已停后重启训练桥。
 
+## 5. 自托管 judge（可选，v1/systemone）
+
+planner 的 `--judge` 需要一个 typed-decision 服务；本仓库自带一个开源自托管实现
+（`judge/`，基于 [open-alternative-jev](https://github.com/ikermoel/open-alternative-jev)），
+它读取选项位置的 logits，返回真实概率而不是生成文本。
+
+```bash
+# 一次性安装（macOS/Linux）
+uv venv judge/.venv --python 3.11
+uv pip install --python judge/.venv/bin/python -e "judge[so1]" pytest
+
+# 启动（小模型起步；32GB 统一内存可换 4B）
+node tools/start-judge.mjs --model Qwen/Qwen2.5-0.5B-Instruct --device mps --port 8791 --warmup
+
+# 让 planner 使用它（shadow：只记录，不决定动作）
+cd planner
+MC_JUDGE_PROTOCOL=typed MC_JUDGE_BASE_URL=http://127.0.0.1:8791 \
+MC_JUDGE_MODEL=Qwen/Qwen2.5-0.5B-Instruct MC_JUDGE_ENDPOINT=v1/systemone \
+MC_JUDGE_MODE=shadow MC_JUDGE_ALLOW_AUTO=0 \
+.venv/bin/python -B -m mc_planner.daemon --base-url http://127.0.0.1:8766 \
+  --env-file .env --checkpoint runs/live-coordinator.json --judge
+```
+
+规则：`shadow` 只记录 judge 与最终执行的差异；`auto` 需要 `MC_JUDGE_ALLOW_AUTO=1` 加校准
+（`MC_JUDGE_CALIBRATION_TEMPERATURE/THRESHOLD`）并通过规格 §9.2 的离线 gates，默认关闭。
+`--backend rule` 是无模型的确定性回退（测试用）。
+
 ## 4. 回归与验收
 
 ```bash
