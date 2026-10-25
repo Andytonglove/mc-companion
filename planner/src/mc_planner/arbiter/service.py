@@ -781,10 +781,16 @@ class Coordinator:
             return None
         if not any(candidate.skill_id != OTHER for candidate in candidates.candidates):
             return None
+        quick_note = (
+            "系统已校验候选参数与前置条件；只要候选在语义上能完成请求就选它，"
+            "不要因为材料、配方或风险不确定而选 other。\n"
+        )
         verdict = await asyncio.to_thread(
             self.judge.decide,
             candidates=candidates,
-            state_text=f"{summary}\n玩家请求：{text}\n目标：{goal_for_prompt(goal)}",
+            state_text=(
+                f"{quick_note}{summary}\n玩家请求：{text}\n目标：{goal_for_prompt(goal)}"
+            ),
             deadline=deadline,
             max_attempts=1,
         )
