@@ -613,7 +613,7 @@ def run_evaluation(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -B -m mc_rl.evaluate",
-        description="Independent PPO/BC evaluation against the isolated mc-rl-v1 bridge",
+        description="Independent PPO/BC evaluation against the isolated mc-rl-v2 bridge",
     )
     parser.add_argument("--model", default=None, help="PPO/BC checkpoint .zip")
     parser.add_argument("--run-dir", default="rl/runs/eval")

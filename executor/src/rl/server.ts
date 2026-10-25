@@ -5,7 +5,7 @@
  * constant time. POSTs also require an `X-Training-Client` id of 8..128
  * [A-Za-z0-9_-]. Bodies are JSON objects of at most 8192 bytes. Owner
  * conflicts are 409, an unready controller is 503 and the protocol version is
- * `mc-rl-v1`.
+ * `mc-rl-v2`.
  *
  * Token resolution: `MC_RL_TOKEN` > token file (`MC_RL_TOKEN_FILE`, default
  * `ROOT/rl/runs/bridge-token.txt`). The token file is generated with 32 random

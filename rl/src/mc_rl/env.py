@@ -1,4 +1,4 @@
-"""Gymnasium client for the isolated Minecraft RL bridge (``mc-rl-v1``).
+"""Gymnasium client for the isolated Minecraft RL bridge (``mc-rl-v2``).
 
 Contract highlights (`mc-rl-v2`, spec 10.x plus the task extension):
 
@@ -145,7 +145,7 @@ class EnvConfigError(MinecraftEnvError, ValueError):
 
 
 class EnvProtocolError(MinecraftEnvError):
-    """The bridge returned something that violates the ``mc-rl-v1`` contract."""
+    """The bridge returned something that violates the ``mc-rl-v2`` contract."""
 
 
 class EnvNotReadyError(EnvProtocolError):

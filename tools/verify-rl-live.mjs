@@ -378,7 +378,7 @@ export async function verifyRlLive({
           method: 'POST',
           token,
           client: clientA,
-          body: stepBody(lastStepId, [1, 0, 0, 0, 0, 0]),
+          body: stepBody(lastStepId, [1, 0, 0, 0, 0, 0, 0, 0]),
           fetchImpl,
         });
         add(

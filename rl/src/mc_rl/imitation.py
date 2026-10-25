@@ -3,7 +3,7 @@
 Two subcommands:
 
 ``collect``
-    Drive the live (exclusive-owner) ``mc-rl-v1`` bridge with the diagnostic
+    Drive the live (exclusive-owner) ``mc-rl-v2`` bridge with the diagnostic
     teacher from spec 11.4, store only successful transitions, and write
     ``demonstrations.npz`` with ``source="scripted-expert-live-demonstrations"``
     and ``training=false``.  Incomplete runs are marked and never claim kills.

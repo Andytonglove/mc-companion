@@ -6,7 +6,7 @@ isolated Minecraft 1.21.6 task-oriented RL environment (`mc-rl-v2`: `duel` +
 13.4/13.5, 14.4) and `docs/RL_TASKS.md`.
 
 This package **never** drives the live game directly: every environment
-interaction goes through the authenticated Node RL bridge (`mc-rl-v1`)
+interaction goes through the authenticated Node RL bridge (`mc-rl-v2`)
 bound to loopback. Training/evaluation never touch the production server or
 the production executor.
 

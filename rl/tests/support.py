@@ -1,6 +1,6 @@
 """Shared test fixtures: in-process fake bridge and fake Gym environments.
 
-The fake bridge speaks ``mc-rl-v1`` over ``httpx.MockTransport``; no socket,
+The fake bridge speaks ``mc-rl-v2`` over ``httpx.MockTransport``; no socket,
 server or network is used.  Tests import this module directly (unittest
 discovery puts ``tests/`` on ``sys.path``).
 """

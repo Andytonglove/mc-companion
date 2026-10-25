@@ -426,10 +426,11 @@ API use), and never loads auto-eat (core equip+consume is the replacement).
 
 ```ts
 // contract.ts
-export const RL_PROTOCOL_VERSION = 'mc-rl-v1';
-export const RL_OBSERVATION_SIZE = 32;
-export const RL_FEATURE_NAMES: readonly string[];       // spec §10.3 order
-export const RL_ACTION_NVEC: readonly [3, 3, 5, 3, 2, 2];
+export const RL_PROTOCOL_VERSION = 'mc-rl-v2';
+export const RL_OBSERVATION_SIZE = 48;
+export const RL_FEATURE_NAMES: readonly string[];       // v1 order 0..31 + task extras 32..47
+export const RL_ACTION_NVEC: readonly [3, 3, 5, 3, 2, 2, 2, 2];
+export const RL_TASKS: readonly ['duel', 'navigate'];
 export const RL_ACTION_TICKS = 4;
 export const RL_ACTION_TICK_MODE = 'hold-minimum-variable-step';
 export function validateAction(action: unknown): { ok: true; value: number[] } | { ok: false; reasons: string[] };
