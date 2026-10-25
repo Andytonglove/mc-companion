@@ -317,3 +317,24 @@ def test_coverage_gap_is_retried_once_and_can_still_succeed():
     assert outcome.kind == "plan"
     assert len(planner.calls) == 2
     assert "没有覆盖目标" in planner.calls[1]["hint"]
+
+
+def place_table_step():
+    return ParsedPlanStep(
+        skill_id="place_block",
+        params={"block": "crafting_table", "near": "host", "distance": 2},
+        reason="放置",
+    )
+
+
+def test_single_target_craft_falls_back_to_a_deterministic_step():
+    planner = SequencePlanner(
+        [
+            PlannerResult(ok=True, steps=[place_table_step()], attempts=1),
+            PlannerResult(ok=True, steps=[place_table_step()], attempts=1),
+        ]
+    )
+    outcome = runner(planner).plan(**plan_kwargs(request_text="做个工作台"))
+    assert outcome.kind == "plan", outcome.feedback
+    assert outcome.payload["steps"][0]["skillId"] == "craft_item"
+    assert outcome.payload["steps"][0]["params"] == {"item": "crafting_table", "count": 1}

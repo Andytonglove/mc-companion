@@ -96,6 +96,37 @@ def _coverage_retry_hint(outcome: PlanningOutcome) -> str:
     )
 
 
+def _goal_fallback_steps(goal: GoalSpec, plan_id: str) -> list[PlanStep] | None:
+    """A plan fully determined by a single explicit goal target.
+
+    Used only after the model failed to cover the goal (for example it plans
+    ``place_block`` for "做个工作台"). The step invents nothing: the goal names
+    the skill and every parameter.
+    """
+    if goal is None or len(goal.targets) != 1:
+        return None
+    target = goal.targets[0]
+    if target.kind == "craft" and isinstance(target.item, str) and target.item != "planks":
+        skill = "craft_item"
+        params: dict[str, Any] = {"item": target.item, "count": target.count or 1}
+    elif target.kind == "place" and target.item == "crafting_table":
+        skill = "place_block"
+        params = {"block": "crafting_table", "near": "host", "distance": 2}
+    elif target.kind == "inventory":
+        skill = "inventory"
+        params = {}
+    else:
+        return None
+    return [
+        PlanStep(
+            task_id=f"{plan_id}-s0",
+            skill_id=skill,
+            params=params,
+            reason="goal fallback (deterministic single target)",
+        )
+    ]
+
+
 @dataclass
 class AdmissionBudget:
     """Persisted count of model HTTP admissions used by one command."""
@@ -350,16 +381,25 @@ class PlanningRunner:
                 planner_result=planner_result,
                 deadline=deadline,
             )
-            if (
-                outcome.kind == "failed"
-                and outcome.reason == "coverage"
-                and attempt == 0
-                and repair_left > 0
-            ):
-                repair_left -= 1
-                retry_hint = _coverage_retry_hint(outcome)
-                self._log("plan did not cover the goal; retrying once with the gap")
-                continue
+            if outcome.kind == "failed" and outcome.reason == "coverage":
+                if attempt == 0 and repair_left > 0:
+                    repair_left -= 1
+                    retry_hint = _coverage_retry_hint(outcome)
+                    self._log("plan did not cover the goal; retrying once with the gap")
+                    continue
+                fallback = _goal_fallback_steps(goal, identity.plan_id)
+                if fallback is not None:
+                    self._log("coverage miss twice; using the deterministic goal fallback")
+                    outcome = self._finish(
+                        identity=identity,
+                        goal=goal,
+                        steps=fallback,
+                        expires_at_ms=expires_at_ms,
+                        admissions=admissions,
+                        judge_verdict=judge_verdict,
+                        planner_result=planner_result,
+                        deadline=deadline,
+                    )
             return outcome
         return outcome or PlanningOutcome(
             kind="failed",
