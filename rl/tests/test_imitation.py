@@ -136,6 +136,7 @@ class CollectionTest(unittest.TestCase):
                 self.assertTrue(np.allclose(data["observations"][1], zero_obs(1)))
                 self.assertTrue(np.array_equal(data["actions"][1], teacher_action(zero_obs(1))))
             self.assertEqual(meta["source"], "scripted-expert-live-demonstrations")
+            self.assertEqual(meta["task"], "duel")
             self.assertFalse(meta["training"])
             self.assertEqual([entry["seed"] for entry in meta["episodes"]], [2000, 2001])
             self.assertTrue(all(entry["complete"] for entry in meta["episodes"]))
