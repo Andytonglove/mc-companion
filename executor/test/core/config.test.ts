@@ -10,6 +10,7 @@ test('config: defaults match spec 3.2', () => {
     bridge: { host: '127.0.0.1', port: 8765 },
     forwardChat: true,
     logLevel: 'info',
+    intentJudge: null,
   });
 });
 
@@ -32,6 +33,7 @@ test('config: explicit valid values are parsed', () => {
     bridge: { host: '0.0.0.0', port: 8766 },
     forwardChat: false,
     logLevel: 'debug',
+    intentJudge: null,
   });
 });
 

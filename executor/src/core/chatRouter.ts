@@ -31,6 +31,7 @@ import type {
 import { PRIORITY } from '../core/types.js';
 import { canonicalBlockName, stripNamespace } from '../skills/params.js';
 import type { ChatHistory } from './observation.js';
+import type { IntentRoute } from './intentJudge.js';
 
 /** Structural slice of `core/commands.ts` (the real CommandLog satisfies it). */
 export interface CommandSink {
@@ -268,6 +269,12 @@ export function parseCollectSentence(message: string): CollectBinding | null {
 export const CHAT_COLLECT_RADIUS = 48;
 export const CHAT_FOLLOW_DISTANCE = 3;
 
+/** True when a line is the literal stop word list (never waits for the judge). */
+export function isStopSentence(message: unknown): boolean {
+  const sentence = normalizeSentence(typeof message === 'string' ? message : '').toLowerCase();
+  return sentence.length > 0 && STOP_WORDS.has(sentence);
+}
+
 export class ChatRouter {
   private readonly deps: ChatRouterDeps;
   private taskSeq = 0;
@@ -276,7 +283,11 @@ export class ChatRouter {
     this.deps = deps;
   }
 
-  handle(username: string, message: string, opts?: { self?: boolean }): ChatRouteResult {
+  handle(
+    username: string,
+    message: string,
+    opts?: { self?: boolean; route?: IntentRoute | null },
+  ): ChatRouteResult {
     const text = typeof message === 'string' ? message : '';
     const from = typeof username === 'string' ? username : '';
 
@@ -294,6 +305,44 @@ export class ChatRouter {
     const lowered = sentence.toLowerCase();
 
     if (STOP_WORDS.has(lowered)) return this.routeStop(text, from, sentence);
+
+    const route = opts?.route ?? null;
+    if (route) {
+      // The typed judge routed this line at the top layer; the regex router is
+      // only the fallback when the judge is disabled, slow or unsure.
+      switch (route) {
+        case 'stop':
+          return this.routeStop(text, from, sentence);
+        case 'follow':
+          return this.routeFastTask(
+            text,
+            from,
+            'follow',
+            { distance: CHAT_FOLLOW_DISTANCE },
+            'judge:follow',
+          );
+        case 'come':
+          return this.routeFastTask(text, from, 'go_to_host', { range: 2 }, 'judge:come');
+        case 'collect': {
+          const collect = parseCollectSentence(sentence);
+          if (collect) {
+            return this.routeFastTask(
+              text,
+              from,
+              'collect_blocks',
+              { block: collect.block, count: collect.count, radius: CHAT_COLLECT_RADIUS },
+              'judge:collect',
+            );
+          }
+          return this.routeControl(text, from, 'judge:collect-fallback');
+        }
+        case 'query':
+        case 'chat':
+          return this.routeQuery(text, from, `judge:${route}`);
+        case 'control':
+          return this.routeControl(text, from, 'judge:control');
+      }
+    }
 
     const hasAction = countActionVerbs(sentence) > 0;
     const isQuestion = QUESTION_PATTERN.test(lowered) && !IMPERATIVE_PREFIX.test(lowered);

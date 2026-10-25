@@ -241,3 +241,20 @@ test('host questions are routed to the read-only chat path', () => {
     assert.equal(router.handle('Owner', message).kind, 'control', message);
   }
 });
+
+test('judge route hints drive the fast paths and fallback', () => {
+  const { router, scheduler, commands } = setup();
+  const follow = router.handle('Owner', '跟紧一点', { route: 'follow' });
+  assert.equal(follow.rule, 'judge:follow');
+  assert.equal(scheduler.submissions.at(-1)!.skillId, 'follow');
+
+  const query = router.handle('Owner', '今天天气怎么样', { route: 'query' });
+  assert.equal(query.kind, 'query');
+  assert.equal(commands.records.at(-1)!.kind, 'query');
+
+  const control = router.handle('Owner', '嗯帮我弄点东西', { route: 'control' });
+  assert.equal(control.kind, 'control');
+
+  const stop = router.handle('Owner', '停下来吧', { route: 'stop' });
+  assert.equal(stop.rule, 'stop');
+});

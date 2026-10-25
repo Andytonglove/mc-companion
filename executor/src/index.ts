@@ -20,7 +20,8 @@ import type { Bot } from 'mineflayer';
 import { ConfigError, loadConfig, type ExecutorConfig } from './config.js';
 import { loadPlugins } from './plugins.js';
 import { buildObservation, ChatHistory } from './core/observation.js';
-import { ChatRouter, isPlayerChatTranslate } from './core/chatRouter.js';
+import { ChatRouter, isPlayerChatTranslate, isStopSentence } from './core/chatRouter.js';
+import { classifyIntent, type IntentRoute } from './core/intentJudge.js';
 import { CommandLog, isClaimAuthoritativeForPlan } from './core/commands.js';
 import { TaskLedger } from './core/ledger.js';
 import { Metrics } from './core/metrics.js';
@@ -297,6 +298,7 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     }
   });
 
+  const intentJudge = config.intentJudge;
   bot.on('chat', (username: string, message: string, ...rest: any[]) => {
     if (typeof username !== 'string' || typeof message !== 'string') return;
     const translate = typeof rest[0] === 'string' ? rest[0] : undefined;
@@ -305,11 +307,29 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
       chatHistory.push(username, message);
       return;
     }
-    try {
-      chatRouter.handle(username, message, { self: username === bot.username });
-    } catch (err) {
-      warn('chat routing failed', { error: err instanceof Error ? err.message : String(err) });
+    const self = username === bot.username;
+    const route = (verdictRoute: IntentRoute | null): void => {
+      try {
+        chatRouter.handle(username, message, { self, route: verdictRoute });
+      } catch (err) {
+        warn('chat routing failed', { error: err instanceof Error ? err.message : String(err) });
+      }
+    };
+    // Stop must stay synchronous: safety never waits for a model. Everything
+    // else asks the typed judge first and falls back to the regex router when
+    // the judge is disabled, slow or unsure.
+    if (!intentJudge || self || isStopSentence(message)) {
+      route(null);
+      return;
     }
+    void classifyIntent(message, {
+      url: intentJudge.url,
+      model: intentJudge.model,
+      timeoutMs: intentJudge.timeoutMs,
+      threshold: intentJudge.threshold,
+    })
+      .then((verdict) => route(verdict?.route ?? null))
+      .catch(() => route(null));
   });
 
   const bridge = createPlannerBridge({

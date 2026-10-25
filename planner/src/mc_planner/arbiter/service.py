@@ -850,6 +850,21 @@ class Coordinator:
             self._save()  # exact payload persisted BEFORE POST /plans
             await self._submit(record)
             return
+        if outcome.kind == "no_plan" and (
+            outcome.goal is None or not outcome.goal.targets
+        ):
+            # Nothing in the sentence maps to an action. Treat it as talk and
+            # answer with the model instead of claiming it is unsupported.
+            reply = await self._reply_as_chat(record)
+            record["phase"] = PHASE_DONE
+            record["lastError"] = None
+            put_record(self.state, record)
+            self._save()
+            if reply:
+                self._enqueue_feedback(record, "reply", reply)
+            await self._ack(record, "done", "chat fallback")
+            return
+
         # no_plan / failed
         record["phase"] = PHASE_FAILED if outcome.kind == "failed" else PHASE_DONE
         record["lastError"] = outcome.reason or None
@@ -1140,6 +1155,32 @@ class Coordinator:
             return None
 
     # -- chat ---------------------------------------------------------------
+
+    async def _reply_as_chat(self, record: dict[str, Any]) -> str | None:
+        """One bounded chat reply for text that named no executable action."""
+        try:
+            observation: Mapping[str, Any] | None = None
+            try:
+                observation = await asyncio.to_thread(self.bridge.observation)
+            except BridgeError as exc:
+                self.note(f"chat fallback without observation: {exc}")
+            deadline_s = float(
+                record.get("deadlineS") or (self._wall_clock() + self.config.planning_timeout)
+            )
+            remaining = max(0.05, min(self.config.model_timeout_s, deadline_s - self._wall_clock()))
+            text = record.get("text") or ""
+            reply = self.dialogue.local_reply(text, observation)
+            if reply is None:
+                reply = await asyncio.to_thread(
+                    lambda: self.dialogue.reply(
+                        text, observation, deadline=self._clock() + remaining
+                    )
+                )
+            return sanitize_chat(reply) if reply is not None else None
+        except Exception as exc:
+            self.note(f"chat fallback failed: {exc.__class__.__name__}: {exc}")
+            return None
+
     async def _chat_task(self, command: Command, record: dict[str, Any], token: CancelToken) -> None:
         try:
             observation: Mapping[str, Any] | None = None

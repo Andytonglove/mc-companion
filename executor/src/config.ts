@@ -25,6 +25,13 @@ export interface ExecutorConfig {
   bridge: { host: string; port: number };
   forwardChat: boolean;
   logLevel: 'debug' | 'info' | 'warn';
+  /** Optional typed-judge endpoint used to route host chat at the top layer. */
+  intentJudge: {
+    url: string;
+    model: string;
+    timeoutMs: number;
+    threshold: number;
+  } | null;
 }
 
 export class ConfigError extends Error {
@@ -49,6 +56,9 @@ const DEFAULTS = {
   bridgePort: 8765,
   forwardChat: true,
   logLevel: 'info' as const,
+  intentJudgeModel: 'intent-judge',
+  intentJudgeTimeoutMs: 1500,
+  intentJudgeThreshold: 0.45,
 };
 
 const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on']);
@@ -130,6 +140,65 @@ function parseBoolean(env: NodeJS.ProcessEnv, key: string, fallback: boolean, pr
   return fallback;
 }
 
+
+
+function parseInteger(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  fallback: number,
+  problems: string[],
+  min: number,
+  max: number,
+): number {
+  const value = raw(env, key);
+  if (value === undefined) return fallback;
+  const text = value.trim();
+  if (!/^-?[0-9]+$/.test(text)) {
+    problems.push(`${key} must be an integer in ${min}..${max} (got ${JSON.stringify(value)})`);
+    return fallback;
+  }
+  const number = Number(text);
+  if (!Number.isSafeInteger(number) || number < min || number > max) {
+    problems.push(`${key} must be an integer in ${min}..${max} (got ${JSON.stringify(value)})`);
+    return fallback;
+  }
+  return number;
+}
+
+function parseNumber(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  fallback: number,
+  problems: string[],
+  min: number,
+  max: number,
+): number {
+  const value = raw(env, key);
+  if (value === undefined) return fallback;
+  const number = Number(value.trim());
+  if (!Number.isFinite(number) || number < min || number > max) {
+    problems.push(`${key} must be a number in ${min}..${max} (got ${JSON.stringify(value)})`);
+    return fallback;
+  }
+  return number;
+}
+
+function parseIntentJudge(
+  env: NodeJS.ProcessEnv,
+  problems: string[],
+): ExecutorConfig['intentJudge'] {
+  const url = (raw(env, 'MC_INTENT_JUDGE_URL') ?? '').trim();
+  if (!url) return null;
+  if (!/^https?:\/\//i.test(url)) {
+    problems.push('MC_INTENT_JUDGE_URL must start with http:// or https://');
+    return null;
+  }
+  const model = (raw(env, 'MC_INTENT_JUDGE_MODEL') ?? DEFAULTS.intentJudgeModel).trim();
+  const timeout = parseInteger(env, 'MC_INTENT_JUDGE_TIMEOUT_MS', DEFAULTS.intentJudgeTimeoutMs, problems, 50, 10000);
+  const threshold = parseNumber(env, 'MC_INTENT_JUDGE_THRESHOLD', DEFAULTS.intentJudgeThreshold, problems, 0, 1);
+  return { url, model, timeoutMs: timeout, threshold };
+}
+
 function buildConfig(env: NodeJS.ProcessEnv): ParsedConfig {
   const problems: string[] = [];
 
@@ -146,6 +215,7 @@ function buildConfig(env: NodeJS.ProcessEnv): ParsedConfig {
   const bridgePort = parsePort(env, 'BRIDGE_PORT', DEFAULTS.bridgePort, problems);
   const forwardChat = parseBoolean(env, 'FORWARD_CHAT', DEFAULTS.forwardChat, problems);
   const logLevel = parseEnum(env, 'LOG_LEVEL', ['debug', 'info', 'warn'] as const, DEFAULTS.logLevel, problems);
+  const intentJudge = parseIntentJudge(env, problems);
 
   const config: ExecutorConfig = {
     mc: {
@@ -159,6 +229,7 @@ function buildConfig(env: NodeJS.ProcessEnv): ParsedConfig {
     bridge: { host: bridgeHost, port: bridgePort },
     forwardChat,
     logLevel,
+    intentJudge,
   };
   return { config, problems };
 }
