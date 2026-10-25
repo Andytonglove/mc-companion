@@ -90,6 +90,10 @@ export function createRestrictedMovements(bot: Bot): MovementSettings | null {
     movements.canDig = false;
     movements.allow1by1towers = false;
     movements.scafoldingBlocks = [];
+    // Host-facing walks must never step off a ledge: the pathfinder default
+    // (4 blocks) turns "follow me" into a ravine dive on stepped terrain.
+    movements.maxDropDown = 1;
+    movements.allowParkour = false;
     return movements;
   } catch {
     return null;

@@ -780,7 +780,9 @@ export class ReflexEngine {
     if (lava) mode = 'lava';
     else if (inWater && oxygen <= 6) mode = 'oxygen';
     else if (burning === true) mode = 'flee';
-    else if ((health <= 8 || food < 20) && (fed || threat)) mode = fed ? 'eat' : 'flee';
+    // Only genuinely hungry: food<20 fired at 19 and the eat skill refused with
+    // "Food is full", churning selfPreservation during follow work.
+    else if ((health <= 8 || food <= 16) && (fed || threat)) mode = fed ? 'eat' : 'flee';
 
     // The hungry branch is attempted first and returns even if eating fails.
     if (!mode) return null;
