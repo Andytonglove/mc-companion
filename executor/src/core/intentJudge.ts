@@ -40,14 +40,14 @@ export const INTENT_ROUTES: readonly IntentRoute[] = [
 ];
 
 const CRITERIA: Record<IntentRoute, string> = {
-  stop: '让 Bot 立刻停止当前动作：停、停下、站住、别跟了、待命',
+  stop: '让 Bot 停下或别做某个动作：停、停下、站住、别跟了、别乱跑、待命、不要动',
   follow: '让 Bot 跟随主人：跟着我、跟我来、跟上我、follow me',
   come: '让 Bot 走到主人身边：过来、到我这儿、come here',
   collect: '采集或挖掘指定数量的方块：砍 2 棵树、挖 3 个石头、collect 5 oak_log',
-  query: '只读地询问状态或背包：看看背包、你有多少木头、你还好吗、你在哪',
+  query: '询问事实信息：看看背包、你有多少木头、你在哪、你还好吗、现在几点（不要求做事）',
   control:
     '需要真正执行动作的指令：制作/合成、放置、装备、给主人、扔掉、攻击、建造、以及包含动作的复合请求',
-  chat: '闲聊或征询意见,不需要执行动作：讲个笑话、谢谢、先做什么好、你觉得呢',
+  chat: '闲聊、讲笑话、表达情绪或征询建议：讲个笑话、谢谢、你觉得呢、先做什么好、无聊',
 };
 
 function baseUrl(url: string): string {

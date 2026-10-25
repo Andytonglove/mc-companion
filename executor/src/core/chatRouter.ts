@@ -92,7 +92,7 @@ export interface ChatRouteResult {
 }
 
 /** Whole-sentence stop words (after punctuation normalization). */
-const STOP_WORDS = new Set(['停', '停下', '停一下', '停一停', '停止', '别跟了', '站住', '待命', 'stop', 'stay']);
+const STOP_WORDS = new Set(['停', '停下', '停一下', '停一停', '停止', '别跟了', '站住', '待命', '别乱跑', '不要乱跑', '别动', 'stop', 'stay']);
 
 const COME_PATTERNS = [/^过来$/, /^过来一下$/, /^快点过来$/, /^到这来$/, /^到我这来$/, /^来我这$/, /^come$/, /^come here$/, /^come to me$/];
 
