@@ -49,6 +49,15 @@ MC_HOST=127.0.0.1 MC_PORT=25566 MC_VERSION=1.21.6 MC_USERNAME=Companion MC_AUTH=
 HOST_PLAYER=你的游戏ID BRIDGE_HOST=127.0.0.1 BRIDGE_PORT=8766 FORWARD_CHAT=true \
 npm run run:built
 
+# 2.3.1 可选：顶层意图判定（typed judge，v1/systemone）
+# 起一个 judge 服务（示例：3B 模型，端口 8792；轻量可用默认 0.5B）
+node tools/start-judge.mjs --backend so1 --model Qwen/Qwen2.5-3B-Instruct --device mps --port 8792
+# executor 加上这几个变量后，主人每句话先问 judge（7 路：stop/follow/come/collect/
+# query/control/chat），置信度不足、超时或服务不可用时自动回退到正则路由；
+# “停”字始终在 Node 同步处理，永不等待模型。
+MC_INTENT_JUDGE_URL=http://127.0.0.1:8792 MC_INTENT_JUDGE_THRESHOLD=0.45 \
+MC_INTENT_JUDGE_TIMEOUT_MS=1500
+
 # 2.4 Python 规划器（独立终端）
 cd planner
 python3.11 -m venv .venv
