@@ -1092,6 +1092,23 @@ class Coordinator:
                     return
             except Exception as exc:  # recovery must never crash the daemon
                 self.note(f"recovery construction failed: {exc}")
+        stopped = status.status == "cancelled" and any(
+            getattr(getattr(step, "result", None), "reason", None)
+            and "host-stop" in str(step.result.reason)
+            for step in status.steps
+        )
+        if stopped:
+            # The host's own stop cancelled the plan. The generic failure text is
+            # stamped with the old intent and would be skipped, so confirm the
+            # cancellation on the CURRENT intent instead of staying silent.
+            self._enqueue_feedback(
+                record,
+                "stopped",
+                f"已停止：{str(record.get('text') or '')[:60]} 已取消。",
+                intent_revision=self.intent_revision(),
+            )
+            self._save()
+            return
         reasons = []
         for step in status.steps:
             if step.result and step.result.status != "success":
@@ -1158,7 +1175,14 @@ class Coordinator:
             self._fail_record(record, "chat_error", f"{exc.__class__.__name__}: {exc}")
 
     # -- outbox & acks ------------------------------------------------------
-    def _enqueue_feedback(self, record: dict[str, Any], suffix: str, text: str | None) -> None:
+    def _enqueue_feedback(
+        self,
+        record: dict[str, Any],
+        suffix: str,
+        text: str | None,
+        *,
+        intent_revision: int | None = None,
+    ) -> None:
         if not text or not self.config.feedback_enabled:
             return
         cleaned = sanitize_chat(text)
@@ -1175,7 +1199,11 @@ class Coordinator:
                 message_id=message_id,
                 text=cleaned,
                 session_id=str(record.get("sessionId")),
-                intent_revision=int(record.get("intentRevision") or 0),
+                intent_revision=(
+                    int(intent_revision)
+                    if intent_revision is not None
+                    else int(record.get("intentRevision") or 0)
+                ),
                 command_id=record.get("commandId"),
             ).to_state()
         )
