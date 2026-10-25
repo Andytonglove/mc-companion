@@ -9,6 +9,7 @@
  * other players' pickups never count.
  */
 import type { Bot } from 'mineflayer';
+import { Vec3 } from 'vec3';
 import type { SkillContext, SkillDefinition, SkillRunResult } from '../core/types.js';
 import {
   canonicalItemName,
@@ -236,6 +237,8 @@ function transferData(
     selector: bound.selector,
     all: bound.all,
   };
+  const distinctNames = new Set(items.map((entry) => entry.name));
+  if (distinctNames.size === 1) data.item = [...distinctNames][0];
   if (kind === 'delivered') data.recipient = hostPlayer;
   return data;
 }
@@ -510,7 +513,8 @@ async function runGive(
   const position = navigation.position;
   if (!position) return failure('host_unavailable', emptyData);
 
-  const lookTarget = { x: position.x, y: position.y + 1.6, z: position.z };
+  // lookAt needs a Vec3 (it calls point.minus); a plain object throws.
+  const lookTarget = new Vec3(position.x, position.y + 1.6, position.z);
   try {
     await tracked(ctx, 'lookAt', Promise.resolve((bot as any).lookAt(lookTarget, true)));
     await waitTicks(ctx, bot as any, 2);

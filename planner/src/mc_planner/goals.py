@@ -448,7 +448,7 @@ def _material_for_clause(clause: str) -> str | None:
 
 _VERB_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("build", re.compile(r"建(一个|个|一下)?(小屋|房子|房|庇护所)|盖(一个|个)?(小屋|房子|房)|build\s+(a\s+)?(hut|house|shelter)")),
-    ("place", re.compile(r"(放|放置|摆|place)\s*(一个|个|个)?\s*(工作台|合成台|crafting_table)|(工作台|合成台).{0,6}(放|放置)")),
+    ("place", re.compile(r"(放|放置|摆|place)[下在到于]?\s*(一个|个)?\s*(工作台|合成台|crafting_table)|(工作台|合成台).{0,6}(放|放置)")),
     ("craft", re.compile(r"合成|制作|做(?=一|个|把|张|根|些|\d)|craft|make\b")),
     ("give", re.compile(r"给我|给主人|交给|递给|give\s+me|give\b")),
     ("drop", re.compile(r"扔掉|丢(掉|下|弃)?|toss|drop\b")),
@@ -1000,7 +1000,11 @@ def _check_result(
     if target.kind == "give":
         if kind != "delivered":
             return f"结果 kind={kind!r}，不是 delivered"
-        if not item_matches(target.item, data.get("item")):
+        plan_item = data.get("item") or data.get("selector")
+        if plan_item is None and isinstance(data.get("items"), list) and data["items"]:
+            first = data["items"][0]
+            plan_item = first.get("name") if isinstance(first, Mapping) else None
+        if not item_matches(target.item, plan_item):
             return "交付物品与目标不一致"
         recipient = data.get("recipient")
         if recipient is None:
@@ -1019,7 +1023,11 @@ def _check_result(
     if target.kind == "drop":
         if kind != "dropped":
             return f"结果 kind={kind!r}，不是 dropped"
-        if not item_matches(target.item, data.get("item")):
+        plan_item = data.get("item") or data.get("selector")
+        if plan_item is None and isinstance(data.get("items"), list) and data["items"]:
+            first = data["items"][0]
+            plan_item = first.get("name") if isinstance(first, Mapping) else None
+        if not item_matches(target.item, plan_item):
             return "丢弃物品与目标不一致"
         if target.all:
             count = _as_count(data, "droppedCount", "dropped")

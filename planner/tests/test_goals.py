@@ -869,3 +869,40 @@ def test_transform_craft_sentence_counts_the_output():
     }
     verification = verify_goal(goal, status)
     assert verification.complete is True
+
+
+def test_drop_accepts_selector_when_item_field_is_absent():
+    goal = parse_goal("把木剑丢地上")
+    status = {
+        "status": "done",
+        "steps": [
+            {
+                "taskId": "t1",
+                "skillId": "drop_item",
+                "params": {"item": "wooden_sword", "count": 1},
+                "status": "success",
+                "result": {
+                    "taskId": "t1",
+                    "skillId": "drop_item",
+                    "status": "success",
+                    "durationMs": 10,
+                    "effectState": "known",
+                    "data": {
+                        "kind": "dropped",
+                        "requestedCount": 1,
+                        "droppedCount": 1,
+                        "selector": "wooden_sword",
+                        "items": [{"name": "wooden_sword", "count": 1}],
+                    },
+                },
+            }
+        ],
+    }
+    verification = verify_goal(goal, status)
+    assert verification.complete is True, verification.findings
+
+
+def test_place_accepts_fangxia_wording():
+    goal = parse_goal("放下工作台")
+    assert not goal.unresolved
+    assert [(t.kind, t.item) for t in goal.targets] == [("place", "crafting_table")]
