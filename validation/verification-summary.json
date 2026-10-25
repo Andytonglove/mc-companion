@@ -1,9 +1,9 @@
 {
-  "generatedAt": "2026-10-24T18:58:49.284Z",
+  "generatedAt": "2026-10-25T02:41:43.388Z",
   "node": "v26.3.1",
   "platform": "darwin/arm64",
   "git": {
-    "head": "ebd82e3",
+    "head": "d1081f4",
     "dirty": true
   },
   "suites": [
@@ -13,7 +13,7 @@
       "cmd": "npm run typecheck",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 3981,
+      "durationMs": 1621,
       "counts": {},
       "ok": true
     },
@@ -23,7 +23,7 @@
       "cmd": "npm run build",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 3941,
+      "durationMs": 1366,
       "counts": {},
       "ok": true
     },
@@ -33,7 +33,7 @@
       "cmd": "npm run build:test",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 4442,
+      "durationMs": 1761,
       "counts": {},
       "ok": true
     },
@@ -43,10 +43,10 @@
       "cmd": "node --test dist/test/*/*.test.js",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 11835,
+      "durationMs": 6870,
       "counts": {
-        "ℹ tests (\\d+)": "395",
-        "ℹ pass (\\d+)": "395",
+        "ℹ tests (\\d+)": "397",
+        "ℹ pass (\\d+)": "397",
         "ℹ fail (\\d+)": "0"
       },
       "ok": true
@@ -57,9 +57,9 @@
       "cmd": ".venv/bin/python -B -m pytest tests -q -p no:cacheprovider",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 8584,
+      "durationMs": 7074,
       "counts": {
-        "(\\d+) passed": "549",
+        "(\\d+) passed": "553",
         "(\\d+) skipped": "3"
       },
       "ok": true
@@ -70,7 +70,7 @@
       "cmd": ".venv/bin/python -B -m unittest discover -s tests -v",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 6092,
+      "durationMs": 3318,
       "counts": {
         "Ran (\\d+) tests": "88"
       },
@@ -82,7 +82,7 @@
       "cmd": "node tools/setup-rl-server.test.mjs",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 2115,
+      "durationMs": 1000,
       "counts": {
         "ℹ tests (\\d+)": "9",
         "ℹ pass (\\d+)": "9",
@@ -96,7 +96,7 @@
       "cmd": "node tools/start-planner-dsh.test.mjs",
       "exitCode": 0,
       "signal": null,
-      "durationMs": 605,
+      "durationMs": 259,
       "counts": {
         "ℹ tests (\\d+)": "10",
         "ℹ pass (\\d+)": "10",

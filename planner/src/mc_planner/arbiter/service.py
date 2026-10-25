@@ -56,6 +56,7 @@ from .budget import BudgetLedger
 from .candidates import CandidateSet, parse_candidates
 from .checkpoint import CheckpointStore
 from .judge import JudgeService
+from .recovery import build_recovery_payload
 from .plans import (
     ACTIVE_PHASES,
     PHASE_ACKED,
@@ -980,7 +981,9 @@ class Coordinator:
         except BridgeError as exc:  # verification continues with result data only
             self.note(f"done verification lacks a fresh observation: {exc}")
         goal = parse_goal(str(record.get("text") or ""))
-        verification = verify_goal(goal, status, observation=observation)
+        verification = verify_goal(
+            goal, status, observation=observation, prior=record.get("priorEvidence")
+        )
         record["verificationComplete"] = verification.complete
         record["verification"] = [
             {
@@ -1003,6 +1006,37 @@ class Coordinator:
         self._enqueue_feedback(record, suffix, verification.announcement())
         self._save()
 
+    async def _start_recovery(self, record: dict[str, Any], status: Any) -> bool:
+        """Submit the single allowed recovery plan for a partial collect (6.4).
+
+        Returns True when a recovery plan was submitted; the caller must not emit
+        the ordinary failure feedback in that case.
+        """
+        if record.get("recoveryAttempted"):
+            return False
+        payload = record.get("payload")
+        if not isinstance(payload, Mapping):
+            return False
+        plan = build_recovery_payload(payload, status, now_ms=int(self._wall_clock() * 1000))
+        if plan is None:
+            return False
+        record["payload"] = plan.payload
+        record["requestId"] = plan.payload["requestId"]
+        record["planId"] = plan.payload["planId"]
+        record["recoveryAttempted"] = True
+        record["recoveryOf"] = plan.root_failure_id
+        record["priorEvidence"] = dict(plan.prior_evidence)
+        record["phase"] = PHASE_SUBMITTING
+        put_record(self.state, record)
+        self._save()
+        self.note(
+            f"command {record['commandId']}: partial collect {plan.collected}/{plan.requested}; "
+            f"submitting one-shot recovery plan {plan.payload['planId']} "
+            f"(remaining {plan.remaining})"
+        )
+        await self._submit(record)
+        return True
+
     async def _finish_failed(self, record: dict[str, Any], status: Any) -> None:
         record["phase"] = PHASE_FAILED
         record["lastError"] = f"plan {status.status}"
@@ -1010,6 +1044,12 @@ class Coordinator:
         self._save()
         if record.get("superseded") or record.get("sessionChanged"):
             return
+        if status.status == "failed":
+            try:
+                if await self._start_recovery(record, status):
+                    return
+            except Exception as exc:  # recovery must never crash the daemon
+                self.note(f"recovery construction failed: {exc}")
         reasons = []
         for step in status.steps:
             if step.result and step.result.status != "success":

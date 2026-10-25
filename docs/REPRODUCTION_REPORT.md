@@ -32,7 +32,7 @@
 | executor `tsc --noEmit` | exit 0 | 全仓严格类型检查 |
 | executor `npm run build` | exit 0 | `dist/src` 编译产物 |
 | executor 编译产物 `node --test` | **395 / 395** | 调度/台账/命令日志/原子计划/13 技能/桥/反射/运行时/RL 契约 |
-| planner `pytest` | **549 passed, 3 skipped** | 协调器/checkpoint/预算/严格 JSON/目标校验/judge/daemon |
+| planner `pytest` | **553 passed, 3 skipped** | 协调器/checkpoint/预算/严格 JSON/目标校验/judge/daemon/一次性恢复 |
 | 跨语言 HTTP | **3 passed** | 真实 TS 夹具 + 真实 Python 协调器（claim → 原子计划 → done → 重复 payload 200） |
 | rl `unittest` | **88 / 88** | Gym 客户端、PPO/BC/评估/产物（fake bridge） |
 | tools 自测 | **19 / 19** | setup-rl-server 9 + start-planner-dsh 10 |

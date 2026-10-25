@@ -59,8 +59,10 @@
 - Node 台账只在进程内，**不是跨进程崩溃的 exactly-once**；重启后旧计划变 unknown，不自动重做。
 - `give/drop/craft/place` 的部分失败已尽量标 `effectState=unknown` 且 `retrySafe=false`，
   但客户端仍须检查 `reason` 与 `retrySafe`，不能只看 effectState。
-- 唯一恢复只对 `collect_blocks` 的 known partial 开放；**Python 侧不构造恢复计划**，
-  只校验 `rootFailureId`/`recoveryAttempt`；"原计划 + 恢复计划"的累计证据缺失。
+- 唯一恢复（`collect_blocks` 的 known partial）已由 Python 构造并接入协调器失败路径
+  （`arbiter/recovery.py`：剩余数量 + 未执行尾步、`rootFailureId`/`recoveryAttempt=1`、
+  身份换新、4 步上限），完成时用"原计划已确认数量 + 恢复计划数量"做累计校验。
+  仍未覆盖：恢复计划本身失败/未知时的二次恢复（按规格不允许）、非 collect 技能。
 - 长轮询在 `pending=1` 过滤掉新记录时也会被唤醒（轻微低效）。
 - 事件日志 >10000 的 gap 路径有实现但未被测试覆盖；没有队列长度上限。
 - 1.21.6 逐次点击的 window/stateId 同步仍委托 `bot.craft`；技能只做开窗检查、

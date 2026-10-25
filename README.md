@@ -57,7 +57,7 @@ MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m unittest discover -s tes
 | 验收 | 结果 |
 |---|---|
 | executor 类型检查 + 构建 + 编译产物测试 | 通过；**395/395** 测试 |
-| planner pytest | **549 passed, 3 skipped**（skip 为跨语言用例，需夹具） |
+| planner pytest | **553 passed, 3 skipped**（skip 为跨语言用例，需夹具） |
 | 跨语言 HTTP（真实 TS 桥夹具 + 真实 Python 协调器） | **3 passed** |
 | rl unittest（fake bridge） | **88 passed** |
 | tools 自测 | **19 passed**（9 + 10） |

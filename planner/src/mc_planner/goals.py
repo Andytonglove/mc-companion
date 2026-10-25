@@ -769,7 +769,9 @@ class CoverageReport:
         return "计划未覆盖：" + "；".join(target.describe() for target in self.missing)
 
 
-def _gather_matches(target: Target, skill_id: str, params: Mapping[str, Any]) -> bool:
+def _gather_matches(
+    target: Target, skill_id: str, params: Mapping[str, Any], carry: int = 0
+) -> bool:
     if skill_id not in ("collect_blocks", "mine_blocks"):
         return False
     block = params.get("block")
@@ -778,10 +780,14 @@ def _gather_matches(target: Target, skill_id: str, params: Mapping[str, Any]) ->
     wanted = target.count
     if wanted is None:
         return True
-    return int(effective_params(skill_id, params).get("count", 1)) >= wanted
+    # ``carry`` is the confirmed amount from an earlier partial attempt that the
+    # single recovery plan continues; matching must accept a remainder request.
+    return int(effective_params(skill_id, params).get("count", 1)) + int(carry) >= wanted
 
 
-def _target_matches(target: Target, skill_id: str, params: Mapping[str, Any]) -> bool:
+def _target_matches(
+    target: Target, skill_id: str, params: Mapping[str, Any], carry: int = 0
+) -> bool:
     kind = target.kind
     if kind == "inventory":
         if skill_id != "inventory":
@@ -800,7 +806,7 @@ def _target_matches(target: Target, skill_id: str, params: Mapping[str, Any]) ->
         wanted = target.count if target.count is not None else 1
         return int(effective.get("count", 1)) == wanted
     if kind in ("collect", "mine"):
-        return _gather_matches(target, skill_id, params)
+        return _gather_matches(target, skill_id, params, carry)
     if kind == "craft":
         if skill_id != "craft_item" or not item_matches(target.item, params.get("item")):
             return False
@@ -925,6 +931,7 @@ def _check_result(
     result: Mapping[str, Any],
     *,
     host_username: str | None = None,
+    prior: Mapping[str, int] | None = None,
 ) -> str | None:
     """Return ``None`` when the result proves the target, else a reason."""
     if result.get("status") != "success":
@@ -1000,6 +1007,18 @@ def _check_result(
             count = _as_count(metrics, "collected", "mined", "confirmed")
         if count is None:
             return "缺少 collected/mined 数量，不能证明采集完成"
+        # Cumulative evidence: a single one-shot recovery continues an earlier
+        # partial collect, so the original confirmed blocks count towards the
+        # original goal (spec 6.4).
+        if prior:
+            carried = 0
+            for name, amount in prior.items():
+                if target.item and not item_matches(target.item, name):
+                    continue
+                value = _as_count({"n": amount}, "n")
+                if value is not None:
+                    carried += value
+            count += carried
         if count < wanted:
             return f"实际采集 {count} < 目标 {wanted}"
         return None
@@ -1165,6 +1184,7 @@ def verify_goal(
     plan_status: Any,
     *,
     observation: Mapping[str, Any] | None = None,
+    prior: Mapping[str, int] | None = None,
 ) -> GoalVerification:
     """Verify the original sentence against the authoritative plan record.
 
@@ -1203,13 +1223,21 @@ def verify_goal(
         verification.notes.append("计划未处于 done 状态")
     used: set[str] = set()
     for target in goal.targets:
+        carry = 0
+        if prior and target.kind in ("collect", "mine"):
+            for name, amount in prior.items():
+                if target.item and not item_matches(target.item, name):
+                    continue
+                value = _as_count({"n": amount}, "n")
+                if value is not None:
+                    carry += value
         match: tuple[str, Mapping[str, Any]] | None = None
         for step in steps:
             task_id = step.get("taskId")
             skill_id, params, _ = _step_view(step)
             if not isinstance(task_id, str) or task_id in used:
                 continue
-            if _target_matches(target, skill_id, params):
+            if _target_matches(target, skill_id, params, carry):
                 result = step.get("result")
                 if isinstance(result, Mapping):
                     match = (task_id, result)
@@ -1221,7 +1249,9 @@ def verify_goal(
             continue
         task_id, result = match
         used.add(task_id)
-        reason = _check_result(target, "", result, host_username=host_username)
+        reason = _check_result(
+            target, "", result, host_username=host_username, prior=prior
+        )
         verification.findings.append(
             TargetVerification(target, reason is None, task_id, reason or "")
         )
