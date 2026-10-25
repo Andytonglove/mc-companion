@@ -1121,9 +1121,14 @@ class Coordinator:
                     + (f"({step.result.reason})" if step.result.reason else "")
                 )
         detail = "；".join(reasons)[:120]
-        message = f"计划{('失败' if status.status == 'failed' else '被取消')}"
-        if detail:
-            message += f"：{detail}"
+        if "delivery_unconfirmed" in detail:
+            # The toss happened; only the pickup could not be confirmed. Say so
+            # instead of calling the whole action a failure.
+            message = "已扔出，但没确认你拾取；走过来捡一下就好。"
+        else:
+            message = f"计划{('失败' if status.status == 'failed' else '被取消')}"
+            if detail:
+                message += f"：{detail}"
         self._enqueue_feedback(record, status.status, message)
         self._save()
 

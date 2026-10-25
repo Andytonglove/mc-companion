@@ -906,3 +906,18 @@ def test_place_accepts_fangxia_wording():
     goal = parse_goal("放下工作台")
     assert not goal.unresolved
     assert [(t.kind, t.item) for t in goal.targets] == [("place", "crafting_table")]
+
+
+def test_compound_drop_inherits_the_previous_item():
+    goal = parse_goal("做个木斧然后扔地上")
+    assert not goal.unresolved
+    assert [(t.kind, t.item) for t in goal.targets] == [
+        ("craft", "wooden_axe"),
+        ("drop", "wooden_axe"),
+    ]
+
+
+def test_bare_reng_counts_as_drop():
+    goal = parse_goal("木斧扔地上")
+    assert not goal.unresolved
+    assert [(t.kind, t.item) for t in goal.targets] == [("drop", "wooden_axe")]

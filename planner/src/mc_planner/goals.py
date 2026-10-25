@@ -448,10 +448,10 @@ def _material_for_clause(clause: str) -> str | None:
 
 _VERB_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("build", re.compile(r"建(一个|个|一下)?(小屋|房子|房|庇护所)|盖(一个|个)?(小屋|房子|房)|build\s+(a\s+)?(hut|house|shelter)")),
-    ("place", re.compile(r"(放|放置|摆|place)[下在到于]?\s*(一个|个)?\s*(工作台|合成台|crafting_table)|(工作台|合成台).{0,6}(放|放置)")),
+    ("place", re.compile(r"(放|放置|摆|place)[下在到于]?\s*(一个|个)?\s*(工作台|合成台|crafting_table)?\s*$|(工作台|合成台).{0,6}(放|放置)")),
     ("craft", re.compile(r"合成|制作|做(?=一|个|把|张|根|些|\d)|craft|make\b")),
     ("give", re.compile(r"给我|给主人|交给|递给|give\s+me|give\b")),
-    ("drop", re.compile(r"扔掉|丢(掉|下|弃)?|toss|drop\b")),
+    ("drop", re.compile(r"扔掉|扔|丢(掉|下|弃)?|toss|drop\b")),
     ("equip", re.compile(r"装备|穿上|戴上|换上|equip|wear\b")),
     ("attack", re.compile(r"打|攻击|杀|击杀|消灭|kill|attack|fight")),
     ("collect", re.compile(r"采集|收集|捡|拾取|采(?!集|矿)|collect|gather")),
@@ -481,7 +481,9 @@ def _has_leftover(clause: str, consumed: Iterable[str]) -> bool:
     return len(chinese) >= 2
 
 
-def _parse_clause(clause: str) -> tuple[Target | None, str | None]:
+def _parse_clause(
+    clause: str, *, previous_item: str | None = None
+) -> tuple[Target | None, str | None]:
     """Return ``(target, unresolved_reason)`` for one clause."""
     text = clause.strip()
     if not text:
@@ -534,6 +536,8 @@ def _parse_clause(clause: str) -> tuple[Target | None, str | None]:
         )
 
     if verb == "place":
+        if item is None:
+            item = previous_item
         if item != "crafting_table":
             return None, text
         return (
@@ -566,6 +570,9 @@ def _parse_clause(clause: str) -> tuple[Target | None, str | None]:
         )
 
     if verb in ("give", "drop"):
+        if item is None:
+            # "做个木斧然后扔地上": the second clause elides the item.
+            item = previous_item
         if item is None:
             return None, text
         want_all = bool(re.search(r"全部|所有|all\b", text))
@@ -686,13 +693,16 @@ def parse_goal(sentence: str) -> GoalSpec:
             goal.unsupported.append(label)
             remaining = remaining[: match.start()] + " " + remaining[match.end() :]
 
+    previous_item: str | None = None
     for clause in _CLAUSE_SPLIT.split(remaining):
         clause = clause.strip()
         if not clause:
             continue
-        target, unresolved = _parse_clause(clause)
+        target, unresolved = _parse_clause(clause, previous_item=previous_item)
         if target is not None:
             goal.targets.append(target)
+            if isinstance(target.item, str) and target.item:
+                previous_item = target.item
             if _has_leftover(clause, [target.raw]):
                 goal.unresolved.append(f"未能识别子句：{clause}")
         elif unresolved:
