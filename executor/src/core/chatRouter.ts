@@ -269,10 +269,14 @@ export function parseCollectSentence(message: string): CollectBinding | null {
 export const CHAT_COLLECT_RADIUS = 48;
 export const CHAT_FOLLOW_DISTANCE = 3;
 
-/** True when a line is the literal stop word list (never waits for the judge). */
+/** Natural-language stop phrasings ("先不要跟着我" must stop, not chat). */
+const STOP_PATTERN = /(不要|别|不用|别再)(跟着|跟了|跟我)|停止跟随|取消跟随/;
+
+/** True when a line asks the bot to stop (never waits for the judge). */
 export function isStopSentence(message: unknown): boolean {
   const sentence = normalizeSentence(typeof message === 'string' ? message : '').toLowerCase();
-  return sentence.length > 0 && STOP_WORDS.has(sentence);
+  if (sentence.length === 0) return false;
+  return STOP_WORDS.has(sentence) || STOP_PATTERN.test(sentence);
 }
 
 export class ChatRouter {
@@ -304,7 +308,7 @@ export class ChatRouter {
     if (sentence.length === 0) return { handled: false, trusted: true };
     const lowered = sentence.toLowerCase();
 
-    if (STOP_WORDS.has(lowered)) return this.routeStop(text, from, sentence);
+    if (isStopSentence(sentence)) return this.routeStop(text, from, sentence);
 
     const route = opts?.route ?? null;
     if (route) {

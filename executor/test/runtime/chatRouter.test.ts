@@ -258,3 +258,10 @@ test('judge route hints drive the fast paths and fallback', () => {
   const stop = router.handle('Owner', '停下来吧', { route: 'stop' });
   assert.equal(stop.rule, 'stop');
 });
+
+test('natural-language refusals to follow are stop commands', () => {
+  const { router } = setup();
+  for (const message of ['先不要跟着我', '别跟着我', '不用跟了']) {
+    assert.equal(router.handle('Owner', message).rule, 'stop', message);
+  }
+});
