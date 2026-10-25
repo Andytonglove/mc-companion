@@ -9,10 +9,10 @@
 
 | 范围 | 结果 | 证据 |
 |---|---|---|
-| executor 编译产物测试 | 416/416，typecheck/build 通过 | `verification-summary.json` |
+| executor 编译产物测试 | 417/417，typecheck/build 通过 | `verification-summary.json` |
 | planner pytest | 549 passed / 3 skipped | 同上 |
 | 跨语言 HTTP（真实桥夹具 + 协调器） | 3 passed | 同上 |
-| rl unittest（fake bridge） | 91/91 | 同上 |
+| rl unittest（fake bridge） | 95/95 | 同上 |
 | tools 自测 | 19/19 | 同上 |
 | 真实 1.21.6 专服 bot-only | 12/12 | `live-skill-acceptance.json` |
 | 反射线上（selfDefense / selfPreservation） | 任务触发并执行 | `reflex-live.json` |
@@ -87,8 +87,8 @@
   meanReturn 19.14；BC→PPO 1024 步（40 次更新）后独立评估仍 **5/5 success**、meanReturn 18.96。
   **这只是第一阶段课程**（走廊中线永远可通，缺口/台阶/侧柱固定），
   不代表泛化寻路；随机门洞、绕障、复杂地形、多目标均未验证。
-- **打斗质量未随 v2 改善**：本轮没有重训 duel，也没有新的击杀率结论；
-  v1 时期的 BC 0/5、BC→PPO 0/5 kill 仍是最后已知结果（旧权重/示范因观测变化作废）。
+- **打斗（duel）已重训**：80 局示范/1021 transitions → BC（joint 0.898）**0/10 kill**（移动头不前进，击退后停在射程外）；DAgger 2 轮（1978 transitions）后 **10/10 kill**；再从 DAgger 策略做 PPO 1024 步（40 updates），训练期 **81/81 kill**、独立评估 **10/10 kill**（5 刀一杀、0 受伤）。
+- **会还手的僵尸（pursuit）未达稳定**：零样本 PPO 策略 3/5 kill、2 death；DAgger 策略 2/4。盾牌动作头仍未被学会使用，pursuit 的短 PPO 微调曾出现退化（0 kill/7 death），未作为交付。
 - `navigate` 的终点/缺口/台阶由种子在 `executor/src/rl/navigate.ts` 里确定；观测只有
   6 个方向探测，没有地图/LiDAR，迷宫类地形不可学。
 - `navigate` 掉落（y<79）后身体仍在下坠；重置路径必须先显式重生再 readiness 检查，

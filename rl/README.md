@@ -18,6 +18,7 @@ the production executor.
 | `mc_rl.artifacts` | atomic config/health/metrics/JSONL/NPZ/checkpoint writes + fresh-run guards |
 | `mc_rl.train` | SB3 PPO training, checkpoints, wall-clock truncation, resume, metrics |
 | `mc_rl.imitation` | `collect` scripted teacher demonstrations; `train` offline BC on the PPO policy container |
+| `mc_rl.dagger` | DAgger correction: learner-driven rollouts labelled by the scripted teacher + aggregated BC retraining |
 | `mc_rl.evaluate` | independent deterministic PPO/BC evaluation, optional random baseline |
 | `mc_rl.smoke` | diagnostics-only scripted/random runs (never learning results) |
 
@@ -29,6 +30,9 @@ python -B -m mc_rl.train --base-url http://127.0.0.1:8890 --task navigate --run-
 python -B -m mc_rl.evaluate --task navigate --model rl/runs/ppo-nav/final.zip --run-dir rl/runs/eval-nav --episodes 5
 python -B -m mc_rl.imitation collect --base-url http://127.0.0.1:8890 --task navigate --run-dir rl/runs/demos-nav --episodes 40 --max-steps 80 --seed 3000
 python -B -m mc_rl.imitation train --dataset rl/runs/demos-nav/demonstrations.npz --run-dir rl/runs/bc-nav
+python -B -m mc_rl.dagger --dataset rl/runs/demos-duel/demonstrations.npz \
+  --model rl/runs/bc-duel/bc_policy.zip --run-dir rl/runs/dagger-duel \
+  --task duel --stage stationary --rounds 2 --episodes-per-round 30 --max-steps 40
 ```
 
 ## Tests

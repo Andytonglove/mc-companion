@@ -139,6 +139,12 @@ node ../tools/start-rl-training.mjs --task navigate --resume runs/bc-nav/bc_poli
   --run-dir runs/bc-duel --epochs 250 --batch-size 128 --learning-rate 0.001 --seed 42
 .venv/bin/python -B -m mc_rl.evaluate --task duel --stage stationary \
   --model runs/bc-duel/bc_policy.zip --run-dir runs/eval-bc-duel --episodes 5
+
+# 3.5.3 BC 误差累积时用 DAgger 纠偏（learner 跑、教师标注、聚合重训）
+.venv/bin/python -B -m mc_rl.dagger --base-url http://127.0.0.1:8890 \
+  --dataset runs/demos-duel/demonstrations.npz \
+  --model runs/bc-duel/bc_policy.zip --run-dir runs/dagger-duel \
+  --task duel --stage stationary --rounds 2 --episodes-per-round 30 --max-steps 40
 ```
 
 训练/评估与桥是**独占**的：同一时刻只能有一个 Gym 客户端持有 owner，第二个客户端

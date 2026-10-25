@@ -56,17 +56,17 @@ MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m unittest discover -s tes
 
 | 验收 | 结果 |
 |---|---|
-| executor 类型检查 + 构建 + 编译产物测试 | 通过；**416/416** 测试 |
+| executor 类型检查 + 构建 + 编译产物测试 | 通过；**417/417** 测试 |
 | planner pytest | **553 passed, 3 skipped**（skip 为跨语言用例，需夹具） |
 | 跨语言 HTTP（真实 TS 桥夹具 + 真实 Python 协调器） | **3 passed** |
-| rl unittest（fake bridge） | **91 passed** |
+| rl unittest（fake bridge） | **95 passed** |
 | tools 自测 | **19 passed**（9 + 10） |
 | 真实 1.21.6 专服，bot-only | **12/12 场景**：合成链、放桌、装备回读、采矿双证、采集、击杀、68 格小屋 |
 | 反射线上 | selfDefense 触发并执行；selfPreservation `lava_escape`→`flee` |
 | 隔离 RL 协议（真实训练服 + RCON 致死） | **15/15** |
 | 真实模型 → 原子计划 → 执行 → 反馈 | 成功（`deepseek-flash`，$0.00034） |
 | 自托管 judge（v1/systemone，so1 + Qwen0.5B） | 真实概率、shadow 模式可接入 |
-| RL 训练链路（演示→BC→PPO→评估） | 流程跑通；打斗质量未达标（BC 0/5、BC→PPO 0/5 击杀，未随 v2 重训） |
+| RL 训练链路（演示→BC→DAgger→PPO→评估） | 打斗静止僵尸 **10/10 kill**（PPO，训练期 81/81）；会还手僵尸 3/5 胜 |
 | RL 寻路任务（mc-rl-v2 `navigate`） | 脚本教师 8/9 局到终点；BC 与 BC→PPO 独立评估均 **5/5 success**（第一阶段中线可通课程） |
 
 一键复跑：`node scripts/verify-all.mjs`（写 `validation/verification-summary.json`）。
