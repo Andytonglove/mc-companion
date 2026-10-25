@@ -41,7 +41,7 @@ from ..bridge.client import (
     PlanConflictError,
 )
 from ..dialogue import Dialogue, FALLBACK_CHAT, sanitize_chat
-from ..goals import parse_goal, verify_goal
+from ..goals import goal_for_prompt, parse_goal, verify_goal
 from ..protocol import (
     Ack,
     Command,
@@ -53,7 +53,9 @@ from ..protocol import (
     is_int,
 )
 from .budget import BudgetLedger
-from .candidates import CandidateSet, parse_candidates
+from .candidates import OTHER, CandidateSet, parse_candidates
+from .quick import quick_binding
+from .runner import _steps_from_candidate
 from .checkpoint import CheckpointStore
 from .judge import JudgeService
 from .recovery import build_recovery_payload
@@ -102,6 +104,8 @@ class CoordinatorConfig:
     max_model_admissions: int = 2
     high_risk_skills: tuple[str, ...] = ("collect_blocks",)
     label: str = "online"
+    quick_actions: bool = False
+    quick_min_score: float = 0.6
 
 
 class Coordinator:
@@ -745,6 +749,77 @@ class Coordinator:
         )
 
     # -- planning task ------------------------------------------------------
+    async def _quick_action(
+        self,
+        *,
+        record: dict[str, Any],
+        identity: Identity,
+        goal: Any,
+        summary: str,
+        deadline: float,
+        expires_at_ms: int,
+        admissions: AdmissionBudget,
+    ) -> PlanningOutcome | None:
+        """JEV quick lane: one explicit target -> candidate -> judge -> plan.
+
+        Returns ``None`` whenever anything is uncertain or the judge disagrees,
+        so the ordinary LLM planner takes over unchanged.
+        """
+        if not self.config.quick_actions or self.judge is None:
+            return None
+        binding = quick_binding(goal)
+        if binding is None:
+            return None
+        text = record.get("text") or ""
+        try:
+            raw = await asyncio.to_thread(self.bridge.post_candidates, binding)
+            candidates = parse_candidates(
+                raw, high_risk_skills=self.config.high_risk_skills
+            )
+        except (BridgeError, ValueError) as exc:
+            self.note(f"quick actions: candidates unavailable ({exc})")
+            return None
+        if not any(candidate.skill_id != OTHER for candidate in candidates.candidates):
+            return None
+        verdict = await asyncio.to_thread(
+            self.judge.decide,
+            candidates=candidates,
+            state_text=f"{summary}\n玩家请求：{text}\n目标：{goal_for_prompt(goal)}",
+            deadline=deadline,
+            max_attempts=1,
+        )
+        record["quick"] = {
+            "binding": binding,
+            "choice": None if verdict is None else verdict.choice,
+            "score": None if verdict is None else round(float(verdict.score), 3),
+        }
+        if verdict is None:
+            return None
+        admissions.consume(verdict.attempts)
+        if verdict.choice == OTHER or verdict.score < self.config.quick_min_score:
+            return None
+        candidate = candidates.get(verdict.choice)
+        if candidate is None:
+            return None
+        steps = _steps_from_candidate(candidate, identity.plan_id)
+        if not steps:
+            return None
+        outcome = await asyncio.to_thread(
+            self.runner.finish_plan,
+            identity=identity,
+            goal=goal,
+            steps=steps,
+            expires_at_ms=expires_at_ms,
+            admissions=admissions,
+            judge_verdict=verdict,
+            planner_result=None,
+            deadline=deadline,
+        )
+        if not outcome.ok:
+            self.note(f"quick plan rejected ({outcome.reason}); falling back to L3")
+            return None
+        return outcome
+
     async def _planning_task(
         self, command: Command, record: dict[str, Any], identity: Identity, token: CancelToken
     ) -> None:
@@ -760,7 +835,9 @@ class Coordinator:
                 return
             summary = summarize_observation(observation)
             candidates: CandidateSet | None = None
-            if self.judge is not None:
+            # The quick lane already asked the judge; a second arbitration would
+            # spend the remaining admission the L3 fallback still needs.
+            if self.judge is not None and not self.config.quick_actions:
                 try:
                     raw_candidates = await asyncio.to_thread(self.bridge.candidates)
                     candidates = parse_candidates(
@@ -769,6 +846,20 @@ class Coordinator:
                 except BridgeError as exc:
                     self.note(f"candidates unavailable; judge skipped: {exc}")
             admissions = AdmissionBudget(used=int(record.get("attempts") or 0))
+            quick_outcome = await self._quick_action(
+                record=record,
+                identity=identity,
+                goal=parse_goal(record.get("text") or command.text),
+                summary=summary,
+                deadline=deadline_mono,
+                expires_at_ms=int(round(deadline_s * 1000)),
+                admissions=admissions,
+            )
+            if quick_outcome is not None:
+                record["attempts"] = admissions.used
+                record["modelCalls"] = admissions.used
+                await self._apply_outcome(record, quick_outcome)
+                return
             outcome: PlanningOutcome = await asyncio.to_thread(
                 self.runner.plan,
                 identity=identity,

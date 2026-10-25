@@ -277,6 +277,20 @@ def build_runtime(
     dialogue = Dialogue(model_client, log=logger)
     runner = PlanningRunner(planner=planner, judge=judge, log=logger)
 
+    quick_actions = bool(options.quick_actions) or _env(env, "MC_QUICK_ACTIONS", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    try:
+        quick_min_score = float(_env(env, "MC_QUICK_MIN_SCORE", "0.6"))
+    except ValueError:
+        quick_min_score = 0.6
+    if quick_actions and judge is None:
+        warnings.append("--quick-actions needs --judge; the quick lane stays disabled")
+        quick_actions = False
+
     coordinator_config = CoordinatorConfig(
         planning_timeout=planning_timeout,
         poll_ms=poll_ms,
@@ -289,6 +303,8 @@ def build_runtime(
         max_model_admissions=2,
         high_risk_skills=high_risk,
         label=mode,
+        quick_actions=quick_actions,
+        quick_min_score=quick_min_score,
     )
     return Runtime(
         options=options,
@@ -334,6 +350,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--once", action="store_true", help="single pass, then exit")
     parser.add_argument("--duration", type=float, default=None, help="run for N seconds")
     parser.add_argument("--judge", action="store_true", help="enable the optional judge")
+    parser.add_argument(
+        "--quick-actions",
+        action="store_true",
+        help="enable the deterministic quick-action lane (requires --judge)",
+    )
     parser.add_argument("--plans-file", default=None, help="replay plans JSON")
     parser.add_argument("--stub", action="store_true", help="use the deterministic stub planner")
     parser.add_argument("--no-feedback", action="store_true", help="do not POST /say")

@@ -42,6 +42,8 @@ def make_coordinator(
     once_timeout=5.0,
     checkpoint_path=None,
     judge=None,
+    quick_actions=False,
+    quick_min_score=0.6,
 ):
     path = checkpoint_path or (tmp_path / "coordinator.json")
     store = CheckpointStore(path)
@@ -59,6 +61,8 @@ def make_coordinator(
         model_timeout_s=5.0,
         plan_poll_ms=10,
         label="stub",
+        quick_actions=quick_actions,
+        quick_min_score=quick_min_score,
     )
     runner = PlanningRunner(planner=planner or StubPlanner(), judge=judge)
     return Coordinator(
@@ -67,6 +71,7 @@ def make_coordinator(
         checkpoint=store,
         runner=runner,
         budget=budget,
+        judge=judge,
     )
 
 

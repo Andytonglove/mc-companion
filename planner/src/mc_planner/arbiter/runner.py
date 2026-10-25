@@ -411,6 +411,30 @@ class PlanningRunner:
             admissions=admissions,
         )
 
+    def finish_plan(
+        self,
+        *,
+        identity: Identity,
+        goal: GoalSpec,
+        steps: list[PlanStep],
+        expires_at_ms: int,
+        admissions: AdmissionBudget,
+        judge_verdict: JudgeVerdict | None = None,
+        planner_result: PlannerResult | None = None,
+        deadline: float,
+    ) -> PlanningOutcome:
+        """Validate and coverage-gate an externally built plan (quick lane)."""
+        return self._finish(
+            identity=identity,
+            goal=goal,
+            steps=steps,
+            expires_at_ms=expires_at_ms,
+            admissions=admissions,
+            judge_verdict=judge_verdict,
+            planner_result=planner_result,
+            deadline=deadline,
+        )
+
     # -- validation ---------------------------------------------------------
     def _finish(
         self,
