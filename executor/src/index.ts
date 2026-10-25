@@ -318,7 +318,8 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     // Stop must stay synchronous: safety never waits for a model. Everything
     // else asks the typed judge first and falls back to the regex router when
     // the judge is disabled, slow or unsure.
-    if (!intentJudge || self || isStopSentence(message)) {
+    // Only the trusted host needs a route; other speakers are context only.
+    if (!intentJudge || self || username !== config.hostPlayer || isStopSentence(message)) {
       route(null);
       return;
     }
