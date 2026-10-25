@@ -52,10 +52,16 @@ test('selfPreservation reacts to lava with a reflex-priority interrupt-all submi
 });
 
 test('selfPreservation handles oxygen, readable burning and the hungry eat branch', () => {
-  const lowOxygen = setup(createFakeBot({ oxygen: 5 }));
+  const lowOxygen = setup(createFakeBot({ oxygen: 5, inWater: true }));
   lowOxygen.engine.evaluate();
   assert.equal((lowOxygen.scheduler.submissions[0]!.params as any).mode, 'oxygen');
   lowOxygen.engine.stop();
+
+  // Low/zero oxygen reported while standing on land must not trigger surfacing.
+  const dryOxygen = setup(createFakeBot({ oxygen: 0 }));
+  dryOxygen.engine.evaluate();
+  assert.equal(dryOxygen.scheduler.submissions.length, 0, 'oxygen is only meaningful underwater');
+  dryOxygen.engine.stop();
 
   const burning = setup();
   (burning.harness.bot as any).entity.onFire = true;

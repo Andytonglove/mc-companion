@@ -767,6 +767,10 @@ export class ReflexEngine {
     const health = numberOr(bot.health, 20);
     const food = numberOr(bot.food, 20);
     const oxygen = numberOr(bot.oxygenLevel, 20);
+    // Oxygen only applies while submerged; mineflayer can report 0 (or nothing)
+    // on land, and treating that as "low oxygen" made selfPreservation loop
+    // forever with a surfacing action in mid-air.
+    const inWater = (bot.entity as any)?.isInWater === true || (bot as any).inWater === true;
     const burning = readBurningFlag(this.deps.bot);
     const lava = isInLava(this.deps.bot);
     const threat = nearestHostile(this.deps.bot, 12);
@@ -774,7 +778,7 @@ export class ReflexEngine {
 
     let mode: string | null = null;
     if (lava) mode = 'lava';
-    else if (oxygen <= 6) mode = 'oxygen';
+    else if (inWater && oxygen <= 6) mode = 'oxygen';
     else if (burning === true) mode = 'flee';
     else if ((health <= 8 || food < 20) && (fed || threat)) mode = fed ? 'eat' : 'flee';
 

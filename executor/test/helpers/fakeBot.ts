@@ -144,6 +144,7 @@ export interface FakeBotOptions {
   health?: number;
   food?: number;
   oxygen?: number;
+  inWater?: boolean;
   inventory?: FakeItemSpec[];
   onFire?: boolean | null;
   dimension?: string;
@@ -273,8 +274,8 @@ export function createFakeBot(opts: FakeBotOptions = {}): FakeBotHarness {
     onGround: true,
     height: 1.8,
     width: 0.6,
-    isInWater: false,
-    inWater: false,
+    isInWater: opts.inWater === true,
+    inWater: opts.inWater === true,
     effects: {},
     equipment,
     metadata: [],
@@ -285,7 +286,7 @@ export function createFakeBot(opts: FakeBotOptions = {}): FakeBotHarness {
   bot.food = opts.food ?? 20;
   bot.foodSaturation = 5;
   bot.oxygenLevel = opts.oxygen ?? 20;
-  bot.inWater = false;
+  bot.inWater = opts.inWater === true;
   bot.onFire = opts.onFire ?? false;
   bot.entity.onFire = bot.onFire;
   bot.game = { dimension: opts.dimension ?? 'minecraft:overworld', mode: 'survival', difficulty: 2 };
