@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-// Acceptance for the isolated RL bridge (protocolVersion mc-rl-v1).
+// Acceptance for the isolated RL bridge (protocolVersion mc-rl-v2).
 //
 //   node tools/verify-rl-live.mjs                      # no kill; fatal-damage checks SKIPPED
 //   node tools/verify-rl-live.mjs --allow-rcon-kill    # real /kill RLFighter on .server-rl
 //
 // Requirements checked:
 //   * no token => 401; a second client owner => 409
-//   * reset returns a finite 32-dim observation
-//   * step contract (32-dim obs, finite reward, boolean flags, stepId)
+//   * reset returns a finite 48-dim observation
+//   * step contract (48-dim obs, finite reward, boolean flags, stepId)
 //   * replaying the last stepId+action returns the identical response (no new action)
 //   * conflicting action for the same stepId and a stale episode => 409 while the
 //     current legal episode can still step
@@ -41,7 +41,7 @@ const RL_PROPERTIES_FILE = path.join(REPO_ROOT, '.server-rl', 'server.properties
 const RL_RCON_HOST = '127.0.0.1';
 const RL_RCON_PORT = 25576;
 const RL_ACCOUNT = 'RLFighter';
-const OBSERVATION_SIZE = 32;
+const OBSERVATION_SIZE = 48;
 const REQUEST_TIMEOUT_MS = 15000;
 
 function usage() {
@@ -221,14 +221,14 @@ export async function verifyRlLive({
       if (health.status !== 200) problems.push(`HTTP ${health.status}`);
       if (!body || typeof body !== 'object') problems.push('body is not a JSON object');
       else {
-        if (body.protocolVersion !== 'mc-rl-v1') problems.push(`protocolVersion=${JSON.stringify(body.protocolVersion)}`);
+        if (body.protocolVersion !== 'mc-rl-v2') problems.push(`protocolVersion=${JSON.stringify(body.protocolVersion)}`);
         if (body.observationSize !== OBSERVATION_SIZE) problems.push(`observationSize=${JSON.stringify(body.observationSize)}`);
         if (typeof body.ready !== 'boolean') problems.push('ready is not boolean');
       }
       add(
         'health',
         problems.length === 0 ? 'passed' : 'failed',
-        problems.length === 0 ? 'mc-rl-v1 / observationSize 32' : problems.join('; '),
+        problems.length === 0 ? 'mc-rl-v2 / observationSize 48' : problems.join('; '),
         body && typeof body === 'object'
           ? {
             protocolVersion: body.protocolVersion,
@@ -266,7 +266,7 @@ export async function verifyRlLive({
       if (problems.length === 0) {
         episodeId = body.info.episodeId;
         ownerActive = true;
-        add('reset', 'passed', `reset returned 32-dim observation (episode ${episodeId})`, {
+        add('reset', 'passed', `reset returned 48-dim observation (episode ${episodeId})`, {
           episodeId,
           observationHead: body.observation.slice(0, 4),
         });
@@ -309,7 +309,7 @@ export async function verifyRlLive({
           method: 'POST',
           token,
           client: clientA,
-          body: stepBody(1, [0, 0, 0, 0, 0, 0]),
+          body: stepBody(1, [0, 0, 0, 0, 0, 0, 0, 0]),
           fetchImpl,
         });
         const body = first.json;
@@ -328,7 +328,7 @@ export async function verifyRlLive({
         if (problems.length === 0) {
           lastStepId = 1;
           lastStepResponse = first;
-          add('step', 'passed', 'stepId 1 accepted with the mc-rl-v1 response contract', {
+          add('step', 'passed', 'stepId 1 accepted with the mc-rl-v2 response contract', {
             reward: body.reward,
             terminated: body.terminated,
             truncated: body.truncated,
@@ -351,7 +351,7 @@ export async function verifyRlLive({
           method: 'POST',
           token,
           client: clientA,
-          body: stepBody(lastStepId, [0, 0, 0, 0, 0, 0]),
+          body: stepBody(lastStepId, [0, 0, 0, 0, 0, 0, 0, 0]),
           fetchImpl,
         });
         const identical = duplicate.status === 200
@@ -397,7 +397,7 @@ export async function verifyRlLive({
           method: 'POST',
           token,
           client: clientA,
-          body: stepBody(lastStepId + 1, [0, 0, 0, 0, 0, 0], 'rl-stale-episode-verify'),
+          body: stepBody(lastStepId + 1, [0, 0, 0, 0, 0, 0, 0, 0], 'rl-stale-episode-verify'),
           fetchImpl,
         });
         add(
@@ -415,7 +415,7 @@ export async function verifyRlLive({
           method: 'POST',
           token,
           client: clientA,
-          body: stepBody(nextStepId, [0, 0, 0, 0, 0, 0]),
+          body: stepBody(nextStepId, [0, 0, 0, 0, 0, 0, 0, 0]),
           fetchImpl,
         });
         const ok = next.status === 200 && next.json?.info?.episodeId === episodeId;
@@ -494,7 +494,7 @@ export async function verifyRlLive({
               method: 'POST',
               token,
               client: clientA,
-              body: stepBody(candidateStepId, [0, 0, 0, 0, 0, 0]),
+              body: stepBody(candidateStepId, [0, 0, 0, 0, 0, 0, 0, 0]),
               fetchImpl,
             });
             const body = response.json;
@@ -539,7 +539,7 @@ export async function verifyRlLive({
               method: 'POST',
               token,
               client: clientA,
-              body: stepBody(terminal.stepId, [0, 0, 0, 0, 0, 0]),
+              body: stepBody(terminal.stepId, [0, 0, 0, 0, 0, 0, 0, 0]),
               fetchImpl,
             });
             const identical = replay.status === 200 && stableStringify(replay.json) === stableStringify(terminal.body);
@@ -588,7 +588,7 @@ export async function verifyRlLive({
           method: 'POST',
           token,
           client: clientA,
-          body: stepBody(1, [0, 0, 0, 0, 0, 0], episodeId),
+          body: stepBody(1, [0, 0, 0, 0, 0, 0, 0, 0], episodeId),
           fetchImpl,
         });
         const stepOk = stepAfter.status === 200 && isFiniteObservation(stepAfter.json?.observation, OBSERVATION_SIZE);
@@ -652,7 +652,7 @@ export async function verifyRlLive({
   };
   const report = {
     tool: 'verify-rl-live',
-    protocolVersion: 'mc-rl-v1',
+    protocolVersion: 'mc-rl-v2',
     startedAt,
     finishedAt,
     baseUrl,

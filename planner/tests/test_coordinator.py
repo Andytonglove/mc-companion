@@ -43,6 +43,7 @@ def make_coordinator(
     checkpoint_path=None,
     judge=None,
     quick_actions=False,
+    quick_judge=False,
     quick_min_score=0.6,
 ):
     path = checkpoint_path or (tmp_path / "coordinator.json")
@@ -62,6 +63,7 @@ def make_coordinator(
         plan_poll_ms=10,
         label="stub",
         quick_actions=quick_actions,
+        quick_judge=quick_judge,
         quick_min_score=quick_min_score,
     )
     runner = PlanningRunner(planner=planner or StubPlanner(), judge=judge)

@@ -283,6 +283,7 @@ def build_runtime(
         "yes",
         "on",
     )
+    quick_judge = _env(env, "MC_QUICK_JUDGE", "").strip().lower() in ("1", "true", "yes", "on")
     try:
         quick_min_score = float(_env(env, "MC_QUICK_MIN_SCORE", "0.6"))
     except ValueError:
@@ -304,6 +305,7 @@ def build_runtime(
         high_risk_skills=high_risk,
         label=mode,
         quick_actions=quick_actions,
+        quick_judge=quick_judge,
         quick_min_score=quick_min_score,
     )
     return Runtime(

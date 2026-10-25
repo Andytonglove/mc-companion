@@ -131,8 +131,8 @@ test('RL HTTP contract works end to end with the real controller', async () => {
     const health = await fetch(`${url}/health`, { headers: auth() });
     assert.equal(health.status, 200);
     const healthBody = (await health.json()) as any;
-    assert.equal(healthBody.protocolVersion, 'mc-rl-v1');
-    assert.equal(healthBody.observationSize, 32);
+    assert.equal(healthBody.protocolVersion, 'mc-rl-v2');
+    assert.equal(healthBody.observationSize, 48);
     assert.equal(healthBody.ready, true);
 
     // -- reset + owner conflict ------------------------------------------
@@ -143,7 +143,7 @@ test('RL HTTP contract works end to end with the real controller', async () => {
     });
     assert.equal(reset.status, 200);
     const resetBody = (await reset.json()) as any;
-    assert.equal(resetBody.observation.length, 32);
+    assert.equal(resetBody.observation.length, 48);
     assert.ok(resetBody.observation.every((value: number) => Number.isFinite(value) && value >= -1 && value <= 1));
     assert.equal(resetBody.info.stepId, 0);
     const episodeId: string = resetBody.info.episodeId;
@@ -163,20 +163,20 @@ test('RL HTTP contract works end to end with the real controller', async () => {
         body: JSON.stringify({ episodeId: episode, stepId, action }),
       });
 
-    const first = await step(1, [0, 0, 0, 0, 0, 0]);
+    const first = await step(1, [0, 0, 0, 0, 0, 0, 0, 0]);
     assert.equal(first.status, 200);
     const firstText = JSON.stringify(await first.json());
 
-    const duplicate = await step(1, [0, 0, 0, 0, 0, 0]);
+    const duplicate = await step(1, [0, 0, 0, 0, 0, 0, 0, 0]);
     assert.equal(duplicate.status, 200);
     assert.equal(JSON.stringify(await duplicate.json()), firstText);
 
-    const conflicting = await step(1, [1, 0, 0, 0, 0, 0]);
+    const conflicting = await step(1, [1, 0, 0, 0, 0, 0, 0, 0]);
     assert.equal(conflicting.status, 409);
-    const stale = await step(2, [0, 0, 0, 0, 0, 0], 'rl-stale-episode');
+    const stale = await step(2, [0, 0, 0, 0, 0, 0, 0, 0], 'rl-stale-episode');
     assert.equal(stale.status, 409);
 
-    const continueStep = await step(2, [0, 0, 0, 0, 0, 0]);
+    const continueStep = await step(2, [0, 0, 0, 0, 0, 0, 0, 0]);
     assert.equal(continueStep.status, 200);
     const continueBody = (await continueStep.json()) as any;
     assert.equal(continueBody.info.episodeId, episodeId);
@@ -185,14 +185,14 @@ test('RL HTTP contract works end to end with the real controller', async () => {
     // -- fatal damage: terminated once, replay identical -----------------
     arena.botHarness.setHealth(0);
     arena.botHarness.emit('death');
-    const fatal = await step(3, [0, 0, 0, 0, 0, 0]);
+    const fatal = await step(3, [0, 0, 0, 0, 0, 0, 0, 0]);
     assert.equal(fatal.status, 200);
     const fatalBody = (await fatal.json()) as any;
     assert.equal(fatalBody.observation[0], 0);
     assert.equal(fatalBody.terminated, true);
     assert.equal(fatalBody.truncated, false);
     const fatalText = JSON.stringify(fatalBody);
-    const fatalReplay = await step(3, [0, 0, 0, 0, 0, 0]);
+    const fatalReplay = await step(3, [0, 0, 0, 0, 0, 0, 0, 0]);
     assert.equal(fatalReplay.status, 200);
     assert.equal(JSON.stringify(await fatalReplay.json()), fatalText);
     assert.equal(arena.controller.journalSize(), 1);

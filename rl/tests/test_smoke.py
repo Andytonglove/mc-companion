@@ -9,6 +9,7 @@ from pathlib import Path
 from support import FakeRLEnv
 
 from mc_rl.artifacts import RunDirectoryExistsError, read_json
+from mc_rl.env import ACTION_NVEC
 from mc_rl.smoke import SmokeConfig, run_smoke
 
 
@@ -59,7 +60,7 @@ class SmokeTest(unittest.TestCase):
             self.assertEqual(env.reset_seeds, [10, 11, 12])
             self.assertTrue(
                 all(
-                    action.shape == (6,)
+                    action.shape == (len(ACTION_NVEC),)
                     for action in env.actions
                 )
             )

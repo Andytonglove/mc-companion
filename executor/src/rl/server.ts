@@ -41,7 +41,12 @@ export const DEFAULT_RL_HTTP_HOST = '127.0.0.1';
 export const DEFAULT_RL_HTTP_PORT = 8890;
 
 export interface RlControllerPort {
-  reset(req: { seed?: number; stage?: 'stationary' | 'pursuit'; clientId: string }): Promise<RlResetResponse>;
+  reset(req: {
+    seed?: number;
+    stage?: 'stationary' | 'pursuit';
+    task?: 'duel' | 'navigate';
+    clientId: string;
+  }): Promise<RlResetResponse>;
   step(req: { episodeId: string; stepId: number; action: number[]; clientId: string }): Promise<RlStepResponse>;
   stop(clientId: string): Promise<{ stopped: true }>;
   health(): RlHealth;

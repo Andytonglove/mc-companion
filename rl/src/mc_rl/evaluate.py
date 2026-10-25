@@ -39,7 +39,9 @@ from .artifacts import (
 )
 from .env import (
     ACTION_NVEC,
+    DEFAULT_TASK,
     PROTOCOL_VERSION,
+    TASKS,
     EnvConfigError,
     MinecraftEnv,
     validate_base_url,
@@ -68,6 +70,7 @@ class EvalConfig:
     seed_offset: int = 10000
     random_baseline: bool = False
     stage: str = "stationary"
+    task: str = DEFAULT_TASK
     max_steps: int = 512
     model_label: str | None = None
     base_url: str = "http://127.0.0.1:8890"
@@ -89,7 +92,12 @@ class EvalConfig:
             raise EnvConfigError("seed and seed_offset must be non-negative")
         if int(self.seed) + int(self.seed_offset) + self.episodes - 1 > _MAX_SEED:
             raise EnvConfigError("evaluation seeds must stay JS-safe integers")
-        if self.stage not in _ALLOWED_STAGES:
+        if self.task not in TASKS:
+            raise EnvConfigError(f"task must be one of {TASKS}")
+        if self.task == "navigate":
+            if self.stage != "stationary":
+                raise EnvConfigError("stage only applies to the duel task")
+        elif self.stage not in _ALLOWED_STAGES:
             raise EnvConfigError(f"stage must be one of {_ALLOWED_STAGES}")
         if self.model_label is not None and self.model_label not in _ALLOWED_LABELS:
             raise EnvConfigError(f"model_label must be one of {_ALLOWED_LABELS}")
@@ -112,6 +120,9 @@ def classify_episode(
     info = dict(info or {})
     reason = info.get("reason") if isinstance(info.get("reason"), str) else None
     kill_confirmed = info.get("killConfirmed") is True or reason == "kill"
+    success = info.get("success") is True or reason == "success"
+    fell = reason == "fell"
+    out_of_course = reason == "out-of-course"
     death = info.get("death") is True or reason == "death"
     out_of_arena = info.get("outOfArena") is True or reason == "out-of-arena"
     target_lost = (
@@ -123,10 +134,16 @@ def classify_episode(
 
     if kill_confirmed:
         outcome = "kill"
+    elif success:
+        outcome = "success"
     elif death:
         outcome = "death"
+    elif fell:
+        outcome = "fell"
     elif out_of_arena:
         outcome = "outOfArena"
+    elif out_of_course:
+        outcome = "outOfCourse"
     elif target_lost:
         outcome = "unconfirmed"
     elif timeout:
@@ -142,6 +159,9 @@ def classify_episode(
         "complete": complete,
         "reason": reason,
         "killConfirmed": bool(kill_confirmed),
+        "success": bool(success),
+        "fell": bool(fell),
+        "outOfCourse": bool(out_of_course),
         "death": bool(death),
         "outOfArena": bool(out_of_arena),
         "targetLostUnconfirmed": bool(target_lost),
@@ -221,6 +241,7 @@ def evaluate_policy(
     seeds: list[int],
     stage: str,
     max_steps: int,
+    task: str = DEFAULT_TASK,
 ) -> dict[str, Any]:
     """Evaluate *policy* over *seeds* in order; return rows and aggregates."""
 
@@ -231,6 +252,7 @@ def evaluate_policy(
         row: dict[str, Any] = {
             "episodeIndex": index,
             "seed": int(seed),
+            "task": task,
             "stage": stage,
             "episodeId": None,
             "steps": 0,
@@ -242,6 +264,10 @@ def evaluate_policy(
             "terminated": False,
             "truncated": False,
             "killConfirmed": False,
+            "success": False,
+            "fell": False,
+            "outOfCourse": False,
+            "goalDistance": None,
             "death": False,
             "outOfArena": False,
             "targetLostUnconfirmed": False,
@@ -256,7 +282,10 @@ def evaluate_policy(
         }
         started = time.monotonic()
         try:
-            observation, info = env.reset(seed=int(seed), options={"stage": stage})
+            reset_options: dict[str, Any] = {"task": task}
+            if task == "duel":
+                reset_options["stage"] = stage
+            observation, info = env.reset(seed=int(seed), options=reset_options)
             info = dict(info or {})
             row["episodeId"] = info.get("episodeId") or getattr(env, "episode_id", None)
             previous_self_health = float(observation[0]) * 20.0
@@ -266,12 +295,17 @@ def evaluate_policy(
             final_info: dict[str, Any] = {}
             for _ in range(max_steps):
                 action = np.asarray(policy(observation, rng), dtype=np.int64)
-                if action.shape != (6,):
-                    raise RuntimeError(f"policy returned action shape {action.shape}, expected (6,)")
+                if action.shape != (len(ACTION_NVEC),):
+                    raise RuntimeError(
+                        f"policy returned action shape {action.shape}, expected ({len(ACTION_NVEC)},)"
+                    )
                 observation, reward, terminated, truncated, final_info = env.step(action)
                 final_info = dict(final_info or {})
                 row["steps"] += 1
                 row["totalReward"] += float(reward)
+                goal_distance = final_info.get("goalDistance")
+                if isinstance(goal_distance, (int, float)) and not isinstance(goal_distance, bool):
+                    row["goalDistance"] = float(goal_distance)
                 control = final_info.get("controlTicks")
                 if isinstance(control, int) and not isinstance(control, bool):
                     row["controlTicks"] += control
@@ -332,6 +366,9 @@ def evaluate_policy(
 def _aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
     counts = {
         "kill": 0,
+        "success": 0,
+        "fell": 0,
+        "outOfCourse": 0,
         "death": 0,
         "outOfArena": 0,
         "unconfirmed": 0,
@@ -352,6 +389,9 @@ def _aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "episodes": episode_count,
         "episodesEvaluated": evaluated,
         "kills": counts["kill"],
+        "successes": counts["success"],
+        "falls": counts["fell"],
+        "outOfCourse": counts["outOfCourse"],
         "deaths": counts["death"],
         "timeouts": counts["timeout"],
         "outOfArena": counts["outOfArena"],
@@ -359,6 +399,7 @@ def _aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "incompleteOther": counts["incompleteOther"],
         "errors": counts["error"],
         "killRate": (counts["kill"] / evaluated) if evaluated else None,
+        "successRate": (counts["success"] / evaluated) if evaluated else None,
         "returns": {
             "sum": round(sum(returns), 6),
             "mean": (sum(returns) / evaluated) if evaluated else None,
@@ -386,6 +427,7 @@ def _default_env_factory(config: EvalConfig) -> Callable[[], Any]:
             timeout=config.timeout,
             seed=config.seed,
             stage=config.stage,
+            task=config.task,
         )
 
     return factory
@@ -438,6 +480,8 @@ def run_evaluation(
         "seed": int(config.seed),
         "seedOffset": int(config.seed_offset),
         "seeds": seeds,
+        "task": config.task,
+        "task": config.task,
         "stage": config.stage,
         "maxSteps": config.max_steps,
         "deterministic": True,
@@ -468,6 +512,7 @@ def run_evaluation(
                     policy=policy,
                     seeds=seeds,
                     stage=config.stage,
+                    task=config.task,
                     max_steps=config.max_steps,
                 )
             finally:
@@ -490,6 +535,7 @@ def run_evaluation(
                     policy=_random_policy,
                     seeds=seeds,
                     stage=config.stage,
+                    task=config.task,
                     max_steps=config.max_steps,
                 )
             finally:
@@ -533,6 +579,8 @@ def run_evaluation(
         "walltimeSeconds": round(time.monotonic() - started, 6),
         "baseUrl": config.base_url,
         "protocolVersion": PROTOCOL_VERSION,
+        "task": config.task,
+        "task": config.task,
         "stage": config.stage,
         "episodesPerPolicy": config.episodes,
         "seed": int(config.seed),
@@ -573,6 +621,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--seed-offset", type=int, default=10000)
     parser.add_argument("--random-baseline", action="store_true")
+    parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default="stationary")
     parser.add_argument("--max-steps", type=int, default=512)
     parser.add_argument("--model-label", choices=_ALLOWED_LABELS, default=None)
@@ -591,6 +640,7 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
         seed_offset=args.seed_offset,
         random_baseline=args.random_baseline,
+        task=args.task,
         stage=args.stage,
         max_steps=args.max_steps,
         model_label=args.model_label,

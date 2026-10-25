@@ -53,7 +53,10 @@ from .artifacts import (
     sha256_file,
 )
 from .env import (
+    ACTION_HEADS,
     ACTION_NVEC,
+    DEFAULT_TASK,
+    TASKS,
     FEATURE_NAMES,
     OBSERVATION_SIZE,
     PROTOCOL_VERSION,
@@ -78,7 +81,8 @@ __all__ = [
 
 DEMONSTRATION_SOURCE = "scripted-expert-live-demonstrations"
 TEACHER_VERSION = "scripted-diagnostic-v1"
-HEAD_NAMES = ("forward", "strafe", "yaw", "pitch", "attack", "shield")
+HEAD_NAMES = tuple(ACTION_HEADS)
+FEATURE_INDEX = {name: index for index, name in enumerate(FEATURE_NAMES)}
 _ALLOWED_STAGES = ("stationary", "pursuit")
 _MAX_SEED = (1 << 53) - 1
 
@@ -94,7 +98,7 @@ class DatasetError(RuntimeError):
 # ---------------------------------------------------------------------------
 # Teacher rule (spec 11.4, exactly)
 # ---------------------------------------------------------------------------
-def teacher_action(observation: Any) -> np.ndarray:
+def teacher_action(observation: Any, task: str = DEFAULT_TASK) -> np.ndarray:
     """Diagnostic scripted teacher.
 
     ``observation`` values are already normalized.  The rule uses
@@ -109,7 +113,9 @@ def teacher_action(observation: Any) -> np.ndarray:
     if not np.all(np.isfinite(obs)):
         raise TeacherRuleError("teacher observation contains non-finite values")
 
-    action = np.zeros(6, dtype=np.int64)
+    if task == "navigate":
+        return _navigate_teacher_action(obs)
+    action = np.zeros(len(ACTION_NVEC), dtype=np.int64)
     distance = float(obs[2]) * 12.0
     yaw = float(obs[3])
     pitch = float(obs[4])
@@ -143,6 +149,40 @@ def teacher_action(observation: Any) -> np.ndarray:
     return action
 
 
+def _navigate_teacher_action(obs: np.ndarray) -> np.ndarray:
+    """Hand-coded navigation teacher (diagnostic baseline / BC warm start).
+
+    Uses the goal yaw error (``goalSinYawError``/``goalCosYawError``), the
+    terrain probes (``gapAhead``/``headBlocked``/``wallAhead``) and
+    ``jumpReady``.  It never attacks and never strafes.
+    """
+
+    action = np.zeros(len(ACTION_NVEC), dtype=np.int64)
+    sin_error = float(obs[FEATURE_INDEX["goalSinYawError"]])
+    cos_error = float(obs[FEATURE_INDEX["goalCosYawError"]])
+    goal_distance = float(obs[FEATURE_INDEX["goalDistance"]]) * 24.0
+    yaw_error = math.atan2(sin_error, cos_error)
+    if abs(yaw_error) > 0.03:
+        if yaw_error > 0:
+            action[2] = 4 if abs(yaw_error) > 0.35 else 3
+        else:
+            action[2] = 1 if abs(yaw_error) > 0.35 else 2
+    if abs(yaw_error) < 0.6 and goal_distance > 0.6:
+        action[0] = 1
+    blocked = (
+        float(obs[FEATURE_INDEX["gapAhead"]]) > 0.5
+        or float(obs[FEATURE_INDEX["headBlocked"]]) > 0.5
+        or float(obs[FEATURE_INDEX["wallAhead"]]) > 0.5
+    )
+    if blocked and float(obs[FEATURE_INDEX["jumpReady"]]) > 0.5:
+        action[6] = 1
+    if abs(yaw_error) < 0.12 and goal_distance > 3.0:
+        action[7] = 1
+    if np.any(action < 0) or np.any(action >= np.asarray(ACTION_NVEC, dtype=np.int64)):
+        raise TeacherRuleError("navigation teacher produced an out-of-range action")
+    return action
+
+
 # ---------------------------------------------------------------------------
 # Collection
 # ---------------------------------------------------------------------------
@@ -154,6 +194,7 @@ class CollectConfig:
     max_steps: int = 80
     seed: int = 2000
     stage: str = "stationary"
+    task: str = DEFAULT_TASK
     token: str | None = None
     token_file: str | None = None
     timeout: float = 15.0
@@ -170,7 +211,12 @@ class CollectConfig:
             raise EnvConfigError("seed must be a JS-safe non-negative integer")
         if int(self.seed) + self.episodes - 1 > _MAX_SEED:
             raise EnvConfigError("seed + episodes - 1 must stay a JS-safe integer")
-        if self.stage not in _ALLOWED_STAGES:
+        if self.task not in TASKS:
+            raise EnvConfigError(f"task must be one of {TASKS}")
+        if self.task == "navigate":
+            if self.stage != "stationary":
+                raise EnvConfigError("stage only applies to the duel task")
+        elif self.stage not in _ALLOWED_STAGES:
             raise EnvConfigError(f"stage must be one of {_ALLOWED_STAGES}")
 
 
@@ -198,7 +244,7 @@ def _stack_transitions(bucket: Mapping[str, list[Any]]) -> dict[str, np.ndarray]
         action_array = np.stack(actions).astype(np.int64, copy=False)
     else:
         obs_array = np.zeros((0, OBSERVATION_SIZE), dtype=np.float32)
-        action_array = np.zeros((0, 6), dtype=np.int64)
+        action_array = np.zeros((0, len(ACTION_NVEC)), dtype=np.int64)
     return {
         "observations": obs_array,
         "actions": action_array,
@@ -224,8 +270,10 @@ def _validate_transition_arrays(arrays: Mapping[str, np.ndarray], *, require_sou
     if obs.ndim != 2 or obs.shape[1] != OBSERVATION_SIZE:
         raise DatasetError(f"observations must be (N,{OBSERVATION_SIZE}), got {obs.shape}")
     count = obs.shape[0]
-    if actions.shape != (count, 6):
-        raise DatasetError(f"actions must be ({count},6), got {actions.shape}")
+    if actions.shape != (count, len(ACTION_NVEC)):
+        raise DatasetError(
+            f"actions must be ({count},{len(ACTION_NVEC)}), got {actions.shape}"
+        )
     if ids.shape != (count,):
         raise DatasetError(f"episodeIds must be ({count},), got {ids.shape}")
     if rewards.shape != (count,):
@@ -241,7 +289,7 @@ def _validate_transition_arrays(arrays: Mapping[str, np.ndarray], *, require_sou
     if count and (
         np.any(actions < 0) or np.any(actions >= np.asarray(ACTION_NVEC, dtype=actions.dtype))
     ):
-        raise DatasetError("actions are outside MultiDiscrete([3,3,5,3,2,2])")
+        raise DatasetError("actions are outside the mc-rl-v2 MultiDiscrete space")
     if not np.all(np.isfinite(rewards.astype(np.float64))):
         raise DatasetError("rewards contain non-finite values")
     if terminated.dtype != np.bool_ or truncated.dtype != np.bool_:
@@ -279,6 +327,7 @@ def _collect_episode(
     seed: int,
     stage: str,
     max_steps: int,
+    task: str = DEFAULT_TASK,
 ) -> tuple[dict[str, list[Any]], dict[str, Any]]:
     """Run one scripted episode.
 
@@ -288,7 +337,10 @@ def _collect_episode(
     """
 
     bucket = _empty_transition_arrays()
-    obs, info = env.reset(seed=seed, options={"stage": stage})
+    reset_options: dict[str, Any] = {"task": task}
+    if task == "duel":
+        reset_options["stage"] = stage
+    obs, info = env.reset(seed=seed, options=reset_options)
     info = dict(info or {})
     episode_id = info.get("episodeId") or getattr(env, "episode_id", None)
     if not episode_id:
@@ -299,10 +351,11 @@ def _collect_episode(
     truncated = False
     reason: str | None = None
     kill_confirmed = False
+    success = False
     error: dict[str, str] | None = None
 
     for _ in range(max_steps):
-        action = teacher_action(obs)
+        action = teacher_action(obs, task)
         pre_observation = np.asarray(obs, dtype=np.float32).copy()
         try:
             next_obs, reward, terminated, truncated, step_info = env.step(action)
@@ -325,6 +378,7 @@ def _collect_episode(
         kill_confirmed = (
             step_info.get("killConfirmed") is True or reason == "kill"
         ) and bool(terminated)
+        success = (step_info.get("success") is True or reason == "success") and bool(terminated)
         if terminated or truncated:
             break
 
@@ -333,12 +387,14 @@ def _collect_episode(
         if error is None:
             reason = "local-step-limit"
         kill_confirmed = False
+        success = False
 
     meta = {
         "index": None,  # filled by the caller
         "seed": seed,
         "episodeId": episode_id,
         "stage": stage,
+        "task": task,
         "steps": steps,
         "totalReward": round(total_reward, 6),
         "terminated": bool(terminated),
@@ -346,6 +402,7 @@ def _collect_episode(
         "complete": complete,
         "reason": reason,
         "killConfirmed": bool(kill_confirmed),
+        "success": bool(success),
         "error": error,
     }
     return bucket, meta
@@ -373,6 +430,7 @@ def collect_demonstrations(
         "episodes": config.episodes,
         "maxSteps": config.max_steps,
         "seedBase": config.seed,
+        "task": config.task,
         "stage": config.stage,
         "teacher": TEACHER_VERSION,
         "source": DEMONSTRATION_SOURCE,
@@ -402,6 +460,7 @@ def collect_demonstrations(
                         timeout=config.timeout,
                         seed=config.seed,
                         stage=config.stage,
+                        task=config.task,
                     )
                 )
             )()
@@ -418,6 +477,7 @@ def collect_demonstrations(
                 seed=episode_seed,
                 stage=config.stage,
                 max_steps=config.max_steps,
+                task=config.task,
             )
             meta["index"] = index
             for key in collected:
@@ -431,6 +491,7 @@ def collect_demonstrations(
                     "training": False,
                     "teacher": TEACHER_VERSION,
                     "episode": meta,
+                    "task": config.task,
                     "featureNames": list(FEATURE_NAMES),
                     "actionNvec": list(ACTION_NVEC),
                 }
@@ -623,9 +684,9 @@ def load_dataset(path: str | Path) -> LoadedDataset:
     if len(set(ids)) < 2:
         raise DatasetError("episode-level split requires at least 2 distinct episodes")
     if meta.get("featureNames") is not None and list(meta["featureNames"]) != list(FEATURE_NAMES):
-        raise DatasetError("dataset featureNames do not match the 32-feature contract")
+        raise DatasetError("dataset featureNames do not match the 48-feature mc-rl-v2 contract")
     if meta.get("actionNvec") is not None and list(meta["actionNvec"]) != list(ACTION_NVEC):
-        raise DatasetError("dataset actionNvec does not match MultiDiscrete([3,3,5,3,2,2])")
+        raise DatasetError("dataset actionNvec does not match the mc-rl-v2 action space")
     return LoadedDataset(path=dataset_path, arrays=arrays, meta=meta)
 
 
@@ -762,7 +823,7 @@ def _evaluate_policy(policy: Any, observations: th.Tensor, actions: th.Tensor) -
         )
     targets = actions.cpu().numpy()
     per_head: list[dict[str, Any]] = []
-    for head in range(6):
+    for head in range(len(ACTION_NVEC)):
         accuracy = float(np.mean(predictions[:, head] == targets[:, head]))
         recall_block = _macro_recall(predictions[:, head], targets[:, head], int(ACTION_NVEC[head]))
         per_head.append(
@@ -1068,13 +1129,14 @@ run_bc = train_bc
 def _build_collect_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -B -m mc_rl.imitation collect",
-        description="Collect scripted teacher demonstrations from the live mc-rl-v1 bridge",
+        description="Collect scripted teacher demonstrations from the live mc-rl-v2 bridge",
     )
     parser.add_argument("--base-url", default="http://127.0.0.1:8890")
     parser.add_argument("--run-dir", default="rl/runs/demos")
     parser.add_argument("--episodes", type=int, default=48)
     parser.add_argument("--max-steps", type=int, default=80)
     parser.add_argument("--seed", type=int, default=2000)
+    parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default="stationary")
     parser.add_argument("--token-file", default=None)
     parser.add_argument("--timeout", type=float, default=15.0)
@@ -1103,6 +1165,7 @@ def _add_collect_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--episodes", type=int, default=48)
     parser.add_argument("--max-steps", type=int, default=80)
     parser.add_argument("--seed", type=int, default=2000)
+    parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default="stationary")
     parser.add_argument("--token-file", default=None)
     parser.add_argument("--timeout", type=float, default=15.0)
@@ -1142,6 +1205,7 @@ def main(argv: list[str] | None = None) -> int:
                 episodes=args.episodes,
                 max_steps=args.max_steps,
                 seed=args.seed,
+                task=args.task,
                 stage=args.stage,
                 token_file=args.token_file,
                 timeout=args.timeout,

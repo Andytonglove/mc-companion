@@ -73,12 +73,17 @@ def quick_verdict(choice="collect_blocks", score=0.9):
     )
 
 
-def run_quick(tmp_path, text, verdict):
+def run_quick(tmp_path, text, verdict, *, quick_judge=False):
     bridge = FakeBridge(commands=[make_command(1, kind="control", text=text)])
     planner = SpyPlanner()
     judge = QuickJudge(verdict)
     coordinator = make_coordinator(
-        bridge, tmp_path, planner=planner, judge=judge, quick_actions=True
+        bridge,
+        tmp_path,
+        planner=planner,
+        judge=judge,
+        quick_actions=True,
+        quick_judge=quick_judge,
     )
     record = {"text": text}
     outcome = asyncio.run(
@@ -92,23 +97,27 @@ def run_quick(tmp_path, text, verdict):
             admissions=AdmissionBudget(used=0),
         )
     )
-    return outcome, record, planner
+    return outcome, record, planner, judge
 
 
-def test_quick_lane_builds_the_plan_without_the_llm(tmp_path):
-    outcome, record, planner = run_quick(tmp_path, "采集4个橡木原木", quick_verdict())
+def test_quick_lane_builds_the_plan_without_any_model_call(tmp_path):
+    outcome, record, planner, judge = run_quick(tmp_path, "采集4个橡木原木", quick_verdict())
     assert planner.calls == 0
+    assert judge.calls == []
     assert outcome is not None and outcome.kind == "plan"
     step = outcome.payload["steps"][0]
     assert step["skillId"] == "collect_blocks"
     assert step["params"]["count"] == 4
     assert record["quick"]["choice"] == "collect_blocks"
+    assert record["quick"]["mode"] == "direct"
 
 
-def test_low_score_falls_back_to_the_llm(tmp_path):
-    outcome, record, planner = run_quick(
-        tmp_path, "采集4个橡木原木", quick_verdict(score=0.2)
+def test_judge_mode_low_score_falls_back_to_the_llm(tmp_path):
+    outcome, record, planner, judge = run_quick(
+        tmp_path, "采集4个橡木原木", quick_verdict(score=0.2), quick_judge=True
     )
     assert outcome is None
     assert planner.calls == 0
+    assert len(judge.calls) == 1
     assert record["quick"]["score"] == 0.2
+    assert record["quick"]["mode"] == "judge"

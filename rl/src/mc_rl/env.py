@@ -1,11 +1,12 @@
 """Gymnasium client for the isolated Minecraft RL bridge (``mc-rl-v1``).
 
-Contract highlights (spec 10.2, 10.3, 10.4, 10.6, 10.7):
+Contract highlights (`mc-rl-v2`, spec 10.x plus the task extension):
 
 * loopback HTTP only, no userinfo/query/fragment, root path;
 * every request carries ``X-Training-Token``; every POST additionally carries
   a per-instance ``X-Training-Client`` (uuid4 hex, 8..128 safe characters);
-* 32-float32 observations and ``MultiDiscrete([3,3,5,3,2,2])`` actions;
+* 48-float32 observations and ``MultiDiscrete([3,3,5,3,2,2,2,2])`` actions;
+* two tasks (``duel``, ``navigate``) selectable per environment and reset;
 * ``reset`` returns ``(obs, info)`` and ``step`` returns the Gymnasium
   5-tuple; episode/step identifiers are checked exactly;
 * a timeout or HTTP failure during ``step`` means the effect is *unknown*:
@@ -57,9 +58,21 @@ __all__ = [
     "validate_base_url",
 ]
 
-PROTOCOL_VERSION = "mc-rl-v1"
-OBSERVATION_SIZE = 32
-ACTION_NVEC: tuple[int, int, int, int, int, int] = (3, 3, 5, 3, 2, 2)
+PROTOCOL_VERSION = "mc-rl-v2"
+OBSERVATION_SIZE = 48
+ACTION_NVEC: tuple[int, ...] = (3, 3, 5, 3, 2, 2, 2, 2)
+ACTION_HEADS: tuple[str, ...] = (
+    "forward",
+    "strafe",
+    "yaw",
+    "pitch",
+    "attack",
+    "shield",
+    "jump",
+    "sprint",
+)
+TASKS: tuple[str, ...] = ("duel", "navigate")
+DEFAULT_TASK = "duel"
 DEFAULT_TIMEOUT_S = 15.0
 MAX_SEED = (1 << 53) - 1
 
@@ -97,6 +110,22 @@ FEATURE_NAMES: tuple[str, ...] = (
     "stagePursuit",
     "inAttackRange",
     "hasWeapon",
+    "goalForward",
+    "goalRight",
+    "goalDy",
+    "goalDistance",
+    "goalSinYawError",
+    "goalCosYawError",
+    "gapAhead",
+    "headBlocked",
+    "wallAhead",
+    "solidLeft",
+    "solidRight",
+    "goalVelocityAlign",
+    "taskNavigate",
+    "jumpReady",
+    "sprintActive",
+    "courseProgress",
 )
 
 _TOKEN_ENV = "MC_RL_TOKEN"
@@ -284,6 +313,12 @@ def _validate_stage(stage: Any) -> str:
     return stage
 
 
+def _validate_task(task: Any) -> str:
+    if task not in TASKS:
+        raise EnvConfigError(f"task must be one of {TASKS}, got {task!r}")
+    return task
+
+
 def _validate_seed(seed: Any) -> int:
     if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
         raise EnvConfigError(f"seed must be an integer, got {type(seed).__name__}")
@@ -391,6 +426,7 @@ class MinecraftEnv(gym.Env):
         transport: httpx.BaseTransport | None = None,
         seed: int | None = None,
         stage: str = "stationary",
+        task: str = DEFAULT_TASK,
         environ: Mapping[str, str] | None = None,
         default_file: str | os.PathLike[str] | None = None,
         client_id: str | None = None,
@@ -398,6 +434,7 @@ class MinecraftEnv(gym.Env):
         super().__init__()
         self.base_url = validate_base_url(base_url)
         self._stage_default = _validate_stage(stage)
+        self._task_default = _validate_task(task)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
             raise EnvConfigError("timeout must be a positive number of seconds")
         self.timeout_seconds = float(timeout)
@@ -439,6 +476,7 @@ class MinecraftEnv(gym.Env):
         self._episode_id: str | None = None
         self._last_step_id: int | None = 0
         self._episode_stage: str | None = None
+        self._episode_task: str | None = None
         self._episode_seed: int | None = None
         self._episode_finished = False
         self._last_transition_info: dict[str, Any] | None = None
@@ -451,6 +489,10 @@ class MinecraftEnv(gym.Env):
     @property
     def stage(self) -> str:
         return self._episode_stage or self._stage_default
+
+    @property
+    def task(self) -> str:
+        return self._episode_task or self._task_default
 
     @property
     def episode_id(self) -> str | None:
@@ -645,10 +687,16 @@ class MinecraftEnv(gym.Env):
             options = {}
         if not isinstance(options, Mapping):
             raise EnvConfigError("reset options must be a mapping")
-        unknown = set(options) - {"stage"}
+        unknown = set(options) - {"stage", "task"}
         if unknown:
             raise EnvConfigError(f"unsupported reset options: {', '.join(sorted(unknown))}")
-        stage = _validate_stage(options.get("stage", self._stage_default))
+        task = _validate_task(options.get("task", self._task_default))
+        if task == "duel":
+            stage = _validate_stage(options.get("stage", self._stage_default))
+        else:
+            if options.get("stage") is not None:
+                raise EnvConfigError("stage is only valid for the duel task")
+            stage = self._stage_default
 
         if seed is not None:
             episode_seed = _validate_seed(seed)
@@ -658,7 +706,9 @@ class MinecraftEnv(gym.Env):
         self.action_space.seed(episode_seed)
         self.observation_space.seed(episode_seed)
 
-        body = self._encode_body({"seed": episode_seed, "stage": stage})
+        body: dict[str, Any] = {"seed": episode_seed, "task": task}
+        if task == "duel":
+            body["stage"] = stage
         try:
             response = self._http.post(
                 "/reset", json=body, headers=self._headers(post=True)
@@ -698,6 +748,11 @@ class MinecraftEnv(gym.Env):
                 raise EnvProtocolError(
                     f"reset info.stage mismatch: requested {stage!r}, got {echoed_stage!r}"
                 )
+            echoed_task = info.get("task")
+            if echoed_task is not None and echoed_task != task:
+                raise EnvProtocolError(
+                    f"reset info.task mismatch: requested {task!r}, got {echoed_task!r}"
+                )
         except EnvProtocolError:
             # The bridge may already have started a different episode; the old
             # local identifiers can no longer be trusted.  Keep the env usable
@@ -705,6 +760,7 @@ class MinecraftEnv(gym.Env):
             self._episode_id = None
             self._last_step_id = 0
             self._episode_stage = None
+            self._episode_task = None
             self._episode_seed = None
             self._episode_finished = True
             self._last_transition_info = None
@@ -713,6 +769,7 @@ class MinecraftEnv(gym.Env):
         self._episode_id = episode_id
         self._last_step_id = 0
         self._episode_stage = stage
+        self._episode_task = task
         self._episode_seed = episode_seed
         self._episode_finished = False
         self._last_transition_info = None

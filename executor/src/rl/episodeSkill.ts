@@ -49,6 +49,8 @@ export type RlCommand =
       back?: boolean;
       left?: boolean;
       right?: boolean;
+      jump?: boolean;
+      sprint?: boolean;
     }
   | { id: number; kind: 'shield'; on: boolean }
   | { id: number; kind: 'attack'; targetId: number }
@@ -380,6 +382,8 @@ export class EpisodeChannel {
         if (command.back !== undefined) bot.setControlState?.('back', Boolean(command.back));
         if (command.left !== undefined) bot.setControlState?.('left', Boolean(command.left));
         if (command.right !== undefined) bot.setControlState?.('right', Boolean(command.right));
+        if (command.jump !== undefined) bot.setControlState?.('jump', Boolean(command.jump));
+        if (command.sprint !== undefined) bot.setControlState?.('sprint', Boolean(command.sprint));
         return { id: command.id, ok: true };
       }
       case 'shield': {

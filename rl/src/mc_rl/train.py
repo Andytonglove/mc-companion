@@ -54,9 +54,11 @@ from .artifacts import (
 )
 from .env import (
     ACTION_NVEC,
+    DEFAULT_TASK,
     FEATURE_NAMES,
     OBSERVATION_SIZE,
     PROTOCOL_VERSION,
+    TASKS,
     EnvConfigError,
     MinecraftEnv,
     validate_base_url,
@@ -97,6 +99,7 @@ class TrainConfig:
     learning_rate: float = 0.0003
     ent_coef: float = 0.01
     stage: str = DEFAULT_STAGE
+    task: str = DEFAULT_TASK
     device: str = "cpu"
     num_threads: int = 1
     seed: int = 42
@@ -132,7 +135,12 @@ class TrainConfig:
             raise EnvConfigError("ent_coef must be finite")
         if self.ent_coef < 0:
             raise EnvConfigError("ent_coef must be >= 0")
-        if self.stage not in _ALLOWED_STAGES:
+        if self.task not in TASKS:
+            raise EnvConfigError(f"task must be one of {TASKS}")
+        if self.task == "navigate":
+            if self.stage != DEFAULT_STAGE:
+                raise EnvConfigError("stage only applies to the duel task")
+        elif self.stage not in _ALLOWED_STAGES:
             raise EnvConfigError(f"stage must be one of {_ALLOWED_STAGES}")
         if self.device != "cpu":
             raise EnvConfigError(
@@ -152,7 +160,10 @@ class TrainConfig:
 class _RecorderStats:
     terminal_episodes: int = 0
     kills: int = 0
+    successes: int = 0
     deaths: int = 0
+    falls: int = 0
+    out_of_course: int = 0
     timeouts: int = 0
     out_of_arena: int = 0
     unconfirmed: int = 0
@@ -178,6 +189,7 @@ class BridgeEpisodeRecorder(gym.Wrapper):
         self._open = False
         self._episode_id: str | None = None
         self._stage = "stationary"
+        self._task = DEFAULT_TASK
         self._seed: int | None = None
         self._steps = 0
         self._return = 0.0
@@ -194,6 +206,7 @@ class BridgeEpisodeRecorder(gym.Wrapper):
         self._open = True
         self._episode_id = info.get("episodeId") or getattr(self.env, "episode_id", None)
         self._stage = info.get("stage") or getattr(self.env, "stage", "stationary")
+        self._task = info.get("task") or getattr(self.env, "task", DEFAULT_TASK)
         self._seed = info.get("seed", getattr(self.env, "episode_seed", None))
         self._steps = 0
         self._return = 0.0
@@ -231,7 +244,10 @@ class BridgeEpisodeRecorder(gym.Wrapper):
         info = dict(info or {})
         reason_value = info.get("reason", reason)
         kill_confirmed = info.get("killConfirmed") is True or reason_value == "kill"
+        success = info.get("success") is True or reason_value == "success"
         death = info.get("death") is True or reason_value == "death"
+        fell = reason_value == "fell"
+        out_of_course = reason_value == "out-of-course"
         out_of_arena = info.get("outOfArena") is True or reason_value == "out-of-arena"
         timeout = info.get("timeout") is True or reason_value == "timeout"
         unconfirmed = info.get("targetLost") is True or reason_value == "target-lost-unconfirmed"
@@ -240,8 +256,14 @@ class BridgeEpisodeRecorder(gym.Wrapper):
             self.stats.terminal_episodes += 1
             if kill_confirmed:
                 self.stats.kills += 1
+            elif success:
+                self.stats.successes += 1
             elif death:
                 self.stats.deaths += 1
+            elif fell:
+                self.stats.falls += 1
+            elif out_of_course:
+                self.stats.out_of_course += 1
             elif out_of_arena:
                 self.stats.out_of_arena += 1
             elif timeout:
@@ -258,6 +280,7 @@ class BridgeEpisodeRecorder(gym.Wrapper):
             "time": iso_now(),
             "episodeId": self._episode_id,
             "stage": self._stage,
+            "task": self._task,
             "seed": self._seed,
             "steps": self._steps,
             "controlTicks": self._control_ticks,
@@ -268,7 +291,10 @@ class BridgeEpisodeRecorder(gym.Wrapper):
             "fragment": not bool(complete),
             "reason": reason_value,
             "killConfirmed": bool(kill_confirmed),
+            "success": bool(success),
             "death": bool(death),
+            "fell": bool(fell),
+            "outOfCourse": bool(out_of_course),
             "outOfArena": bool(out_of_arena),
             "timeout": bool(timeout),
             "targetLostUnconfirmed": bool(unconfirmed),
@@ -494,6 +520,7 @@ def _env_factory(config: TrainConfig) -> MinecraftEnv:
         timeout=config.timeout,
         seed=config.seed,
         stage=config.stage,
+        task=config.task,
     )
 
 
@@ -549,6 +576,7 @@ def run_training(
         "protocolVersion": PROTOCOL_VERSION,
         "baseUrl": config.base_url,
         "runDir": str(run_dir),
+        "task": config.task,
         "stage": config.stage,
         "seed": config.seed,
         "totalTimesteps": config.total_timesteps,
@@ -789,6 +817,7 @@ def run_training(
         "finishedAt": iso_now(),
         "walltimeSeconds": round(finished_monotonic - started_monotonic, 6),
         "walltimeLimitSeconds": config.walltime_seconds,
+        "task": config.task,
         "stage": config.stage,
         "seed": config.seed,
         "device": config.device,
@@ -820,7 +849,10 @@ def run_training(
             "bridgeEpisodes": recorder_stats.terminal_episodes,
             "incompleteFragments": recorder_stats.incomplete_fragments,
             "kills": recorder_stats.kills,
+            "successes": recorder_stats.successes,
             "deaths": recorder_stats.deaths,
+            "falls": recorder_stats.falls,
+            "outOfCourse": recorder_stats.out_of_course,
             "timeouts": recorder_stats.timeouts,
             "outOfArena": recorder_stats.out_of_arena,
             "unconfirmed": recorder_stats.unconfirmed,
@@ -911,7 +943,7 @@ def run_training(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -B -m mc_rl.train",
-        description="PPO training against the isolated mc-rl-v1 bridge",
+        description="PPO training against the isolated mc-rl-v2 bridge (task-oriented)",
     )
     parser.add_argument("--base-url", default="http://127.0.0.1:8890")
     parser.add_argument("--run-dir", default="rl/runs/ppo")
@@ -920,6 +952,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--checkpoint-freq", type=int, default=256)
     parser.add_argument("--learning-rate", type=float, default=0.0003)
     parser.add_argument("--ent-coef", type=float, default=0.01)
+    parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default=DEFAULT_STAGE)
     parser.add_argument("--device", default="cpu", choices=("cpu",))
     parser.add_argument("--num-threads", type=int, default=1)
@@ -948,6 +981,7 @@ def main(argv: list[str] | None = None) -> int:
         checkpoint_freq=args.checkpoint_freq,
         learning_rate=args.learning_rate,
         ent_coef=args.ent_coef,
+        task=args.task,
         stage=args.stage,
         device=args.device,
         num_threads=args.num_threads,

@@ -25,6 +25,7 @@ from gymnasium import spaces  # noqa: E402
 from mc_rl.env import (  # noqa: E402
     ACTION_NVEC,
     FEATURE_NAMES,
+    OBSERVATION_SIZE,
     PROTOCOL_VERSION,
     MinecraftEnv,
 )
@@ -37,11 +38,15 @@ def valid_health() -> dict[str, Any]:
         "protocolVersion": PROTOCOL_VERSION,
         "ready": True,
         "fullReady": True,
-        "observationSize": 32,
+        "observationSize": OBSERVATION_SIZE,
         "actionNvec": list(ACTION_NVEC),
         "actionTicks": 4,
         "actionTickMode": "hold-minimum-variable-step",
         "featureNames": list(FEATURE_NAMES),
+        "tasks": [
+            {"id": "duel", "stages": ["stationary", "pursuit"]},
+            {"id": "navigate", "stages": []},
+        ],
         "ownerActive": False,
         "server": {"host": "127.0.0.1", "gamePort": 25567, "rconPort": 25576},
         "isolated": True,
@@ -50,7 +55,7 @@ def valid_health() -> dict[str, Any]:
 
 
 def zero_obs(step: int = 0) -> np.ndarray:
-    obs = np.zeros(32, dtype=np.float32)
+    obs = np.zeros(OBSERVATION_SIZE, dtype=np.float32)
     obs[0] = 1.0
     obs[1] = 1.0
     obs[2] = min(0.9, 0.1 + 0.01 * step)
@@ -97,6 +102,7 @@ class FakeBridge:
         self.step_id = 0
         self.last_seed: int | None = None
         self.last_stage: str | None = None
+        self.last_task: str | None = None
         self.terminal_duplicate_receipts = 0
 
     # ------------------------------------------------------------------ handler
@@ -156,6 +162,7 @@ class FakeBridge:
             return httpx.Response(400, json={"error": "bad body"})
         self.last_seed = body.get("seed")
         self.last_stage = body.get("stage")
+        self.last_task = body.get("task")
         self.episode_counter += 1
         self.episode_id = f"ep-{self.episode_counter}"
         self.step_id = 0
@@ -163,6 +170,7 @@ class FakeBridge:
             "episodeId": self.episode_id,
             "stepId": 0,
             "stage": self.last_stage,
+            "task": self.last_task,
             "seed": self.last_seed,
         }
         if self.reset_raw is not None:
@@ -250,7 +258,7 @@ class FakeBridge:
         if body.get("stepId") != expected:
             return httpx.Response(409, json={"error": "bad stepId"})
         action = body.get("action")
-        if not isinstance(action, list) or len(action) != 6:
+        if not isinstance(action, list) or len(action) != len(ACTION_NVEC):
             return httpx.Response(400, json={"error": "bad action"})
         self.step_id = expected
         terminated = self.step_id >= self.terminal_at
@@ -308,7 +316,9 @@ class FakeRLEnv(gym.Env):
         close_error: bool = False,
     ) -> None:
         super().__init__()
-        self.observation_space = spaces.Box(-1.0, 1.0, (32,), dtype=np.float32)
+        self.observation_space = spaces.Box(
+            -1.0, 1.0, (OBSERVATION_SIZE,), dtype=np.float32
+        )
         self.action_space = spaces.MultiDiscrete(
             np.asarray(ACTION_NVEC, dtype=np.int64), dtype=np.int64
         )
@@ -354,7 +364,7 @@ class FakeRLEnv(gym.Env):
 
     def step(self, action):
         raw = np.asarray(action)
-        if raw.shape != (6,) or not np.issubdtype(raw.dtype, np.integer):
+        if raw.shape != (len(ACTION_NVEC),) or not np.issubdtype(raw.dtype, np.integer):
             raise AssertionError(f"FakeRLEnv received invalid action {action!r}")
         if np.any(raw < 0) or np.any(raw >= np.asarray(ACTION_NVEC)):
             raise AssertionError(f"FakeRLEnv received out-of-range action {action!r}")
@@ -415,7 +425,9 @@ class FakeModel:
     """Minimal stand-in for PPO used by evaluate tests."""
 
     def __init__(self, action: list[int] | None = None) -> None:
-        self.action = np.asarray(action or [1, 0, 3, 0, 1, 0], dtype=np.int64)
+        self.action = np.asarray(
+            action or [1, 0, 3, 0, 1, 0, 0, 0], dtype=np.int64
+        )
         self.predict_calls: list[dict[str, Any]] = []
 
     def predict(self, observation, deterministic: bool = False, **kwargs: Any):
@@ -457,7 +469,7 @@ def build_bc_dataset(
             obs[3] = 0.04 if step % 3 else -0.04
             obs[7] = 0.99 if step % 4 == 0 else 0.1
             obs[8] = 1.0
-            action = np.zeros(6, dtype=np.int64)
+            action = np.zeros(len(ACTION_NVEC), dtype=np.int64)
             action[0] = 1 if obs[2] > 0.2 else 0
             action[2] = 3 if obs[3] > 0 else 1
             action[3] = 2 if step % 2 else 1

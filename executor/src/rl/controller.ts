@@ -28,6 +28,7 @@
  *  - the HTTP owner has no TTL and a failed reset can leave it held.
  */
 import type { Bot } from 'mineflayer';
+import { Vec3 } from 'vec3';
 import type { SchedulerPort, SubmitOutcome, TaskSubmission } from '../core/types.js';
 import { PRIORITY } from '../core/types.js';
 import {
@@ -37,9 +38,31 @@ import {
   RL_FEATURE_NAMES,
   RL_OBSERVATION_SIZE,
   RL_PROTOCOL_VERSION,
+  RL_TASK_INFO,
   validateAction,
+  type RlTask,
   type RlStage,
 } from './contract.js';
+import {
+  NAV_FALL_Y,
+  NAV_GOAL_RADIUS,
+  NAV_MAX_TICKS,
+  NAV_MAX_WALL_MS,
+  NAV_OUT_LIMIT_X,
+  NAV_OUT_LIMIT_Z,
+  NAV_MAX_Y,
+  NAV_REWARD,
+  NAV_SUCCESS_Y_MAX,
+  NAV_SUCCESS_Y_MIN,
+  buildNavCourse,
+  isNavFallen,
+  isNavGoalReached,
+  isNavOutOfCourse,
+  navDistance,
+  navHorizontalDistance,
+  type NavCourse,
+  type NavPoint,
+} from './navigate.js';
 import {
   EpisodeChannel,
   RL_EPISODE_SKILL_ID,
@@ -137,6 +160,7 @@ export class RlBadRequestError extends RlRequestError {
 export interface ResetRequest {
   seed?: number;
   stage?: RlStage;
+  task?: RlTask;
   clientId: string;
 }
 
@@ -150,6 +174,7 @@ export interface StepRequest {
 export interface RlInfo {
   episodeId: string;
   stepId: number;
+  task: RlTask;
   stage: RlStage;
   seed: number;
   rewardComponents: Record<string, number>;
@@ -165,6 +190,10 @@ export interface RlInfo {
   targetHealth: number;
   outOfArena: boolean;
   invalidAttack: boolean;
+  /** navigate only: body stands on the goal pad (reason === 'success'). */
+  success: boolean;
+  /** navigate only: horizontal distance to the goal; 0 for duel. */
+  goalDistance: number;
 }
 
 export interface RlResetResponse {
@@ -189,6 +218,13 @@ export interface RlHealth {
   actionTicks: number;
   actionTickMode: string;
   featureNames: readonly string[];
+  tasks: readonly {
+    id: string;
+    stages: readonly string[];
+    observationSize: number;
+    actionNvec: readonly number[];
+    featureNames: readonly string[];
+  }[];
   ownerActive: boolean;
   server: { host: string; port: number };
   isolated: boolean;
@@ -199,6 +235,7 @@ export interface RlJournalRecord {
   episodeId: string;
   stepId: number;
   seed: number;
+  task: RlTask;
   stage: RlStage;
   reward: number;
   terminated: boolean;
@@ -217,6 +254,7 @@ interface EpisodeState {
   episodeId: string;
   serial: number;
   seed: number;
+  task: RlTask;
   stage: RlStage;
   clientId: string;
   taskId: string;
@@ -225,6 +263,13 @@ interface EpisodeState {
   targetEntityId: number;
   targetHeight: number;
   targetLastPos: TargetSnapshot;
+  /** navigate only: deterministic goal and course for this episode. */
+  goal: NavPoint | null;
+  course: NavCourse | null;
+  initialGoalDistance: number;
+  prevGoalDistance: number;
+  success: boolean;
+  fell: boolean;
   stepId: number;
   episodeTicks: number;
   startedAt: number;
@@ -395,6 +440,8 @@ export class RlEpisodeController {
   private diedSinceReset = false;
   /** The training arena is prepared once per bridge process (spec 10.1). */
   private arenaPrepared = false;
+  /** Which task's static geometry is currently built into the arena. */
+  private preparedTask: RlTask | null = null;
   private readonly journal: RlJournalRecord[] = [];
   private readonly journalIds = new Set<string>();
   private readonly unsubscribers: Array<() => void> = [];
@@ -462,8 +509,36 @@ export class RlEpisodeController {
     this.arenaPrepared = true;
   }
 
+  /**
+   * Ensures the static arena matches the requested task, then rebuilds the
+   * deterministic navigation course for this seed. Switching tasks re-runs the
+   * common preparation, which clears the previous task's geometry.
+   */
+  private async ensureArena(task: RlTask, seed: number): Promise<void> {
+    if (!this.arenaPrepared || this.preparedTask !== task) {
+      await this.prepareArena();
+      this.preparedTask = task;
+    }
+    if (task !== 'navigate') return;
+    const course = buildNavCourse(seed);
+    for (const command of course.commands) {
+      await this.rcon(command);
+    }
+    await this.waitTicks(2);
+    for (const x of [-10, 9]) {
+      const support = await this.rcon(`execute if block ${x} 79 0 minecraft:stone`);
+      if (!support.includes('Test passed')) {
+        throw new RlUnavailableError(`navigation course support missing at x=${x}`);
+      }
+    }
+  }
+
   async reset(req: ResetRequest): Promise<RlResetResponse> {
     return this.withMutation(async () => {
+      // A navigation fall (or any death) can leave the body dead before the
+      // readiness check; explicit respawn is the only accepted recovery and
+      // must run before `readiness()` rejects the reset with 503.
+      await this.ensureAlive();
       const readiness = this.readiness();
       if (!readiness.ready) throw new RlUnavailableError(readiness.reason ?? 'rl bridge not ready');
       if (this.ownerClientId && this.ownerClientId !== req.clientId) {
@@ -475,13 +550,15 @@ export class RlEpisodeController {
 
       await this.stopEpisode('reset');
       this.cache = null;
-      if (!this.arenaPrepared) {
-        await this.prepareArena();
-      }
 
       const seed = req.seed ?? 42;
-      const stage: RlStage = req.stage ?? 'stationary';
+      const task: RlTask = req.task ?? 'duel';
+      const stage: RlStage = task === 'navigate' ? 'stationary' : (req.stage ?? 'stationary');
       if (!Number.isSafeInteger(seed) || seed < 0) throw new RlBadRequestError('seed must be a non-negative safe integer');
+      await this.ensureArena(task, seed);
+      if (task === 'navigate') {
+        return this.resetNavigate(seed, req.clientId);
+      }
       const spawn = lcgSpawn(seed);
 
       // 1) Kill only RL-tagged targets and arena items; never touch the rest of
@@ -567,6 +644,7 @@ export class RlEpisodeController {
         episodeId,
         serial,
         seed,
+        task: 'duel',
         stage,
         clientId: req.clientId,
         taskId,
@@ -575,6 +653,12 @@ export class RlEpisodeController {
         targetEntityId: target.id,
         targetHeight: finiteOr(target.height, 1.8),
         targetLastPos: { x: spawn.x, y: 80, z: spawn.z },
+        goal: null,
+        course: null,
+        initialGoalDistance: 0,
+        prevGoalDistance: 0,
+        success: false,
+        fell: false,
         stepId: 0,
         episodeTicks: 0,
         startedAt: this.now(),
@@ -597,41 +681,7 @@ export class RlEpisodeController {
         controlTicks: 0,
       };
       this.episode = episode;
-      registerPendingEpisodeChannel(channel);
-      const submission: TaskSubmission = {
-        taskId,
-        skillId: RL_EPISODE_SKILL_ID,
-        params: {},
-        priority: PRIORITY.Plan,
-        origin: 'rl',
-        sessionId: this.safeSessionId(),
-        intentRevision: this.safeIntentRevision(),
-      };
-      let outcome: SubmitOutcome;
-      try {
-        outcome = this.deps.scheduler.submit(submission);
-      } catch (err) {
-        outcome = { accepted: false, status: 'unavailable', reasons: [this.errorText(err)] };
-      }
-      if (!outcome.accepted) {
-        discardPendingEpisodeChannel(episodeId);
-        this.episode = null;
-        throw new RlConflictError('body ownership not acquired', outcome.reasons);
-      }
-      try {
-        await channel.waitReady(this.ownershipTimeoutMs);
-        if (!channel.isReady() || channel.isClosed()) throw new Error('episode skill did not claim the channel');
-      } catch (err) {
-        discardPendingEpisodeChannel(episodeId);
-        this.episode = null;
-        try {
-          this.deps.scheduler.cancel({ taskId, reason: 'rl-reset-ownership-timeout' });
-        } catch {
-          // ignore
-        }
-        releaseRlBody(this.bot);
-        throw new RlUnavailableError(`body ownership not acquired: ${this.errorText(err)}`);
-      }
+      await this.acquireBody(episode);
 
       this.diedSinceReset = false;
       const distance = this.distanceToTarget(episode);
@@ -655,6 +705,143 @@ export class RlEpisodeController {
       });
       return { observation, info };
     });
+  }
+
+  /**
+   * Navigation reset: the seeded course was rebuilt in `ensureArena`; this only
+   * places the body on the start pad and takes body ownership (no target, no
+   * kit). The goal, course and initial distance are part of the episode state.
+   */
+  private async resetNavigate(seed: number, clientId: string): Promise<RlResetResponse> {
+    const course = buildNavCourse(seed);
+    const { start, goal } = course;
+
+    await this.rcon(`kill @e[tag=mc_rl_target]`);
+    await this.rcon(`kill @e[type=minecraft:item,x=-12,y=79,z=-12,dx=24,dy=5,dz=24]`);
+
+    await this.ensureAlive();
+
+    await this.rcon(`effect clear ${this.playerName}`);
+    await this.rcon(`gamemode survival ${this.playerName}`);
+    await this.rcon(`clear ${this.playerName}`);
+    await this.rcon(`tp ${this.playerName} ${start.x} ${start.y} ${start.z}`);
+    await this.rcon(`effect give ${this.playerName} minecraft:instant_health 1 10 true`);
+    await this.rcon(`effect give ${this.playerName} minecraft:saturation 1 10 true`);
+    await this.waitTicks(2);
+    await this.waitForTeleportTo(start, 1.6);
+
+    const botPos = this.botPosition();
+    const yaw = Math.atan2(-(goal.x - botPos.x), -(goal.z - botPos.z));
+    await aimBody(this.bot, yaw, 0);
+    await this.waitTicks(1);
+
+    const selfHealthAfterSetup = Math.max(0, finiteOr((this.bot as any).health, 0));
+    const serial = ++this.serial;
+    const episodeId = `rl-${serial}-${seed}`;
+    const taskId = `rl-task-${serial}-${seed}`;
+    const channel = new EpisodeChannel(episodeId);
+    const distance = navDistance(this.botPosition(), goal);
+    const episode: EpisodeState = {
+      episodeId,
+      serial,
+      seed,
+      task: 'navigate',
+      stage: 'stationary',
+      clientId,
+      taskId,
+      channel,
+      targetUuid: '',
+      targetEntityId: -1,
+      targetHeight: 0,
+      targetLastPos: { x: goal.x, y: goal.y, z: goal.z },
+      goal,
+      course,
+      initialGoalDistance: distance,
+      prevGoalDistance: distance,
+      success: false,
+      fell: false,
+      stepId: 0,
+      episodeTicks: 0,
+      startedAt: this.now(),
+      lastAttackTick: 0,
+      lastLegalAttackTick: -1000,
+      attackedTarget: false,
+      targetDead: false,
+      targetGone: false,
+      killConfirmed: false,
+      selfHealth: selfHealthAfterSetup,
+      targetHealth: 0,
+      lastSelfDamage: 0,
+      lastTargetDamage: 0,
+      oldDistance: 0,
+      died: false,
+      outOfArena: false,
+      terminal: false,
+      terminalReason: null,
+      shieldActive: false,
+      controlTicks: 0,
+    };
+    this.episode = episode;
+    await this.acquireBody(episode);
+    this.diedSinceReset = false;
+
+    const observation = this.buildObservation(episode);
+    const info = this.buildInfo(episode, {
+      rewardComponents: this.zeroComponents(),
+      controlTicks: 0,
+      terminated: false,
+      truncated: false,
+      reason: null,
+    });
+    this.log('rl navigate reset complete', {
+      episodeId,
+      seed,
+      goalX: goal.x,
+      goalZ: goal.z,
+      startX: start.x,
+      startZ: start.z,
+    });
+    return { observation, info };
+  }
+
+  /** Registers the episode channel, submits the body-owning task and waits. */
+  private async acquireBody(episode: EpisodeState): Promise<void> {
+    const { channel, episodeId, taskId } = episode;
+    registerPendingEpisodeChannel(channel);
+    const submission: TaskSubmission = {
+      taskId,
+      skillId: RL_EPISODE_SKILL_ID,
+      params: {},
+      priority: PRIORITY.Plan,
+      origin: 'rl',
+      sessionId: this.safeSessionId(),
+      intentRevision: this.safeIntentRevision(),
+    };
+    let outcome: SubmitOutcome;
+    try {
+      outcome = this.deps.scheduler.submit(submission);
+    } catch (err) {
+      outcome = { accepted: false, status: 'unavailable', reasons: [this.errorText(err)] };
+    }
+    if (!outcome.accepted) {
+      discardPendingEpisodeChannel(episodeId);
+      this.episode = null;
+      throw new RlConflictError('body ownership not acquired', outcome.reasons);
+    }
+    try {
+      await channel.waitReady(this.ownershipTimeoutMs);
+      if (!channel.isReady() || channel.isClosed()) throw new Error('episode skill did not claim the channel');
+    } catch (err) {
+      discardPendingEpisodeChannel(episodeId);
+      this.episode = null;
+      try {
+        this.deps.scheduler.cancel({ taskId, reason: 'rl-reset-ownership-timeout' });
+      } catch {
+        // ignore
+      }
+      releaseRlBody(this.bot);
+      throw new RlUnavailableError(`body ownership not acquired: ${this.errorText(err)}`);
+    }
   }
 
   async step(req: StepRequest): Promise<RlStepResponse> {
@@ -685,7 +872,10 @@ export class RlEpisodeController {
       }
       if (episode.terminal) throw new RlConflictError('episode already terminated');
 
-      const response = await this.runStep(episode, req.stepId, value);
+      const response =
+        episode.task === 'navigate'
+          ? await this.runNavigateStep(episode, req.stepId, value)
+          : await this.runDuelStep(episode, req.stepId, value);
       this.cache = { episodeId: episode.episodeId, stepId: req.stepId, actionKey: key, response };
       if (response.terminated || response.truncated) {
         this.recordJournal(response, episode);
@@ -718,6 +908,13 @@ export class RlEpisodeController {
       actionTicks: RL_ACTION_TICKS,
       actionTickMode: RL_ACTION_TICK_MODE,
       featureNames: [...RL_FEATURE_NAMES],
+      tasks: RL_TASK_INFO.map((task) => ({
+        id: task.id,
+        stages: [...task.stages],
+        observationSize: task.observationSize,
+        actionNvec: [...task.actionNvec],
+        featureNames: [...task.featureNames],
+      })),
       ownerActive: this.ownerClientId !== null,
       server: this.deps.server ?? { host: RL_TRAINING_SERVER.host, port: RL_TRAINING_SERVER.port },
       isolated: true,
@@ -749,8 +946,17 @@ export class RlEpisodeController {
   // Step execution
   // -------------------------------------------------------------------------
 
-  private async runStep(episode: EpisodeState, stepId: number, action: number[]): Promise<RlStepResponse> {
-    const [forwardHead = 0, strafeHead = 0, yawHead = 0, pitchHead = 0, attackHead = 0, shieldHead = 0] = action;
+  private async runDuelStep(episode: EpisodeState, stepId: number, action: number[]): Promise<RlStepResponse> {
+    const [
+      forwardHead = 0,
+      strafeHead = 0,
+      yawHead = 0,
+      pitchHead = 0,
+      attackHead = 0,
+      shieldHead = 0,
+      jumpHead = 0,
+      sprintHead = 0,
+    ] = action;
     const yawOptions = [0, -15, -5, 5, 15];
     const pitchOptions = [0, -10, 10];
     const yawDeltaDeg = yawOptions[yawHead] ?? 0;
@@ -784,6 +990,8 @@ export class RlEpisodeController {
         back: forwardHead === 2,
         left: strafeHead === 1,
         right: strafeHead === 2,
+        jump: jumpHead === 1,
+        sprint: sprintHead === 1,
       });
       if (shielding) {
         await this.send(channel, { kind: 'shield', on: true });
@@ -961,6 +1169,143 @@ export class RlEpisodeController {
     return response;
   }
 
+  /**
+   * Navigation step: hold movement/jump/sprint for one minimum step, then score
+   * progress toward the goal. Success > fall/death > out-of-course > timeout.
+   */
+  private async runNavigateStep(
+    episode: EpisodeState,
+    stepId: number,
+    action: number[],
+  ): Promise<RlStepResponse> {
+    const goal = episode.goal;
+    if (!goal) throw new RlUnavailableError('navigation episode has no goal');
+    const forwardHead = action[0] ?? 0;
+    const strafeHead = action[1] ?? 0;
+    const yawHead = action[2] ?? 0;
+    const pitchHead = action[3] ?? 0;
+    const jumpHead = action[6] ?? 0;
+    const sprintHead = action[7] ?? 0;
+    const yawOptions = [0, -15, -5, 5, 15];
+    const pitchOptions = [0, -10, 10];
+    const yawDeltaDeg = yawOptions[yawHead] ?? 0;
+    const pitchDeltaDeg = pitchOptions[pitchHead] ?? 0;
+
+    const channel = episode.channel;
+    if (channel.isClosed()) throw new RlConflictError('episode body ownership is gone');
+
+    const selfAtStart = this.currentSelfHealth(episode);
+    const oldDistance = navDistance(this.botPosition(), goal);
+    episode.controlTicks = 0;
+    this.actionIssued = false;
+    episode.shieldActive = false;
+
+    let controlTicks = 0;
+    try {
+      await this.send(channel, { kind: 'controls', clear: true });
+      await this.send(channel, { kind: 'look', yawDeltaDeg, pitchDeltaDeg });
+      await this.send(channel, {
+        kind: 'controls',
+        forward: forwardHead === 1,
+        back: forwardHead === 2,
+        left: strafeHead === 1,
+        right: strafeHead === 2,
+        jump: jumpHead === 1,
+        sprint: sprintHead === 1,
+      });
+      const tickBefore = this.tick();
+      const wait = await this.send(
+        channel,
+        { kind: 'waitTicks', ticks: RL_ACTION_TICKS },
+        5000,
+      );
+      const tickAfter = this.tick();
+      controlTicks = Math.max(0, tickAfter - tickBefore, wait.controlTicks ?? 0);
+      episode.episodeTicks += Math.max(RL_ACTION_TICKS, controlTicks);
+      episode.controlTicks = controlTicks;
+    } catch (err) {
+      this.releaseEpisodeBody(episode, 'control-error');
+      throw new RlTransportError(`rl step control failure: ${this.errorText(err)}`);
+    } finally {
+      try {
+        await channel.request({ kind: 'controls', clear: true }, 1000);
+      } catch {
+        // ignore
+      }
+    }
+
+    const pos = this.botPosition();
+    const distance = navDistance(pos, goal);
+    const horizontal = navHorizontalDistance(pos, goal);
+    const success = isNavGoalReached(pos, goal);
+    const newSelfHealth = Math.max(0, finiteOr((this.bot as any).health, episode.selfHealth));
+    const died = episode.died || newSelfHealth <= 0;
+    const fell = isNavFallen(pos);
+    const outOfCourse = !fell && isNavOutOfCourse(pos);
+    const wallMs = this.now() - episode.startedAt;
+    const timeout = episode.episodeTicks >= NAV_MAX_TICKS || wallMs > NAV_MAX_WALL_MS;
+    const progress = episode.prevGoalDistance - distance;
+
+    const rewardComponents: Record<string, number> = {
+      progress: NAV_REWARD.progressWeight * progress,
+      timeCost: -NAV_REWARD.timePenalty,
+      success: success ? NAV_REWARD.success : 0,
+      fell: fell ? NAV_REWARD.fell : 0,
+      outOfCourse: outOfCourse ? NAV_REWARD.outOfCourse : 0,
+      timeout: timeout && !success ? NAV_REWARD.timeout : 0,
+    };
+    const reward = Object.values(rewardComponents).reduce((sum, value) => sum + value, 0);
+    rewardComponents.total = reward;
+
+    episode.selfHealth = newSelfHealth;
+    episode.lastSelfDamage = Math.max(0, selfAtStart - newSelfHealth);
+    episode.lastTargetDamage = 0;
+    episode.prevGoalDistance = distance;
+    episode.oldDistance = distance;
+    episode.stepId = stepId;
+    episode.outOfArena = outOfCourse;
+    episode.fell = fell;
+    episode.success = success;
+
+    let terminated = false;
+    let truncated = false;
+    let reason: string | null = null;
+    if (success) {
+      terminated = true;
+      reason = 'success';
+    } else if (fell || died) {
+      terminated = true;
+      reason = fell ? 'fell' : 'death';
+    } else if (outOfCourse) {
+      terminated = true;
+      reason = 'out-of-course';
+    } else if (timeout) {
+      truncated = true;
+      reason = 'timeout';
+    }
+
+    if (terminated || truncated) {
+      episode.terminal = true;
+      episode.terminalReason = reason;
+    }
+
+    const observation = this.buildObservation(episode);
+    const info = this.buildInfo(episode, {
+      rewardComponents,
+      controlTicks,
+      terminated,
+      truncated,
+      reason,
+      goalDistance: horizontal,
+    });
+    const response: RlStepResponse = { observation, reward, terminated, truncated, info };
+
+    if (terminated || truncated) {
+      this.releaseEpisodeBody(episode, `terminal-${reason ?? 'end'}`);
+    }
+    return response;
+  }
+
   /** Sends one body command and treats an unacknowledged command as fatal. */
   private async send(
     channel: EpisodeChannel,
@@ -983,11 +1328,13 @@ export class RlEpisodeController {
       truncated: boolean;
       reason: string | null;
       invalidAttack?: boolean;
+      goalDistance?: number;
     },
   ): RlInfo {
     return {
       episodeId: episode.episodeId,
       stepId: episode.stepId,
+      task: episode.task,
       stage: episode.stage,
       seed: episode.seed,
       rewardComponents: overrides.rewardComponents,
@@ -1003,6 +1350,10 @@ export class RlEpisodeController {
       targetHealth: episode.targetHealth,
       outOfArena: episode.outOfArena,
       invalidAttack: overrides.invalidAttack === true,
+      success: episode.success,
+      goalDistance:
+        overrides.goalDistance ??
+        (episode.goal ? navHorizontalDistance(this.botPosition(), episode.goal) : 0),
     };
   }
 
@@ -1016,6 +1367,10 @@ export class RlEpisodeController {
       timeCost: 0,
       timeout: 0,
       distanceShaping: 0,
+      progress: 0,
+      success: 0,
+      fell: 0,
+      outOfCourse: 0,
       total: 0,
     };
   }
@@ -1025,6 +1380,11 @@ export class RlEpisodeController {
   // -------------------------------------------------------------------------
 
   private buildObservation(episode: EpisodeState): number[] {
+    if (episode.task === 'navigate') return this.buildNavigateObservation(episode);
+    return this.buildDuelObservation(episode);
+  }
+
+  private buildDuelObservation(episode: EpisodeState): number[] {
     const bot: any = this.bot;
     const selfPos = this.botPosition();
     const targetEntity = this.targetEntity(episode);
@@ -1114,7 +1474,166 @@ export class RlEpisodeController {
       inAttackRange ? 1 : 0,
       hasWeapon ? 1 : 0,
     ];
-    return features.map((value) => {
+    const extras = this.buildTaskExtras(episode, selfPos, yaw, forward, right, velocity);
+    return this.finalizeFeatures([...features, ...extras]);
+  }
+
+  private buildNavigateObservation(episode: EpisodeState): number[] {
+    const goal = episode.goal;
+    if (!goal) throw new RlUnavailableError('navigation episode has no goal');
+    const bot: any = this.bot;
+    const selfPos = this.botPosition();
+    const dx = goal.x - selfPos.x;
+    const dy = goal.y + 0.5 - selfPos.y;
+    const dz = goal.z - selfPos.z;
+    const d = Math.hypot(dx, dy, dz);
+    const yaw = finiteOr(bot.entity?.yaw, 0);
+    const pitch = finiteOr(bot.entity?.pitch, 0);
+    const yawError = wrapPi(Math.atan2(-dx, -dz) - yaw);
+    const forward = { x: -Math.sin(yaw), y: 0, z: -Math.cos(yaw) };
+    const right = { x: -Math.cos(yaw), y: 0, z: Math.sin(yaw) };
+    const velocity = {
+      x: finiteOr(bot.entity?.velocity?.x, 0),
+      y: finiteOr(bot.entity?.velocity?.y, 0),
+      z: finiteOr(bot.entity?.velocity?.z, 0),
+    };
+    const dot = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): number =>
+      a.x * b.x + a.y * b.y + a.z * b.z;
+    const edges = {
+      forward: this.groundAt(selfPos.x + forward.x * 0.5, selfPos.y - 0.5, selfPos.z + forward.z * 0.5),
+      back: this.groundAt(selfPos.x - forward.x * 0.5, selfPos.y - 0.5, selfPos.z - forward.z * 0.5),
+      left: this.groundAt(selfPos.x - right.x * 0.5, selfPos.y - 0.5, selfPos.z - right.z * 0.5),
+      right: this.groundAt(selfPos.x + right.x * 0.5, selfPos.y - 0.5, selfPos.z + right.z * 0.5),
+    };
+    const frontBlocked = this.solidAt(
+      selfPos.x + forward.x * 0.6,
+      selfPos.y + 0.5,
+      selfPos.z + forward.z * 0.6,
+    );
+
+    const base = [
+      episode.selfHealth / 20,
+      0,
+      d / 24,
+      yawError / Math.PI,
+      -pitch / (Math.PI / 2),
+      Math.sin(yawError),
+      Math.cos(yawError),
+      0,
+      1,
+      bot.entity?.onGround === false ? 0 : 1,
+      dot(velocity, forward) / 0.6,
+      dot(velocity, right) / 0.6,
+      velocity.y / 0.6,
+      0,
+      0,
+      1,
+      0,
+      0,
+      Math.max(0, 1 - episode.episodeTicks / NAV_MAX_TICKS),
+      edges.forward ? 1 : 0,
+      edges.back ? 1 : 0,
+      edges.left ? 1 : 0,
+      edges.right ? 1 : 0,
+      frontBlocked ? 1 : 0,
+      dx / 12,
+      dz / 12,
+      dy / 4,
+      0,
+      0,
+      0,
+      0,
+      0,
+    ];
+    const extras = this.buildTaskExtras(episode, selfPos, yaw, forward, right, velocity);
+    return this.finalizeFeatures([...base, ...extras]);
+  }
+
+  /** The 16 task extras (indices 32..47); zeroed for duel. */
+  private buildTaskExtras(
+    episode: EpisodeState,
+    selfPos: { x: number; y: number; z: number },
+    yaw: number,
+    forward: { x: number; y: number; z: number },
+    right: { x: number; y: number; z: number },
+    velocity: { x: number; y: number; z: number },
+  ): number[] {
+    const bot: any = this.bot;
+    const onGround = bot.entity?.onGround !== false;
+    const sprintActive = bot.controlState?.sprint === true;
+    const jumpReady = onGround && !this.solidAt(selfPos.x, selfPos.y + 1.9, selfPos.z);
+    const goal = episode.goal;
+    if (!goal) {
+      const extras: number[] = new Array(16).fill(0);
+      extras[13] = jumpReady ? 1 : 0;
+      extras[14] = sprintActive ? 1 : 0;
+      return extras;
+    }
+    const dx = goal.x - selfPos.x;
+    const dy = goal.y + 0.5 - selfPos.y;
+    const dz = goal.z - selfPos.z;
+    const d = Math.hypot(dx, dy, dz);
+    const horizontal = Math.hypot(dx, dz);
+    const yawError = wrapPi(Math.atan2(-dx, -dz) - yaw);
+    const goalForward = (dx * forward.x + dz * forward.z) / 16;
+    const goalRight = (dx * right.x + dz * right.z) / 16;
+    const goalDirX = horizontal > 1e-6 ? dx / horizontal : 0;
+    const goalDirZ = horizontal > 1e-6 ? dz / horizontal : 0;
+    const goalVelocityAlign = (velocity.x * goalDirX + velocity.z * goalDirZ) / 0.6;
+    const gapAhead = !this.solidAt(
+      selfPos.x + forward.x * 1.5,
+      selfPos.y - 0.5,
+      selfPos.z + forward.z * 1.5,
+    );
+    const headBlocked = this.solidAt(
+      selfPos.x + forward.x * 0.6,
+      selfPos.y + 1.1,
+      selfPos.z + forward.z * 0.6,
+    );
+    const wallAhead = this.solidAt(
+      selfPos.x + forward.x * 1.5,
+      selfPos.y + 0.5,
+      selfPos.z + forward.z * 1.5,
+    );
+    const solidLeft = this.solidAt(
+      selfPos.x - right.x * 0.9,
+      selfPos.y + 0.5,
+      selfPos.z - right.z * 0.9,
+    );
+    const solidRight = this.solidAt(
+      selfPos.x + right.x * 0.9,
+      selfPos.y + 0.5,
+      selfPos.z + right.z * 0.9,
+    );
+    const progress =
+      episode.initialGoalDistance > 1e-6 ? clamp(1 - d / episode.initialGoalDistance, 0, 1) : 0;
+    return [
+      goalForward,
+      goalRight,
+      dy / 8,
+      d / 24,
+      Math.sin(yawError),
+      Math.cos(yawError),
+      gapAhead ? 1 : 0,
+      headBlocked ? 1 : 0,
+      wallAhead ? 1 : 0,
+      solidLeft ? 1 : 0,
+      solidRight ? 1 : 0,
+      goalVelocityAlign,
+      episode.task === 'navigate' ? 1 : 0,
+      jumpReady ? 1 : 0,
+      sprintActive ? 1 : 0,
+      progress,
+    ];
+  }
+
+  private finalizeFeatures(values: number[]): number[] {
+    if (values.length !== RL_OBSERVATION_SIZE) {
+      throw new RlUnavailableError(
+        `observation has ${values.length} features, expected ${RL_OBSERVATION_SIZE}`,
+      );
+    }
+    return values.map((value) => {
       if (!Number.isFinite(value)) return 0;
       return clamp(value, -1, 1);
     });
@@ -1155,11 +1674,11 @@ export class RlEpisodeController {
 
   private solidAt(x: number, y: number, z: number): boolean {
     try {
-      const block = (this.bot as any).blockAt?.({
-        x: Math.floor(x),
-        y: Math.floor(y),
-        z: Math.floor(z),
-      });
+      // mineflayer's blockAt() calls pos.floored(); a plain object throws and
+      // the old catch would silently turn every terrain probe into "air".
+      const block = (this.bot as any).blockAt?.(
+        new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+      );
       return block?.boundingBox === 'block';
     } catch {
       return false;
@@ -1263,12 +1782,32 @@ export class RlEpisodeController {
   }
 
   private async waitForTeleport(): Promise<void> {
+    await this.waitForTeleportTo({ x: 0.5, y: 80, z: 0.5 }, 1.5);
+  }
+
+  private async waitForTeleportTo(point: { x: number; y: number; z: number }, tolerance: number): Promise<void> {
     const deadline = this.now() + 3000;
     for (;;) {
       const pos = this.botPosition();
-      if (Math.hypot(pos.x - 0.5, pos.z - 0.5) <= 1.5) return;
+      if (Math.hypot(pos.x - point.x, pos.z - point.z) <= tolerance) return;
       if (this.now() > deadline) throw new RlConflictError('teleport unconfirmed');
       await this.waitTicks(1);
+    }
+  }
+
+  /**
+   * Best-effort explicit respawn when the body is dead/invalid. Failures are
+   * logged here and surfaced by the subsequent readiness check instead of
+   * masking the original reset error.
+   */
+  private async ensureAlive(): Promise<void> {
+    const entity = (this.bot as any).entity;
+    const health = finiteOr((this.bot as any).health, 0);
+    if (!(health <= 0 || this.diedSinceReset || entity == null || entity.isValid === false)) return;
+    try {
+      await this.respawnExplicit();
+    } catch (err) {
+      this.log('rl: explicit respawn before reset failed', { error: this.errorText(err) });
     }
   }
 
@@ -1372,6 +1911,7 @@ export class RlEpisodeController {
       episodeId: episode.episodeId,
       stepId: response.info.stepId,
       seed: episode.seed,
+      task: episode.task,
       stage: episode.stage,
       reward: response.reward,
       terminated: response.terminated,

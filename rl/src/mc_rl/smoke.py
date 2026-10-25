@@ -27,7 +27,9 @@ from .artifacts import (
 )
 from .env import (
     ACTION_NVEC,
+    DEFAULT_TASK,
     PROTOCOL_VERSION,
+    TASKS,
     EnvConfigError,
     MinecraftEnv,
     validate_base_url,
@@ -49,6 +51,7 @@ class SmokeConfig:
     policy: str = "scripted"
     steps: int = 128
     seed: int = 42
+    task: str = DEFAULT_TASK
     stage: str = "stationary"
     token: str | None = None
     token_file: str | None = None
@@ -66,7 +69,12 @@ class SmokeConfig:
             raise EnvConfigError("seed must be a JS-safe non-negative integer")
         if int(self.seed) + self.steps - 1 > _MAX_SEED:
             raise EnvConfigError("seed + steps - 1 must stay a JS-safe integer")
-        if self.stage not in _ALLOWED_STAGES:
+        if self.task not in TASKS:
+            raise EnvConfigError(f"task must be one of {TASKS}")
+        if self.task == "navigate":
+            if self.stage != "stationary":
+                raise EnvConfigError("stage only applies to the duel task")
+        elif self.stage not in _ALLOWED_STAGES:
             raise EnvConfigError(f"stage must be one of {_ALLOWED_STAGES}")
 
 
@@ -97,6 +105,7 @@ def run_smoke(
         "policy": config.policy,
         "steps": config.steps,
         "seed": int(config.seed),
+        "task": config.task,
         "stage": config.stage,
         "training": False,
         "protocolVersion": PROTOCOL_VERSION,
@@ -124,6 +133,7 @@ def run_smoke(
                         timeout=config.timeout,
                         seed=config.seed,
                         stage=config.stage,
+                        task=config.task,
                     )
                 )
             )()
@@ -138,9 +148,10 @@ def run_smoke(
             episodes += 1
             episode_index = episodes - 1
             rng = np.random.default_rng(episode_seed)
-            observation, info = env_obj.reset(
-                seed=episode_seed, options={"stage": config.stage}
-            )
+            reset_options: dict[str, Any] = {"task": config.task}
+            if config.task == "duel":
+                reset_options["stage"] = config.stage
+            observation, info = env_obj.reset(seed=episode_seed, options=reset_options)
             info = dict(info or {})
             episode_id = info.get("episodeId") or getattr(env_obj, "episode_id", None)
             steps = 0
@@ -159,7 +170,7 @@ def run_smoke(
 
             while executed < config.steps:
                 if config.policy == "scripted":
-                    action = teacher_action(observation)
+                    action = teacher_action(observation, config.task)
                 else:
                     action = _random_action(rng)
                 observation, reward, terminated, truncated, final_info = env_obj.step(action)
@@ -201,6 +212,7 @@ def run_smoke(
                 "seed": episode_seed,
                 "episodeId": final_info.get("episodeId") or episode_id,
                 "stage": config.stage,
+                "task": config.task,
                 "steps": steps,
                 "controlTicks": control_ticks,
                 "totalReward": round(total_reward, 6),
@@ -233,6 +245,9 @@ def run_smoke(
 
     outcomes = {
         "kill": 0,
+        "success": 0,
+        "fall": 0,
+        "outOfCourse": 0,
         "death": 0,
         "outOfArena": 0,
         "unconfirmed": 0,
@@ -262,6 +277,7 @@ def run_smoke(
         "scoreEligible": False,
         "killsAreModelScore": False,
         "modelScore": None,
+        "task": config.task,
         "stage": config.stage,
         "seedBase": int(config.seed),
         "stepTarget": config.steps,
@@ -271,6 +287,7 @@ def run_smoke(
         "episodeRows": rows,
         "outcomes": outcomes,
         "killsObserved": outcomes["kill"],
+        "successesObserved": outcomes["success"],
         "totalReward": round(sum(float(row["totalReward"]) for row in rows), 6),
         "damageDealtTotal": round(sum(float(row["damageDealt"]) for row in rows), 6),
         "damageTakenTotal": round(sum(float(row["damageTaken"]) for row in rows), 6),
@@ -314,6 +331,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--policy", choices=_ALLOWED_POLICIES, default="scripted")
     parser.add_argument("--steps", type=int, default=128)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default="stationary")
     parser.add_argument("--token-file", default=None)
     parser.add_argument("--timeout", type=float, default=15.0)
@@ -328,6 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         policy=args.policy,
         steps=args.steps,
         seed=args.seed,
+        task=args.task,
         stage=args.stage,
         token_file=args.token_file,
         timeout=args.timeout,

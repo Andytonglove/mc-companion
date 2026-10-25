@@ -13,6 +13,7 @@ from stable_baselines3 import PPO
 from support import FakeBridge, FakeRLEnv, build_bc_dataset, zero_obs
 
 from mc_rl.artifacts import RunDirectoryExistsError, read_json
+from mc_rl.env import ACTION_NVEC, OBSERVATION_SIZE
 from mc_rl.imitation import (
     BCConfig,
     CollectConfig,
@@ -35,14 +36,14 @@ def _obs(**values: float) -> np.ndarray:
 
 class TeacherRuleTest(unittest.TestCase):
     def test_shape_and_ranges(self) -> None:
-        action = teacher_action(np.zeros(32, dtype=np.float32))
-        self.assertEqual(action.shape, (6,))
+        action = teacher_action(np.zeros(OBSERVATION_SIZE, dtype=np.float32))
+        self.assertEqual(action.shape, (len(ACTION_NVEC),))
         self.assertEqual(action.dtype, np.int64)
         self.assertTrue(np.all(action >= 0))
-        self.assertTrue(np.all(action < np.asarray([3, 3, 5, 3, 2, 2])))
+        self.assertTrue(np.all(action < np.asarray(ACTION_NVEC)))
         with self.assertRaises(Exception):
             teacher_action(np.zeros(31, dtype=np.float32))
-        bad = np.zeros(32, dtype=np.float32)
+        bad = np.zeros(OBSERVATION_SIZE, dtype=np.float32)
         bad[3] = np.nan
         with self.assertRaises(Exception):
             teacher_action(bad)
@@ -121,8 +122,8 @@ class CollectionTest(unittest.TestCase):
             )
 
             with np.load(root / "demos" / "demonstrations.npz", allow_pickle=False) as data:
-                self.assertEqual(data["observations"].shape, (8, 32))
-                self.assertEqual(data["actions"].shape, (8, 6))
+                self.assertEqual(data["observations"].shape, (8, OBSERVATION_SIZE))
+                self.assertEqual(data["actions"].shape, (8, len(ACTION_NVEC)))
                 self.assertEqual(data["episodeIds"].shape, (8,))
                 self.assertEqual(data["rewards"].dtype, np.float32)
                 self.assertEqual(data["terminated"].dtype, np.bool_)
@@ -231,6 +232,27 @@ class SplitTest(unittest.TestCase):
                 self.assertTrue(np.all(np.isin(np.flatnonzero(mask), first["holdoutIndices"])))
 
 
+class NavigateTeacherRuleTest(unittest.TestCase):
+    def test_nav_teacher_turns_toward_goal(self) -> None:
+        obs = _obs(**{"o36": 0.5, "o37": 0.5, "o35": 0.5})
+        action = teacher_action(obs, "navigate")
+        self.assertEqual(action.shape, (len(ACTION_NVEC),))
+        self.assertIn(int(action[2]), (1, 4), "large positive yaw error must turn left")
+        self.assertEqual(int(action[0]), 0, "do not walk forward while facing away")
+        self.assertEqual(int(action[4]), 0, "navigation never attacks")
+
+    def test_nav_teacher_walks_and_jumps(self) -> None:
+        obs = _obs(**{"o36": 0.0, "o37": 1.0, "o35": 20 / 24, "o38": 1.0, "o45": 1.0})
+        action = teacher_action(obs, "navigate")
+        self.assertEqual(int(action[0]), 1, "facing the goal means forward")
+        self.assertEqual(int(action[6]), 1, "gap ahead + jumpReady triggers a jump")
+        self.assertEqual(int(action[7]), 1, "long straight run sprints")
+
+    def test_nav_teacher_rejects_bad_shape(self) -> None:
+        with self.assertRaises(Exception):
+            teacher_action(np.zeros(OBSERVATION_SIZE - 1, dtype=np.float32), "navigate")
+
+
 class BCTrainingTest(unittest.TestCase):
     def test_basic_bc_metrics_and_model(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -262,7 +284,7 @@ class BCTrainingTest(unittest.TestCase):
             self.assertEqual(metrics["teacherSource"], "scripted-diagnostic-v1")
             self.assertEqual(metrics["split"]["holdoutEpisodeCount"], 2)
             self.assertEqual(metrics["split"]["trainEpisodeCount"], 4)
-            self.assertEqual(len(metrics["evaluation"]["perHead"]), 6)
+            self.assertEqual(len(metrics["evaluation"]["perHead"]), len(ACTION_NVEC))
             self.assertIn("jointAccuracy", metrics["evaluation"])
             self.assertIn("precision", metrics["evaluation"]["attack"])
             self.assertIn("recall", metrics["evaluation"]["attack"])
@@ -311,8 +333,8 @@ class BCTrainingTest(unittest.TestCase):
 
     def test_offline_env_asserts_on_reset_and_step(self) -> None:
         env = OfflineEnv()
-        self.assertEqual(env.observation_space.shape, (32,))
-        self.assertEqual(env.action_space.nvec.tolist(), [3, 3, 5, 3, 2, 2])
+        self.assertEqual(env.observation_space.shape, (OBSERVATION_SIZE,))
+        self.assertEqual(env.action_space.nvec.tolist(), list(ACTION_NVEC))
         with self.assertRaises(AssertionError):
             env.reset()
         with self.assertRaises(AssertionError):

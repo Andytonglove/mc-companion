@@ -84,7 +84,10 @@ function createHarness(options: Partial<Pick<RlHarness, 'failEquipment' | 'failH
     if (command.startsWith('effect clear')) return '';
     if (command.startsWith('gamemode')) return 'Set gamemode';
     if (command.startsWith('tp ')) {
-      botHarness.bot.entity.position = new Vec3(0.5, 80, 0.5);
+      const match = /^tp \S+ (-?[\d.]+) (-?[\d.]+) (-?[\d.]+)/.exec(command);
+      botHarness.bot.entity.position = match
+        ? new Vec3(Number(match[1]), Number(match[2]), Number(match[3]))
+        : new Vec3(0.5, 80, 0.5);
       return 'Teleported';
     }
     if (command.startsWith('effect give')) return 'Applied effect';
@@ -160,8 +163,8 @@ function placeTargetForAttack(harness: RlHarness): void {
   harness.botHarness.bot.entity.pitch = pitchTarget;
 }
 
-const neutral = [0, 0, 0, 0, 0, 0];
-const attack = [0, 0, 0, 0, 1, 0];
+const neutral = [0, 0, 0, 0, 0, 0, 0, 0];
+const attack = [0, 0, 0, 0, 1, 0, 0, 0];
 
 test('LCG is deterministic and spawn geometry matches the spec formula', () => {
   const first = createLcg(42);
@@ -189,13 +192,13 @@ test('reset confirms equipment, summons a tagged zombie and acquires body owners
   const harness = createHarness();
   try {
     const response = await harness.controller.reset({ seed: 42, stage: 'stationary', clientId: CLIENT });
-    assert.equal(response.observation.length, 32);
+    assert.equal(response.observation.length, 48);
     assert.ok(response.observation.every((value) => Number.isFinite(value) && value >= -1 && value <= 1));
     assert.match(response.info.episodeId, /^rl-\d+-42$/);
     assert.equal(response.info.stepId, 0);
     assert.equal(response.info.seed, 42);
     assert.equal(response.info.stage, 'stationary');
-    assert.equal(response.info.featureNames.length, 32);
+    assert.equal(response.info.featureNames.length, 48);
     assert.equal(response.info.reason, null);
 
     const spawn = lcgSpawn(42);
@@ -346,7 +349,7 @@ test('conflicting and out-of-order steps are 409 while the live episode continue
     const reset = await harness.controller.reset({ seed: 5, stage: 'stationary', clientId: CLIENT });
     await harness.controller.step({ episodeId: reset.info.episodeId, stepId: 1, action: neutral, clientId: CLIENT });
     await assert.rejects(
-      harness.controller.step({ episodeId: reset.info.episodeId, stepId: 1, action: [1, 0, 0, 0, 0, 0], clientId: CLIENT }),
+      harness.controller.step({ episodeId: reset.info.episodeId, stepId: 1, action: [1, 0, 0, 0, 0, 0, 0, 0], clientId: CLIENT }),
       (err: unknown) => err instanceof RlConflictError && /conflicting replay/i.test(err.message),
     );
     await assert.rejects(
@@ -513,7 +516,7 @@ test('the shield is cleared before the observation, so shieldActive is 0', async
     const response = await harness.controller.step({
       episodeId: reset.info.episodeId,
       stepId: 1,
-      action: [0, 0, 0, 0, 0, 1],
+      action: [0, 0, 0, 0, 0, 1, 0, 0],
       clientId: CLIENT,
     });
     assert.equal(response.observation[27], 0);
@@ -548,12 +551,12 @@ test('health reports the RL contract and readiness', async () => {
   const harness = createHarness();
   try {
     const health = harness.controller.health();
-    assert.equal(health.protocolVersion, 'mc-rl-v1');
-    assert.equal(health.observationSize, 32);
-    assert.deepEqual(health.actionNvec, [3, 3, 5, 3, 2, 2]);
+    assert.equal(health.protocolVersion, 'mc-rl-v2');
+    assert.equal(health.observationSize, 48);
+    assert.deepEqual(health.actionNvec, [3, 3, 5, 3, 2, 2, 2, 2]);
     assert.equal(health.actionTicks, 4);
     assert.equal(health.actionTickMode, 'hold-minimum-variable-step');
-    assert.equal(health.featureNames.length, 32);
+    assert.equal(health.featureNames.length, 48);
     assert.equal(health.ready, true);
     assert.equal(health.fullReady, false);
     assert.equal(health.ownerActive, false);
@@ -621,6 +624,86 @@ test('reset prepares the training arena exactly once (spec 10.1)', async () => {
     await harness.controller.reset({ seed: 8, stage: 'stationary', clientId: CLIENT });
     const again = harness.rcon.commands.filter((c: string) => c.includes('fill -12 79 -12 12 79 12 minecraft:stone'));
     assert.equal(again.length, 1, 'later resets do not rebuild the world snapshot');
+  } finally {
+    harness.close();
+  }
+});
+
+
+test('navigate reset builds the seeded course and returns a 48-dim task observation', async () => {
+  const harness = createHarness();
+  try {
+    const reset = await harness.controller.reset({ seed: 5, task: 'navigate', clientId: CLIENT });
+    assert.equal(reset.observation.length, 48);
+    assert.equal(reset.info.task, 'navigate');
+    assert.equal(reset.info.reason, null);
+    assert.ok(reset.info.goalDistance > 18, `goal should be ~19 blocks away, got ${reset.info.goalDistance}`);
+    assert.equal(reset.observation[44], 1, 'taskNavigate is set');
+    assert.ok(reset.observation[47] === 0, 'course progress starts at zero');
+    assert.ok(harness.rcon.commands.some((c: string) => c.startsWith('fill -10 80 -4 10 82 -4')));
+    assert.ok(!harness.rcon.commands.some((c: string) => c.startsWith('summon ')), 'navigation has no target');
+    assert.ok(
+      !harness.rcon.commands.some((c: string) => c.startsWith('give ')),
+      'navigation does not equip the duel kit',
+    );
+  } finally {
+    harness.close();
+  }
+});
+
+test('navigate step terminates with success and a positive reward at the goal', async () => {
+  const harness = createHarness();
+  try {
+    const reset = await harness.controller.reset({ seed: 11, task: 'navigate', clientId: CLIENT });
+    // Teleport onto the goal pad, then step.
+    harness.botHarness.bot.entity.position = new Vec3(9.5, 80, 0.5);
+    const response = await harness.controller.step({
+      episodeId: reset.info.episodeId,
+      stepId: 1,
+      action: neutral,
+      clientId: CLIENT,
+    });
+    assert.equal(response.terminated, true);
+    assert.equal(response.info.reason, 'success');
+    assert.equal(response.info.success, true);
+    assert.ok(response.reward > 9, `success reward should dominate, got ${response.reward}`);
+    assert.equal(response.info.goalDistance, 0);
+    assert.equal(harness.controller.journalSize(), 1);
+  } finally {
+    harness.close();
+  }
+});
+
+test('navigate step terminates when the body falls below the course', async () => {
+  const harness = createHarness();
+  try {
+    const reset = await harness.controller.reset({ seed: 3, task: 'navigate', clientId: CLIENT });
+    harness.botHarness.bot.entity.position = new Vec3(0.5, 78, 0.5);
+    const response = await harness.controller.step({
+      episodeId: reset.info.episodeId,
+      stepId: 1,
+      action: neutral,
+      clientId: CLIENT,
+    });
+    assert.equal(response.terminated, true);
+    assert.equal(response.info.reason, 'fell');
+    assert.ok(response.reward < 0);
+    assert.equal(harness.controller.journalEntries()[0]?.task, 'navigate');
+  } finally {
+    harness.close();
+  }
+});
+
+test('switching from navigate back to duel rebuilds the common arena', async () => {
+  const harness = createHarness();
+  try {
+    await harness.controller.reset({ seed: 5, task: 'navigate', clientId: CLIENT });
+    const before = harness.rcon.commands.filter((c: string) => c.startsWith('gamerule doDaylightCycle')).length;
+    const duel = await harness.controller.reset({ seed: 5, task: 'duel', stage: 'stationary', clientId: CLIENT });
+    const after = harness.rcon.commands.filter((c: string) => c.startsWith('gamerule doDaylightCycle')).length;
+    assert.equal(duel.info.task, 'duel');
+    assert.equal(after, before + 1, 'switching tasks re-runs arena preparation');
+    assert.ok(harness.rcon.commands.some((c: string) => c.startsWith('summon minecraft:zombie')));
   } finally {
     harness.close();
   }

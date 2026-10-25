@@ -105,6 +105,7 @@ class CoordinatorConfig:
     high_risk_skills: tuple[str, ...] = ("collect_blocks",)
     label: str = "online"
     quick_actions: bool = False
+    quick_judge: bool = False
     quick_min_score: float = 0.6
 
 
@@ -765,7 +766,9 @@ class Coordinator:
         Returns ``None`` whenever anything is uncertain or the judge disagrees,
         so the ordinary LLM planner takes over unchanged.
         """
-        if not self.config.quick_actions or self.judge is None:
+        if not self.config.quick_actions:
+            return None
+        if self.config.quick_judge and self.judge is None:
             return None
         binding = quick_binding(goal)
         if binding is None:
@@ -779,8 +782,39 @@ class Coordinator:
         except (BridgeError, ValueError) as exc:
             self.note(f"quick actions: candidates unavailable ({exc})")
             return None
-        if not any(candidate.skill_id != OTHER for candidate in candidates.candidates):
+        bound_skill = next(iter(binding))
+        chosen = next(
+            (c for c in candidates.candidates if c.skill_id == bound_skill), None
+        )
+        if chosen is None:
             return None
+        if not self.config.quick_judge:
+            # Direct mode: parse_goal already fixed the action and Node bound
+            # every parameter, so no semantic arbitration is needed. Simple
+            # commands stay at zero model calls.
+            steps = _steps_from_candidate(chosen, identity.plan_id)
+            if not steps:
+                return None
+            outcome = await asyncio.to_thread(
+                self.runner.finish_plan,
+                identity=identity,
+                goal=goal,
+                steps=steps,
+                expires_at_ms=expires_at_ms,
+                admissions=admissions,
+                judge_verdict=None,
+                planner_result=None,
+                deadline=deadline,
+            )
+            record["quick"] = {
+                "binding": binding,
+                "choice": chosen.label,
+                "mode": "direct",
+            }
+            if not outcome.ok:
+                self.note(f"quick plan rejected ({outcome.reason}); falling back to L3")
+                return None
+            return outcome
         quick_note = (
             "系统已校验候选参数与前置条件；只要候选在语义上能完成请求就选它，"
             "不要因为材料、配方或风险不确定而选 other。\n"
@@ -798,6 +832,7 @@ class Coordinator:
             "binding": binding,
             "choice": None if verdict is None else verdict.choice,
             "score": None if verdict is None else round(float(verdict.score), 3),
+            "mode": "judge",
         }
         if verdict is None:
             return None

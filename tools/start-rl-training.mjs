@@ -19,6 +19,7 @@ import { pathToFileURL } from 'node:url';
 import { assertNodeVersion, formatCommand, REPO_ROOT, runChild } from './start-server.mjs';
 
 const STAGES = new Set(['stationary', 'pursuit']);
+const TASKS = new Set(['duel', 'navigate']);
 const DEVICES = new Set(['cpu', 'cuda', 'mps', 'auto']);
 
 function usage() {
@@ -32,6 +33,7 @@ function usage() {
     '  --checkpoint-freq <n>        integer >= 1',
     '  --learning-rate <x>          finite 0 < x <= 1',
     '  --ent-coef <x>               finite 0 <= x <= 1',
+    '  --task <duel|navigate>',
     '  --stage <stationary|pursuit>',
     '  --device <cpu|cuda|mps|auto>',
     '  --num-threads <n>            integer 1..256',
@@ -71,6 +73,7 @@ const VALUE_FLAGS = new Map([
   ['--checkpoint-freq', 'checkpointFreq'],
   ['--learning-rate', 'learningRate'],
   ['--ent-coef', 'entCoef'],
+  ['--task', 'task'],
   ['--stage', 'stage'],
   ['--device', 'device'],
   ['--num-threads', 'numThreads'],
@@ -120,6 +123,10 @@ export function validateTrainingOptions(options) {
   }
   if (options.seed !== undefined) {
     validated.seed = parseInteger('--seed', options.seed, { min: 0, max: 2_147_483_647 });
+  }
+  if (options.task !== undefined) {
+    if (!TASKS.has(options.task)) fail(`--task must be one of ${[...TASKS].join('|')} (got ${options.task})`);
+    validated.task = options.task;
   }
   if (options.stage !== undefined) {
     if (!STAGES.has(options.stage)) fail(`--stage must be one of ${[...STAGES].join('|')} (got ${options.stage})`);
@@ -171,6 +178,7 @@ export function buildTrainingCommand(options, { env = process.env } = {}) {
   if (options.checkpointFreq !== undefined) argv.push('--checkpoint-freq', String(options.checkpointFreq));
   if (options.learningRate !== undefined) argv.push('--learning-rate', String(options.learningRate));
   if (options.entCoef !== undefined) argv.push('--ent-coef', String(options.entCoef));
+  if (options.task !== undefined) argv.push('--task', options.task);
   if (options.stage !== undefined) argv.push('--stage', options.stage);
   if (options.device !== undefined) argv.push('--device', options.device);
   if (options.numThreads !== undefined) argv.push('--num-threads', String(options.numThreads));

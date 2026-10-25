@@ -45,17 +45,18 @@ class SpacesAndNamesTest(unittest.TestCase):
         env = bridge.make_env()
         try:
             self.assertEqual(list(FEATURE_NAMES), list(ENV_FEATURE_NAMES))
-            self.assertEqual(len(FEATURE_NAMES), 32)
+            self.assertEqual(len(FEATURE_NAMES), 48)
             self.assertEqual(FEATURE_NAMES[0], "selfHealth")
             self.assertEqual(FEATURE_NAMES[2], "distance")
             self.assertEqual(FEATURE_NAMES[31], "hasWeapon")
-            self.assertEqual(env.observation_space.shape, (32,))
+            self.assertEqual(FEATURE_NAMES[47], "courseProgress")
+            self.assertEqual(env.observation_space.shape, (48,))
             self.assertEqual(env.observation_space.dtype, np.float32)
-            self.assertEqual(env.action_space.nvec.tolist(), [3, 3, 5, 3, 2, 2])
+            self.assertEqual(env.action_space.nvec.tolist(), [3, 3, 5, 3, 2, 2, 2, 2])
             self.assertEqual(env.action_space.dtype, np.int64)
-            self.assertEqual(env.protocol_version, "mc-rl-v1")
+            self.assertEqual(env.protocol_version, "mc-rl-v2")
             self.assertEqual(env.feature_names, list(FEATURE_NAMES))
-            self.assertEqual(list(ENV_ACTION_NVEC), [3, 3, 5, 3, 2, 2])
+            self.assertEqual(list(ENV_ACTION_NVEC), [3, 3, 5, 3, 2, 2, 2, 2])
         finally:
             env.close()
 
@@ -310,8 +311,8 @@ class ResetStepContractTest(unittest.TestCase):
         try:
             env.reset(seed=1)
             actions = [
-                np.array([1, 0, 3, 0, 1, 0], dtype=np.int64),
-                np.array([0, 1, 2, 1, 0, 0], dtype=np.int64),
+                np.array([1, 0, 3, 0, 1, 0, 1, 0], dtype=np.int64),
+                np.array([0, 1, 2, 1, 0, 0, 0, 1], dtype=np.int64),
             ]
             for index, action in enumerate(actions, start=1):
                 _, _, terminated, truncated, info = env.step(action)
@@ -320,7 +321,7 @@ class ResetStepContractTest(unittest.TestCase):
                 self.assertEqual(env.last_step_id, index)
             step_payloads = [entry["body"] for entry in bridge.requests if entry["path"] == "/step"]
             self.assertEqual([payload["stepId"] for payload in step_payloads], [1, 2])
-            self.assertEqual(step_payloads[0]["action"], [1, 0, 3, 0, 1, 0])
+            self.assertEqual(step_payloads[0]["action"], [1, 0, 3, 0, 1, 0, 1, 0])
             self.assertEqual(step_payloads[0]["episodeId"], env.episode_id)
         finally:
             env.close()
@@ -330,12 +331,12 @@ class ResetStepContractTest(unittest.TestCase):
         env = bridge.make_env()
         try:
             with self.assertRaises(EnvProtocolError):
-                env.step(np.zeros(6, dtype=np.int64))
+                env.step(np.zeros(len(ACTION_NVEC), dtype=np.int64))
             env.reset(seed=1)
-            _, _, terminated, _, _ = env.step(np.zeros(6, dtype=np.int64))
+            _, _, terminated, _, _ = env.step(np.zeros(len(ACTION_NVEC), dtype=np.int64))
             self.assertTrue(terminated)
             with self.assertRaises(EnvProtocolError):
-                env.step(np.zeros(6, dtype=np.int64))
+                env.step(np.zeros(len(ACTION_NVEC), dtype=np.int64))
         finally:
             env.close()
 
@@ -344,7 +345,7 @@ class StepFailureTest(unittest.TestCase):
     def _assert_faulted(self, env: MinecraftEnv) -> None:
         self.assertTrue(env.faulted)
         with self.assertRaises(EnvFaultedError):
-            env.step(np.zeros(6, dtype=np.int64))
+            env.step(np.zeros(len(ACTION_NVEC), dtype=np.int64))
         with self.assertRaises(EnvFaultedError):
             env.reset(seed=1)
         with self.assertRaises(EnvFaultedError):
@@ -358,7 +359,7 @@ class StepFailureTest(unittest.TestCase):
             bridge.step_queue.append("timeout")
             step_calls_before = bridge.step_calls
             with self.assertRaises(EnvTransportError):
-                env.step(np.zeros(6, dtype=np.int64))
+                env.step(np.zeros(len(ACTION_NVEC), dtype=np.int64))
             self.assertEqual(bridge.step_calls, step_calls_before + 1)
             self.assertEqual(bridge.stop_calls, 1)
             self.assertIsNone(env.last_stop_error)
@@ -374,7 +375,7 @@ class StepFailureTest(unittest.TestCase):
             env.reset(seed=1)
             bridge.step_queue.append("timeout")
             with self.assertRaises(EnvTransportError):
-                env.step(np.zeros(6, dtype=np.int64))
+                env.step(np.zeros(len(ACTION_NVEC), dtype=np.int64))
             self.assertEqual(bridge.stop_calls, 1)
             self.assertIsNotNone(env.last_stop_error)
         finally:
@@ -387,7 +388,7 @@ class StepFailureTest(unittest.TestCase):
             env.reset(seed=1)
             bridge.step_queue.append("500")
             with self.assertRaises(EnvTransportError):
-                env.step(np.zeros(6, dtype=np.int64))
+                env.step(np.zeros(len(ACTION_NVEC), dtype=np.int64))
             self.assertEqual(bridge.stop_calls, 1)
             self._assert_faulted(env)
         finally:
@@ -402,7 +403,7 @@ class StepFailureTest(unittest.TestCase):
                     env.reset(seed=1)
                     bridge.step_queue.append(marker)
                     with self.assertRaises(EnvProtocolError):
-                        env.step(np.zeros(6, dtype=np.int64))
+                        env.step(np.zeros(len(ACTION_NVEC), dtype=np.int64))
                     self.assertEqual(bridge.stop_calls, 1)
                     self._assert_faulted(env)
                 finally:
@@ -415,10 +416,10 @@ class StepFailureTest(unittest.TestCase):
             env.reset(seed=1)
             bridge.step_queue.append("409")
             with self.assertRaises(EnvConflictError):
-                env.step(np.zeros(6, dtype=np.int64))
+                env.step(np.zeros(len(ACTION_NVEC), dtype=np.int64))
             self.assertFalse(env.faulted)
             # The legal episode remains intact and the next valid step works.
-            _, _, terminated, _, info = env.step(np.zeros(6, dtype=np.int64))
+            _, _, terminated, _, info = env.step(np.zeros(len(ACTION_NVEC), dtype=np.int64))
             self.assertFalse(terminated)
             self.assertEqual(info["stepId"], 1)
             self.assertEqual(bridge.stop_calls, 0)
@@ -454,8 +455,8 @@ class HealthTest(unittest.TestCase):
                 "reason",
             ):
                 self.assertIn(key, health)
-            self.assertEqual(health["protocolVersion"], "mc-rl-v1")
-            self.assertEqual(health["actionNvec"], [3, 3, 5, 3, 2, 2])
+            self.assertEqual(health["protocolVersion"], "mc-rl-v2")
+            self.assertEqual(health["actionNvec"], [3, 3, 5, 3, 2, 2, 2, 2])
         finally:
             env.close()
 

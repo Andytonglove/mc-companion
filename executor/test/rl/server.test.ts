@@ -3,7 +3,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { RL_FEATURE_NAMES } from '../../src/rl/contract.js';
+import {
+  RL_ACTION_NVEC,
+  RL_FEATURE_NAMES,
+  RL_OBSERVATION_SIZE,
+  RL_PROTOCOL_VERSION,
+  RL_TASK_INFO,
+} from '../../src/rl/contract.js';
 import {
   RlConflictError,
   RlUnavailableError,
@@ -21,6 +27,7 @@ function baseInfo(overrides: Partial<RlInfo> = {}): RlInfo {
   return {
     episodeId: 'rl-1-42',
     stepId: 0,
+    task: 'duel',
     stage: 'stationary',
     seed: 42,
     rewardComponents: {},
@@ -36,29 +43,34 @@ function baseInfo(overrides: Partial<RlInfo> = {}): RlInfo {
     targetHealth: 20,
     outOfArena: false,
     invalidAttack: false,
+    success: false,
+    goalDistance: 0,
     ...overrides,
   };
 }
 
 class FakeController implements RlControllerPort {
-  resetRequests: Array<{ seed?: number; stage?: 'stationary' | 'pursuit'; clientId: string }> = [];
+  resetRequests: Array<{ seed?: number; stage?: 'stationary' | 'pursuit'; task?: 'duel' | 'navigate'; clientId: string }> = [];
   stepRequests: Array<{ episodeId: string; stepId: number; action: number[]; clientId: string }> = [];
   stopClients: string[] = [];
   resetError: Error | null = null;
   stepError: Error | null = null;
   closed = false;
 
-  async reset(req: { seed?: number; stage?: 'stationary' | 'pursuit'; clientId: string }): Promise<RlResetResponse> {
+  async reset(req: { seed?: number; stage?: 'stationary' | 'pursuit'; task?: 'duel' | 'navigate'; clientId: string }): Promise<RlResetResponse> {
     this.resetRequests.push(req);
     if (this.resetError) throw this.resetError;
-    return { observation: new Array(32).fill(0), info: baseInfo({ seed: req.seed ?? 42, stage: req.stage ?? 'stationary' }) };
+    return {
+      observation: new Array(RL_OBSERVATION_SIZE).fill(0),
+      info: baseInfo({ seed: req.seed ?? 42, stage: req.stage ?? 'stationary', task: req.task ?? 'duel' }),
+    };
   }
 
   async step(req: { episodeId: string; stepId: number; action: number[]; clientId: string }): Promise<RlStepResponse> {
     this.stepRequests.push(req);
     if (this.stepError) throw this.stepError;
     return {
-      observation: new Array(32).fill(0.5),
+      observation: new Array(RL_OBSERVATION_SIZE).fill(0.5),
       reward: -0.01,
       terminated: false,
       truncated: false,
@@ -73,14 +85,15 @@ class FakeController implements RlControllerPort {
 
   health(): RlHealth {
     return {
-      protocolVersion: 'mc-rl-v1',
+      protocolVersion: RL_PROTOCOL_VERSION,
       ready: true,
       fullReady: false,
-      observationSize: 32,
-      actionNvec: [3, 3, 5, 3, 2, 2],
+      observationSize: RL_OBSERVATION_SIZE,
+      actionNvec: [...RL_ACTION_NVEC],
       actionTicks: 4,
       actionTickMode: 'hold-minimum-variable-step',
       featureNames: RL_FEATURE_NAMES,
+      tasks: RL_TASK_INFO.map((task) => ({ ...task, stages: [...task.stages], actionNvec: [...task.actionNvec], featureNames: [...task.featureNames] })),
       ownerActive: false,
       server: { host: '127.0.0.1', port: 25567 },
       isolated: true,
@@ -132,8 +145,8 @@ test('health is only reachable with the token and reports the protocol', async (
     const response = await fetch(`${ctx.url}/health`, { headers: headers() });
     assert.equal(response.status, 200);
     const body = (await response.json()) as any;
-    assert.equal(body.protocolVersion, 'mc-rl-v1');
-    assert.equal(body.observationSize, 32);
+    assert.equal(body.protocolVersion, 'mc-rl-v2');
+    assert.equal(body.observationSize, RL_OBSERVATION_SIZE);
     assert.equal(body.ready, true);
     assert.equal(body.isolated, true);
     assert.ok(ctx.port > 0);
@@ -174,14 +187,14 @@ test('reset and step forward the client id from the header', async () => {
     });
     assert.equal(reset.status, 200);
     const resetBody = (await reset.json()) as any;
-    assert.equal(resetBody.observation.length, 32);
+    assert.equal(resetBody.observation.length, RL_OBSERVATION_SIZE);
     assert.equal(resetBody.info.stepId, 0);
-    assert.deepEqual(ctx.controller.resetRequests[0], { seed: 42, stage: 'pursuit', clientId: CLIENT });
+    assert.deepEqual(ctx.controller.resetRequests[0], { seed: 42, stage: 'pursuit', task: 'duel', clientId: CLIENT });
 
     const step = await fetch(`${ctx.url}/step`, {
       method: 'POST',
       headers: headers({ 'X-Training-Client': CLIENT }),
-      body: JSON.stringify({ episodeId: 'rl-1-42', stepId: 1, action: [0, 0, 0, 0, 0, 0] }),
+      body: JSON.stringify({ episodeId: 'rl-1-42', stepId: 1, action: [0, 0, 0, 0, 0, 0, 0, 0] }),
     });
     assert.equal(step.status, 200);
     const stepBody = (await step.json()) as any;
@@ -190,7 +203,7 @@ test('reset and step forward the client id from the header', async () => {
     assert.deepEqual(ctx.controller.stepRequests[0], {
       episodeId: 'rl-1-42',
       stepId: 1,
-      action: [0, 0, 0, 0, 0, 0],
+      action: [0, 0, 0, 0, 0, 0, 0, 0],
       clientId: CLIENT,
     });
 
