@@ -487,6 +487,36 @@ test('a wall-clock overrun truncates with the timeout penalty', async () => {
   }
 });
 
+test('death during a control command terminates instead of faulting the env', async () => {
+  const harness = createHarness();
+  try {
+    const reset = await harness.controller.reset({ seed: 13, stage: 'pursuit', clientId: CLIENT });
+    const episode = (harness.controller as any).episode;
+    const originalRequest = episode.channel.request.bind(episode.channel);
+    let failedOnce = false;
+    episode.channel.request = async (input: any, timeoutMs?: number) => {
+      if (!failedOnce) {
+        failedOnce = true;
+        throw new Error('channel closed mid-command');
+      }
+      return originalRequest(input, timeoutMs);
+    };
+    harness.botHarness.setHealth(0);
+    const response = await harness.controller.step({
+      episodeId: reset.info.episodeId,
+      stepId: 1,
+      action: neutral,
+      clientId: CLIENT,
+    });
+    assert.equal(response.terminated, true);
+    assert.equal(response.info.reason, 'death');
+    assert.ok(response.reward < 0);
+    assert.equal(response.info.selfHealth, 0);
+  } finally {
+    harness.close();
+  }
+});
+
 test('an illegal attack is invalid and never calls bot.attack', async () => {
   const harness = createHarness();
   try {

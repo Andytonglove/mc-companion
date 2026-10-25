@@ -382,9 +382,17 @@ export async function main(options: RlMainOptions = {}): Promise<void> {
     version,
     username,
     auth: 'offline',
-    // The RL reset owns respawn explicitly; automatic respawn would overwrite
-    // the death latch with a fresh health value.
-    respawn: false,
+    // Auto-respawn on purpose: with respawn:false a body that died in a
+    // previous session logs in dead and never emits `spawn`, wedging every
+    // reset (503) and eventually the keep-alive. The death latch is driven by
+    // the `death`/`health` events in the controller, not by "health stayed 0",
+    // so automatic respawn does not erase an episode's death.
+    respawn: true,
+    // The training bot is sometimes idle for several minutes between runs;
+    // the default 30 s keep-alive watchdog then kills an otherwise healthy
+    // bridge. Five minutes still detects a genuinely dead connection while
+    // tolerating scheduler/GC stalls on this machine.
+    checkTimeoutInterval: 5 * 60 * 1000,
   });
 
   await new Promise<void>((resolvePromise, rejectPromise) => {

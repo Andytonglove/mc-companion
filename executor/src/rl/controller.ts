@@ -1034,8 +1034,57 @@ export class RlEpisodeController {
       episode.episodeTicks += Math.max(RL_ACTION_TICKS, controlTicks);
       episode.controlTicks = controlTicks;
     } catch (err) {
-      // Control/transport failures are failures, never a fake truncated step.
-      this.releaseEpisodeBody(episode, 'control-error');
+      // A command can fail because the body died (or the target vanished)
+      // while the command was in flight; that is a real terminal outcome, not
+      // an unknown effect. Only genuinely unexplained failures stay fatal.
+      const healthNow = finiteOr((this.bot as any).health, 0);
+      const entity = (this.bot as any).entity;
+      const deadNow =
+        episode.died ||
+        healthNow <= 0 ||
+        this.diedSinceReset ||
+        entity == null ||
+        entity?.isValid === false;
+      const killNow = episode.killConfirmed;
+      const lostNow = !killNow && !deadNow && (episode.targetDead || episode.targetGone);
+      this.releaseEpisodeBody(episode, deadNow ? 'death-during-control' : 'control-error');
+      if (killNow || deadNow || lostNow) {
+        episode.stepId = stepId;
+        episode.episodeTicks += RL_ACTION_TICKS;
+        episode.controlTicks = RL_ACTION_TICKS;
+        if (deadNow) {
+          episode.died = true;
+          episode.selfHealth = 0;
+        }
+        const reason = killNow ? 'kill' : deadNow ? 'death' : 'target-lost-unconfirmed';
+        const terminated = killNow || deadNow;
+        const truncated = !terminated;
+        const components: Record<string, number> = {
+          targetDamage: 0,
+          selfDamage: deadNow ? -0.3 * Math.max(0, selfAtStart) : 0,
+          kill: killNow ? 5 : 0,
+          deathOrArena: deadNow ? -5 : 0,
+          invalidAttack: 0,
+          timeCost: -0.01,
+          timeout: 0,
+          distanceShaping: 0,
+        };
+        const reward = Object.values(components).reduce((sum, value) => sum + value, 0);
+        components.total = reward;
+        episode.terminal = true;
+        episode.terminalReason = reason;
+        const observation = this.buildObservation(episode);
+        const info = this.buildInfo(episode, {
+          rewardComponents: components,
+          controlTicks: RL_ACTION_TICKS,
+          terminated,
+          truncated,
+          reason,
+        });
+        return { observation, reward, terminated, truncated, info };
+      }
+      // Unexplained control/transport failures are failures, never a fake
+      // truncated step.
       throw new RlTransportError(`rl step control failure: ${this.errorText(err)}`);
     } finally {
       // Clear controls and shield before the observation is taken (documented
@@ -1224,7 +1273,42 @@ export class RlEpisodeController {
       episode.episodeTicks += Math.max(RL_ACTION_TICKS, controlTicks);
       episode.controlTicks = controlTicks;
     } catch (err) {
-      this.releaseEpisodeBody(episode, 'control-error');
+      const healthNow = finiteOr((this.bot as any).health, 0);
+      const deadNow =
+        episode.died ||
+        healthNow <= 0 ||
+        this.diedSinceReset ||
+        (this.bot as any).entity == null ||
+        (this.bot as any).entity?.isValid === false;
+      this.releaseEpisodeBody(episode, deadNow ? 'death-during-control' : 'control-error');
+      if (deadNow) {
+        episode.died = true;
+        episode.selfHealth = 0;
+        episode.stepId = stepId;
+        episode.episodeTicks += RL_ACTION_TICKS;
+        episode.controlTicks = RL_ACTION_TICKS;
+        episode.terminal = true;
+        episode.terminalReason = 'death';
+        const components: Record<string, number> = {
+          progress: 0,
+          timeCost: -NAV_REWARD.timePenalty,
+          success: 0,
+          fell: NAV_REWARD.fell,
+          outOfCourse: 0,
+          timeout: 0,
+        };
+        const reward = Object.values(components).reduce((sum, value) => sum + value, 0);
+        components.total = reward;
+        const observation = this.buildObservation(episode);
+        const info = this.buildInfo(episode, {
+          rewardComponents: components,
+          controlTicks: RL_ACTION_TICKS,
+          terminated: true,
+          truncated: false,
+          reason: 'death',
+        });
+        return { observation, reward, terminated: true, truncated: false, info };
+      }
       throw new RlTransportError(`rl step control failure: ${this.errorText(err)}`);
     } finally {
       try {
