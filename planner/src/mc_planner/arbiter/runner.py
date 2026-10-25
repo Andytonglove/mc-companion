@@ -67,6 +67,34 @@ class CancelToken:
         return self._event.wait(timeout)
 
 
+RETRYABLE_PLAN_ERRORS = frozenset(
+    {"invalid_json", "parse", "not_array", "too_many_steps", "unknown_skill"}
+)
+
+
+def _malformed_plan_hint(result: PlannerResult) -> str:
+    code = result.error_code or "parse"
+    return (
+        f"上一次输出不合法（{code}）。只输出 JSON 数组，数组元素是 "
+        '{"skillId": "...", "params": {...}}，不要解释、不要 Markdown。'
+    )
+
+
+def _coverage_retry_hint(outcome: PlanningOutcome) -> str:
+    missing = ""
+    report = outcome.coverage
+    if report is not None:
+        try:
+            missing = report.describe_missing()
+        except Exception:
+            missing = ""
+    return (
+        "上一份计划没有覆盖目标"
+        + (f"（缺：{missing}）" if missing else "")
+        + "。必须用技能实现该目标，重新输出完整的 JSON 计划。"
+    )
+
+
 @dataclass
 class AdmissionBudget:
     """Persisted count of model HTTP admissions used by one command."""
@@ -248,55 +276,89 @@ class PlanningRunner:
                 admissions=admissions,
             )
 
-        planner_result: PlannerResult = self.planner.plan(
-            request_text=request_text,
-            summary=summary,
-            skills=skills,
-            deadline=deadline,
-            hint=hint,
-            max_attempts=admissions.remaining,
-        )
-        admissions.consume(max(1, planner_result.attempts) if planner_result.ok else planner_result.attempts)
+        retry_hint = hint
+        outcome: PlanningOutcome | None = None
+        for attempt in range(2):
+            if admissions.remaining <= 0 or self._clock() >= deadline:
+                break
+            planner_result: PlannerResult = self.planner.plan(
+                request_text=request_text,
+                summary=summary,
+                skills=skills,
+                deadline=deadline,
+                hint=retry_hint,
+                max_attempts=admissions.remaining,
+            )
+            admissions.consume(
+                max(1, planner_result.attempts) if planner_result.ok else planner_result.attempts
+            )
 
-        if cancel is not None and cancel.is_set():
-            return PlanningOutcome(
-                kind="cancelled",
-                reason="cancelled during model call",
+            if cancel is not None and cancel.is_set():
+                return PlanningOutcome(
+                    kind="cancelled",
+                    reason="cancelled during model call",
+                    goal=goal,
+                    judge=judge_verdict,
+                    planner=planner_result,
+                    admissions=admissions,
+                )
+            if not planner_result.ok:
+                if (
+                    attempt == 0
+                    and admissions.remaining > 0
+                    and (planner_result.error_code or "") in RETRYABLE_PLAN_ERRORS
+                ):
+                    # One corrective re-ask for malformed output (never repair the
+                    # text ourselves; the second answer still goes through the
+                    # same strict parser).
+                    retry_hint = _malformed_plan_hint(planner_result)
+                    self._log("planning output was malformed; retrying once with a hint")
+                    continue
+                return self._planner_failure(goal, planner_result, judge_verdict, admissions)
+            if not planner_result.steps:
+                feedback = goal.unsupported_text() or "这个请求不在我能执行的动作里，我先不做。"
+                if goal.unresolved:
+                    feedback += " 有未识别的部分：" + "；".join(goal.unresolved)
+                return PlanningOutcome(
+                    kind="no_plan",
+                    reason="empty_plan",
+                    feedback=_feedback(feedback),
+                    goal=goal,
+                    judge=judge_verdict,
+                    planner=planner_result,
+                    admissions=admissions,
+                )
+            steps = [
+                step.to_plan_step(f"{identity.plan_id}-s{index}")
+                for index, step in enumerate(planner_result.steps)
+            ]
+            outcome = self._finish(
+                identity=identity,
                 goal=goal,
-                judge=judge_verdict,
-                planner=planner_result,
+                steps=steps,
+                expires_at_ms=expires_at_ms,
                 admissions=admissions,
+                judge_verdict=judge_verdict,
+                planner_result=planner_result,
+                deadline=deadline,
             )
-        if not planner_result.ok:
-            return self._planner_failure(
-                goal, planner_result, judge_verdict, admissions
-            )
-        if not planner_result.steps:
-            feedback = goal.unsupported_text() or "这个请求不在我能执行的动作里，我先不做。"
-            if goal.unresolved:
-                feedback += " 有未识别的部分：" + "；".join(goal.unresolved)
-            return PlanningOutcome(
-                kind="no_plan",
-                reason="empty_plan",
-                feedback=_feedback(feedback),
-                goal=goal,
-                judge=judge_verdict,
-                planner=planner_result,
-                admissions=admissions,
-            )
-        steps = [
-            step.to_plan_step(f"{identity.plan_id}-s{index}")
-            for index, step in enumerate(planner_result.steps)
-        ]
-        return self._finish(
-            identity=identity,
+            if (
+                outcome.kind == "failed"
+                and outcome.reason == "coverage"
+                and attempt == 0
+                and admissions.remaining > 0
+            ):
+                retry_hint = _coverage_retry_hint(outcome)
+                self._log("plan did not cover the goal; retrying once with the gap")
+                continue
+            return outcome
+        return outcome or PlanningOutcome(
+            kind="failed",
+            reason="admissions_exhausted",
+            feedback=_feedback("本命令的模型调用额度已用完。"),
             goal=goal,
-            steps=steps,
-            expires_at_ms=expires_at_ms,
+            judge=judge_verdict,
             admissions=admissions,
-            judge_verdict=judge_verdict,
-            planner_result=planner_result,
-            deadline=deadline,
         )
 
     # -- validation ---------------------------------------------------------

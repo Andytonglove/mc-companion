@@ -280,3 +280,40 @@ def test_plan_status_builder_creates_the_exact_wire_payload():
     from mc_planner.protocol import validate_plan_request
 
     assert validate_plan_request(payload) == []
+
+
+class SequencePlanner(FakePlanner):
+    def __init__(self, results):
+        self.results = list(results)
+        self.calls = []
+
+    def plan(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.results.pop(0)
+
+
+def test_malformed_output_is_retried_once_with_a_hint():
+    planner = SequencePlanner(
+        [
+            PlannerResult(ok=False, error_code="invalid_json", error="not json", attempts=1),
+            PlannerResult(ok=True, steps=[collect_step()], attempts=1),
+        ]
+    )
+    outcome = runner(planner).plan(**plan_kwargs())
+    assert outcome.kind == "plan"
+    assert len(planner.calls) == 2
+    assert outcome.admissions.used == 2
+    assert "不合法" in planner.calls[1]["hint"]
+
+
+def test_coverage_gap_is_retried_once_and_can_still_succeed():
+    planner = SequencePlanner(
+        [
+            PlannerResult(ok=True, steps=[collect_step(count=3)], attempts=1),
+            PlannerResult(ok=True, steps=[collect_step(count=4)], attempts=1),
+        ]
+    )
+    outcome = runner(planner).plan(**plan_kwargs())
+    assert outcome.kind == "plan"
+    assert len(planner.calls) == 2
+    assert "没有覆盖目标" in planner.calls[1]["hint"]
