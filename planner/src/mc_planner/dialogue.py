@@ -48,6 +48,83 @@ _INVENTORY_WORDS = (
 )
 
 
+
+# Natural-language rendering of inventory totals (the host reads chat, not JSON).
+_ITEM_ZH = {
+    "oak_log": "橡木原木",
+    "spruce_log": "云杉原木",
+    "birch_log": "白桦原木",
+    "jungle_log": "丛林原木",
+    "acacia_log": "金合欢原木",
+    "dark_oak_log": "深色橡木原木",
+    "oak_planks": "橡木木板",
+    "spruce_planks": "云杉木板",
+    "birch_planks": "白桦木板",
+    "crafting_table": "工作台",
+    "stick": "木棍",
+    "wooden_sword": "木剑",
+    "wooden_pickaxe": "木镐",
+    "stone_pickaxe": "石镐",
+    "stone_axe": "石斧",
+    "iron_pickaxe": "铁镐",
+    "coal": "煤炭",
+    "cooked_beef": "熟牛排",
+    "cooked_porkchop": "熟猪排",
+    "bread": "面包",
+    "apple": "苹果",
+    "stone": "石头",
+    "cobblestone": "圆石",
+    "dirt": "泥土",
+    "torch": "火把",
+}
+_ITEM_UNITS = (
+    ("planks", "块"),
+    ("log", "根"),
+    ("table", "张"),
+    ("pickaxe", "把"),
+    ("axe", "把"),
+    ("sword", "把"),
+    ("shovel", "把"),
+    ("beef", "块"),
+    ("porkchop", "块"),
+    ("bread", "个"),
+)
+_REASONING_WORDS = ("够", "能不能", "可以做", "能做", "需要", "建议", "推荐", "值不值", "哪个多", "比较")
+
+
+def _bare(name: str) -> str:
+    return name.split(":")[-1]
+
+
+def _zh_item(name: str) -> str:
+    bare = _bare(name)
+    return _ITEM_ZH.get(bare, bare.replace("_", " "))
+
+
+def _unit_for(name: str) -> str:
+    bare = _bare(name)
+    for key, unit in _ITEM_UNITS:
+        if key in bare:
+            return unit
+    return "个"
+
+
+def _inventory_phrase(totals: list[tuple[str, int]], *, limit: int = 8) -> str:
+    pieces = [f"{count} {_unit_for(name)}{_zh_item(name)}" for name, count in totals[:limit]]
+    if not pieces:
+        return "什么都没有"
+    if len(pieces) == 1:
+        return pieces[0]
+    return "、".join(pieces[:-1]) + "和 " + pieces[-1]
+
+
+def inventory_summary(observation: Mapping[str, Any] | None) -> str:
+    """One natural Chinese sentence about the current inventory."""
+    totals = aggregate_inventory(observation)
+    if not totals:
+        return "背包是空的"
+    return _inventory_phrase(totals)
+
 def classify_local(text: str) -> str | None:
     """Return ``greeting``/``status``/``inventory`` or ``None``."""
     lowered = (text or "").strip().lower()
@@ -187,20 +264,23 @@ class Dialogue:
         totals = aggregate_inventory(observation)
         if not totals:
             return "背包是空的。"
-        wanted = None
         lowered = (text or "").lower()
+        if any(word in lowered for word in _REASONING_WORDS):
+            # "这些够做个工作台吗" needs the model to reason; it now sees the
+            # inventory in its prompt, so don't answer with a bare list.
+            return None
+        wanted = None
         for name, _count in totals:
-            if name in lowered:
+            if name in lowered or _zh_item(name) in lowered:
                 wanted = name
                 break
         if wanted is not None:
             count = dict(totals)[wanted]
-            return _trim(f"背包里有 {wanted} x{count}。")
-        pieces = [f"{name} x{count}" for name, count in totals[:8]]
+            return _trim(f"背包里有 {count} {_unit_for(wanted)}{_zh_item(wanted)}。")
         suffix = ""
         if len(totals) > 8:
             suffix = f"（另有 {len(totals) - 8} 种物品）"
-        return _trim("背包：" + "、".join(pieces) + suffix)
+        return _trim(f"背包里有 {_inventory_phrase(totals)}{suffix}。")
 
     def reply(
         self,
@@ -230,6 +310,7 @@ class Dialogue:
                 "role": "user",
                 "content": (
                     f"当前状态：{_task_text(observation)}；{_bot_text(observation)}。\n"
+                    f"背包：{inventory_summary(observation)}。\n"
                     f"玩家说：{text[:500]}"
                 ),
             },

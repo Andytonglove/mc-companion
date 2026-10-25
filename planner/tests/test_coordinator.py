@@ -225,7 +225,7 @@ def test_inventory_query_uses_local_reply(tmp_path):
     bridge = FakeBridge(commands=[make_command(1, kind="query", text="背包里有什么")])
     run_once(make_coordinator(bridge, tmp_path))
     assert bridge.plans_received == []
-    assert "oak_log x4" in bridge.said[0]["text"]
+    assert "4 根橡木原木" in bridge.said[0]["text"]
 
 
 def test_chat_without_local_answer_uses_safe_fallback(tmp_path):

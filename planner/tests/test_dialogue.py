@@ -83,9 +83,17 @@ def test_local_greeting_and_status_are_short_read_only_texts():
 def test_local_inventory_reply_lists_and_can_focus_on_an_item():
     dialogue = Dialogue()
     text = dialogue.local_reply("背包里有什么", make_observation())
-    assert "oak_log x4" in text
+    assert "4 根橡木原木" in text
+    assert "背包里有" in text
     focused = dialogue.local_reply("背包里有几个oak_log", make_observation())
-    assert "oak_log x4" in focused and "crafting_table" not in focused
+    assert "4 根橡木原木" in focused and "工作台" not in focused
+
+
+def test_inventory_questions_that_need_reasoning_go_to_the_model():
+    dialogue = Dialogue()
+    # "够不够/能不能" needs the inventory in the model prompt, not a bare list.
+    assert dialogue.local_reply("这些够做个工作台吗", make_observation()) is None
+    assert dialogue.local_reply("背包里的东西够打僵尸吗", make_observation()) is None
 
 
 def test_local_inventory_empty():
