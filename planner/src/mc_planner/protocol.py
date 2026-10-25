@@ -358,6 +358,7 @@ class CommandPage:
     gap: bool
     session_id: str
     intent_revision: int
+    bridge_epoch: str | None = None
 
     @classmethod
     def from_wire(cls, obj: Mapping[str, Any]) -> "CommandPage":
@@ -385,12 +386,14 @@ class CommandPage:
             # Fall back to the highest id we saw; never move backwards later.
             next_cursor = max((c.command_id + 1 for c in commands), default=0)
         gap = bool(obj.get("gap"))
+        epoch = obj.get("bridgeEpoch")
         return cls(
             commands=commands,
             next_cursor=int(next_cursor),
             gap=gap,
             session_id=session_id,
             intent_revision=int(revision),
+            bridge_epoch=epoch if isinstance(epoch, str) and epoch else None,
         )
 
 

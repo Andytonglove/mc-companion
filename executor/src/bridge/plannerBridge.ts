@@ -12,6 +12,7 @@
  *  - uncaught errors never leak stack traces to the client;
  *  - `/health` exposes `state` and `faults` so callers never trust `ok` alone.
  */
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -198,6 +199,8 @@ function ok(status: number, body: Record<string, unknown>): Reply {
 
 class HttpPlannerBridge implements PlannerBridge {
   private readonly deps: BridgeDeps;
+  /** Identifies this bridge process; a restart changes it (ids/cursor reset). */
+  private readonly bridgeEpoch = randomUUID();
   private server: Server | null = null;
   private listening: { host: string; port: number } | null = null;
   /** `/task` idempotency index: taskId -> fingerprint of skillId+bound params. */
@@ -403,6 +406,7 @@ class HttpPlannerBridge implements PlannerBridge {
         capabilities: [...BRIDGE_CAPABILITIES],
         sessionId: this.liveSessionId(),
         intentRevision: this.deps.scheduler.intentRevision(),
+        bridgeEpoch: this.bridgeEpoch,
         state: state.state,
         faults: this.faults(),
       },
@@ -547,6 +551,7 @@ class HttpPlannerBridge implements PlannerBridge {
       commands: page.commands,
       nextCursor: page.nextCursor,
       gap: page.gap,
+      bridgeEpoch: this.bridgeEpoch,
       sessionId: this.liveSessionId(),
       intentRevision: this.deps.scheduler.intentRevision(),
     });

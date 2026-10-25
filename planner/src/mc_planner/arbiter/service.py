@@ -514,6 +514,31 @@ class Coordinator:
     async def _handle_page(self, page: CommandPage) -> None:
         self._last_page_had_commands = bool(page.commands)
         self._apply_identity(page.session_id, page.intent_revision, source="poll")
+        if page.bridge_epoch:
+            stored_epoch = self.state.get("bridgeEpoch")
+            if stored_epoch is not None and stored_epoch != page.bridge_epoch:
+                # The executor bridge restarted: its command ids and page cursor
+                # start over, so a stored cursor would hide every new command.
+                # Rewind and let the next page re-read from the beginning; stale
+                # terminal records for recycled ids are dropped on acceptance.
+                self.note(
+                    "executor bridge restarted (new epoch); rewinding the command cursor"
+                )
+                self.state["cursor"] = 0
+                self.state["lastGap"] = False
+                self.state["bridgeEpoch"] = page.bridge_epoch
+                self._save()
+                return
+            if stored_epoch is None:
+                self.state["bridgeEpoch"] = page.bridge_epoch
+                if self.cursor > 0:
+                    # First page that carries an epoch while a cursor already
+                    # exists: the observed bridge may have restarted, so re-read
+                    # once from the beginning. Terminal records are skipped.
+                    self.note("first bridge epoch observed; rewinding the cursor once")
+                    self.state["cursor"] = 0
+                    self._save()
+                    return
         if page.gap:
             self.note(
                 f"command gap reported at cursor {self.cursor}; missed commands are "
@@ -554,7 +579,24 @@ class Coordinator:
                 return
             if phase in (PHASE_SUBMITTING, PHASE_SUBMIT_RETRY, PHASE_MONITORING):
                 return  # the loop monitors/submits
-            return  # terminal
+            if command.status == "pending" and phase in (
+                PHASE_DONE,
+                PHASE_FAILED,
+                PHASE_UNKNOWN,
+                PHASE_SUPERSEDED,
+            ):
+                # The executor restarted and recycled command ids; a terminal
+                # record from the previous bridge epoch must not shadow the new
+                # pending command. Drop it and accept the command normally.
+                commands = self.state.get("commands")
+                if isinstance(commands, dict):
+                    commands.pop(str(command.command_id), None)
+                self.note(
+                    f"command {command.command_id}: stale terminal record from a previous "
+                    "bridge epoch dropped; accepting the new pending command"
+                )
+            else:
+                return  # terminal
         if command.status in ("done", "failed"):
             return
         if command.handled_by_rule and command.request_id is None:
