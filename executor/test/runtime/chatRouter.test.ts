@@ -226,3 +226,18 @@ test('follow phrases include 跟我来/跟我走/跟上我', () => {
   }
   assert.equal(scheduler.submissions.filter((s) => s.skillId === 'follow').length, 3);
 });
+
+test('host questions are routed to the read-only chat path', () => {
+  const { router, scheduler, commands } = setup();
+  for (const message of ['这些够做个工作台吗', '先做什么好？', '我该做点什么']) {
+    const result = router.handle('Owner', message);
+    assert.equal(result.kind, 'query', message);
+    assert.equal(result.taskId, undefined, message);
+  }
+  assert.equal(scheduler.submissions.length, 0);
+  assert.equal(commands.records.at(-1)!.kind, 'query');
+  // Imperatives (including 能不能帮我…) still go to the planner/body path.
+  for (const message of ['做个工作台', '能不能帮我做个工作台']) {
+    assert.equal(router.handle('Owner', message).kind, 'control', message);
+  }
+});

@@ -119,6 +119,11 @@ const INVENTORY_QUERY_PATTERN = /(背包|库存|物品|有什么|有多少|带�
 const ACTION_VERB_PATTERN =
   /(采集|采|挖掘|挖|收集|砍|撸|打掉|杀掉|攻击|战斗|合成|制作|放置|放下|给|扔|丢|装备|穿上|跟随|跟着|过来|停止|停下|建造|盖|保护|吃|喝|种|收|collect|mine|gather|chop|dig|craft|place|give|drop|equip|follow|come|stop|build|eat|attack|kill)/gi;
 
+/** Host questions are answered, not executed ("这些够做个工作台吗？"). */
+const QUESTION_PATTERN =
+  /(吗|呢|？|\?|够不够|够吗|能不能|可不可以|要不要|怎么做|怎么办|如何|建议|先做|该做|做什么好)/;
+const IMPERATIVE_PREFIX = /^(帮我|帮忙|请|麻烦|给我|去|把|能不能帮我|可以帮我|能帮我|可不可以帮我)/;
+
 const COMPOUND_CONNECTOR_PATTERN = /(然后|接着|之后|并且|顺便|同时|再去|再帮|再给|然后再|and then|\bthen\b|\band\b)/i;
 
 const ZH_DIGITS: Record<string, number> = {
@@ -291,6 +296,11 @@ export class ChatRouter {
     if (STOP_WORDS.has(lowered)) return this.routeStop(text, from, sentence);
 
     const hasAction = countActionVerbs(sentence) > 0;
+    const isQuestion = QUESTION_PATTERN.test(lowered) && !IMPERATIVE_PREFIX.test(lowered);
+    if (isQuestion) {
+      // A question is read-only: answer it, never turn it into body work.
+      return this.routeQuery(text, from, 'question');
+    }
     const isGreeting = GREETING_PATTERNS.some((re) => re.test(lowered));
     const isStatusQuery = STATUS_QUERY_PATTERN.test(sentence);
     const isInventoryQuery = INVENTORY_QUERY_PATTERN.test(sentence);
