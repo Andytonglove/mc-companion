@@ -58,6 +58,12 @@ node tools/start-judge.mjs --backend so1 --model Qwen/Qwen2.5-3B-Instruct --devi
 MC_INTENT_JUDGE_URL=http://127.0.0.1:8792 MC_INTENT_JUDGE_THRESHOLD=0.45 \
 MC_INTENT_JUDGE_TIMEOUT_MS=1500
 
+# 2.3.2 可选：带自动重连的 supervisor
+# 进程退出（掉线/服务端重启）后按 5s→60s 退避自动重启；Ctrl-C 会同时停掉子进程
+MC_HOST=127.0.0.1 MC_PORT=25566 MC_VERSION=1.21.6 MC_USERNAME=Companion MC_AUTH=offline \
+HOST_PLAYER=你的游戏ID BRIDGE_HOST=127.0.0.1 BRIDGE_PORT=8766 FORWARD_CHAT=true \
+node tools/start-executor.mjs
+
 # 2.4 Python 规划器（独立终端）
 cd planner
 python3.11 -m venv .venv

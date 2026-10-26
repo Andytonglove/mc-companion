@@ -104,6 +104,8 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     forwardChat: config.forwardChat,
   });
 
+  let shuttingDown = false;
+
   const bot = mineflayer.createBot({
     host: config.mc.host,
     port: config.mc.port,
@@ -114,7 +116,13 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
 
   bot.on('error', (err: Error) => warn('bot error', { error: err.message }));
   bot.on('kicked', (reason: unknown) => warn('bot kicked', { reason: String(reason) }));
-  bot.on('end', (reason: unknown) => warn('bot connection ended', { reason: String(reason) }));
+  bot.on('end', (reason: unknown) => {
+    warn('bot connection ended', { reason: String(reason) });
+    if (shuttingDown) return;
+    // The body is gone and every component still points at the dead bot, so a
+    // supervisor restarts the process instead of reusing this one.
+    setTimeout(() => process.exit(75), 250);
+  });
 
   await new Promise<void>((resolvePromise, rejectPromise) => {
     const timer = setTimeout(() => rejectPromise(new Error('bot spawn timed out after 30000ms')), 30000);
@@ -141,7 +149,6 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
   const selfFlags = new SelfFlags();
   const metrics = new Metrics();
   let scheduler!: TaskScheduler;
-  let shuttingDown = false;
 
   const telemetry = new Telemetry({
     runId: `executor-${process.pid}-${randomUUID()}`,
