@@ -233,6 +233,31 @@ class SplitTest(unittest.TestCase):
                 self.assertTrue(np.all(np.isin(np.flatnonzero(mask), first["holdoutIndices"])))
 
 
+class KiteTeacherRuleTest(unittest.TestCase):
+    def test_kite_attacks_when_ready_in_range_and_aimed(self) -> None:
+        obs = _obs(o2=2.6 / 12, o7=1.0, o8=1.0, o30=1.0, o15=1.0)
+        action = teacher_action(obs, "duel", duel_style="kite")
+        self.assertEqual(int(action[4]), 1)
+        self.assertEqual(int(action[5]), 0)
+
+    def test_kite_shields_when_on_cooldown(self) -> None:
+        obs = _obs(o2=2.6 / 12, o7=0.3, o8=1.0, o30=1.0, o15=1.0)
+        action = teacher_action(obs, "duel", duel_style="kite")
+        self.assertEqual(int(action[4]), 0)
+        self.assertEqual(int(action[5]), 1)
+
+    def test_kite_retreats_once_after_taking_a_hit(self) -> None:
+        obs = _obs(o2=1.5 / 12, o7=1.0, o8=1.0, o30=1.0, o15=1.0, o16=0.4)
+        action = teacher_action(obs, "duel", duel_style="kite")
+        self.assertEqual(int(action[4]), 0, "do not counter-attack while hurt")
+        self.assertEqual(int(action[5]), 1)
+        self.assertEqual(int(action[0]), 2, "back off to break the combo")
+
+    def test_unknown_duel_style_is_rejected(self) -> None:
+        with self.assertRaises(Exception):
+            teacher_action(zero_obs(0), "duel", duel_style="berserk")
+
+
 class NavigateTeacherRuleTest(unittest.TestCase):
     def test_nav_teacher_turns_toward_goal(self) -> None:
         obs = _obs(**{"o36": 0.5, "o37": 0.5, "o35": 0.5})

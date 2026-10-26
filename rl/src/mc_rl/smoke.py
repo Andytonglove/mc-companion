@@ -35,7 +35,7 @@ from .env import (
     validate_base_url,
 )
 from .evaluate import classify_episode
-from .imitation import teacher_action
+from .imitation import DUEL_STYLES, teacher_action
 
 __all__ = ["SmokeConfig", "run_smoke", "main"]
 
@@ -53,6 +53,7 @@ class SmokeConfig:
     seed: int = 42
     task: str = DEFAULT_TASK
     stage: str = "stationary"
+    duel_style: str = "basic"
     token: str | None = None
     token_file: str | None = None
     timeout: float = 15.0
@@ -71,6 +72,8 @@ class SmokeConfig:
             raise EnvConfigError("seed + steps - 1 must stay a JS-safe integer")
         if self.task not in TASKS:
             raise EnvConfigError(f"task must be one of {TASKS}")
+        if self.duel_style not in DUEL_STYLES:
+            raise EnvConfigError(f"duel_style must be one of {DUEL_STYLES}")
         if self.task == "navigate":
             if self.stage != "stationary":
                 raise EnvConfigError("stage only applies to the duel task")
@@ -107,6 +110,7 @@ def run_smoke(
         "seed": int(config.seed),
         "task": config.task,
         "stage": config.stage,
+        "duelStyle": config.duel_style,
         "training": False,
         "protocolVersion": PROTOCOL_VERSION,
     }
@@ -170,7 +174,7 @@ def run_smoke(
 
             while executed < config.steps:
                 if config.policy == "scripted":
-                    action = teacher_action(observation, config.task)
+                    action = teacher_action(observation, config.task, duel_style=config.duel_style)
                 else:
                     action = _random_action(rng)
                 observation, reward, terminated, truncated, final_info = env_obj.step(action)
@@ -332,6 +336,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--steps", type=int, default=128)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
+    parser.add_argument("--duel-style", choices=DUEL_STYLES, default="basic")
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default="stationary")
     parser.add_argument("--token-file", default=None)
     parser.add_argument("--timeout", type=float, default=15.0)
@@ -347,6 +352,7 @@ def main(argv: list[str] | None = None) -> int:
         steps=args.steps,
         seed=args.seed,
         task=args.task,
+        duel_style=args.duel_style,
         stage=args.stage,
         token_file=args.token_file,
         timeout=args.timeout,

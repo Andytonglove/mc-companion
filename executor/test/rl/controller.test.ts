@@ -79,6 +79,7 @@ function createHarness(options: Partial<Pick<RlHarness, 'failEquipment' | 'failH
     if (command.startsWith('setworldspawn ')) return 'Set the world spawn point';
     if (command.startsWith('forceload ')) return 'Added chunk';
     if (command.startsWith('fill ')) return 'Successfully filled 0 block(s)';
+    if (command.startsWith('data merge entity ')) return 'Modified entity data';
     if (command.startsWith('execute if block')) return 'Test passed';
     if (command.startsWith('spawnpoint ')) return 'Set spawn point';
     if (command.startsWith('effect clear')) return '';
@@ -230,12 +231,16 @@ test('reset confirms equipment, summons a tagged zombie and acquires body owners
   }
 });
 
-test('pursuit stage summons without NoAI and is reflected in the observation', async () => {
+test('pursuit freezes the target during setup and releases it before the episode', async () => {
   const harness = createHarness();
   try {
     const response = await harness.controller.reset({ seed: 7, stage: 'pursuit', clientId: CLIENT });
     const summon = harness.rcon.commands.find((command) => command.startsWith('summon '))!;
-    assert.ok(!summon.includes('NoAI'));
+    assert.ok(summon.includes('NoAI:1b'), 'target is frozen while the kit/aim are confirmed');
+    assert.ok(
+      harness.rcon.commands.some((command) => command.startsWith('data merge entity ') && command.includes('{NoAI:0b}')),
+      'pursuit AI is enabled before the first observation',
+    );
     assert.equal(response.observation[29], 1, 'stagePursuit=1');
   } finally {
     harness.close();
@@ -539,19 +544,26 @@ test('an illegal attack is invalid and never calls bot.attack', async () => {
   }
 });
 
-test('the shield is cleared before the observation, so shieldActive is 0', async () => {
+test('the shield state persists across steps and is switched explicitly', async () => {
   const harness = createHarness();
   try {
     const reset = await harness.controller.reset({ seed: 9, stage: 'stationary', clientId: CLIENT });
-    const response = await harness.controller.step({
+    const shielded = await harness.controller.step({
       episodeId: reset.info.episodeId,
       stepId: 1,
       action: [0, 0, 0, 0, 0, 1, 0, 0],
       clientId: CLIENT,
     });
-    assert.equal(response.observation[27], 0);
-    assert.equal((harness.botHarness.bot as any).activeItem, false);
-    assert.ok(harness.rcon.commands.length > 0);
+    assert.equal(shielded.observation[27], 1);
+    assert.equal((harness.botHarness.bot as any).isActivating(true), true);
+    const open = await harness.controller.step({
+      episodeId: reset.info.episodeId,
+      stepId: 2,
+      action: [0, 0, 0, 0, 0, 0, 0, 0],
+      clientId: CLIENT,
+    });
+    assert.equal(open.observation[27], 0);
+    assert.equal((harness.botHarness.bot as any).isActivating(true), false);
   } finally {
     harness.close();
   }

@@ -42,6 +42,7 @@ from .evaluate import classify_episode
 from .imitation import (
     BCConfig,
     DEMONSTRATION_SOURCE,
+    DUEL_STYLES,
     TEACHER_VERSION,
     load_dataset,
     teacher_action,
@@ -67,6 +68,7 @@ class DaggerConfig:
     seed: int = 5000
     task: str = DEFAULT_TASK
     stage: str = "stationary"
+    duel_style: str = "basic"
     epochs: int = 300
     batch_size: int = 128
     learning_rate: float = 0.001
@@ -97,6 +99,8 @@ class DaggerConfig:
             raise EnvConfigError("seed must be a JS-safe non-negative integer")
         if self.task not in TASKS:
             raise EnvConfigError(f"task must be one of {TASKS}")
+        if self.duel_style not in DUEL_STYLES:
+            raise EnvConfigError(f"duel_style must be one of {DUEL_STYLES}")
         if self.task == "navigate":
             if self.stage != "stationary":
                 raise EnvConfigError("stage only applies to the duel task")
@@ -137,6 +141,7 @@ def rollout_episode(
     task: str,
     options: dict[str, Any],
     max_steps: int,
+    duel_style: str = "basic",
 ) -> tuple[dict[str, list[Any]], dict[str, Any]]:
     """Run one learner-driven episode and label every state with the teacher."""
 
@@ -159,7 +164,7 @@ def rollout_episode(
     truncated = False
     final_info: dict[str, Any] = {}
     for _ in range(max_steps):
-        label = teacher_action(observation, task)
+        label = teacher_action(observation, task, duel_style=duel_style)
         action, _ = model.predict(observation, deterministic=True)
         bucket["observations"].append(np.asarray(observation, dtype=np.float32).copy())
         bucket["actions"].append(np.asarray(label, dtype=np.int64).copy())
@@ -259,6 +264,7 @@ def run_dagger(
         "seed": int(config.seed),
         "task": config.task,
         "stage": config.stage,
+        "duelStyle": config.duel_style,
         "epochs": config.epochs,
         "batchSize": config.batch_size,
         "learningRate": config.learning_rate,
@@ -294,6 +300,7 @@ def run_dagger(
                     task=config.task,
                     options=_reset_options(config),
                     max_steps=config.max_steps,
+                    duel_style=config.duel_style,
                 )
                 buckets.append(bucket)
                 episodes.append(meta)
@@ -414,6 +421,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-steps", type=int, default=40)
     parser.add_argument("--seed", type=int, default=5000)
     parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
+    parser.add_argument("--duel-style", choices=DUEL_STYLES, default="basic")
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default="stationary")
     parser.add_argument("--epochs", type=int, default=300)
     parser.add_argument("--batch-size", type=int, default=128)
@@ -435,6 +443,7 @@ def main(argv: list[str] | None = None) -> int:
         max_steps=args.max_steps,
         seed=args.seed,
         task=args.task,
+        duel_style=args.duel_style,
         stage=args.stage,
         epochs=args.epochs,
         batch_size=args.batch_size,

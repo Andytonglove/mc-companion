@@ -83,6 +83,7 @@ DEMONSTRATION_SOURCE = "scripted-expert-live-demonstrations"
 TEACHER_VERSION = "scripted-diagnostic-v1"
 HEAD_NAMES = tuple(ACTION_HEADS)
 FEATURE_INDEX = {name: index for index, name in enumerate(FEATURE_NAMES)}
+DUEL_STYLES = ("basic", "kite")
 _ALLOWED_STAGES = ("stationary", "pursuit")
 _MAX_SEED = (1 << 53) - 1
 
@@ -98,13 +99,17 @@ class DatasetError(RuntimeError):
 # ---------------------------------------------------------------------------
 # Teacher rule (spec 11.4, exactly)
 # ---------------------------------------------------------------------------
-def teacher_action(observation: Any, task: str = DEFAULT_TASK) -> np.ndarray:
+def teacher_action(
+    observation: Any,
+    task: str = DEFAULT_TASK,
+    *,
+    duel_style: str = "basic",
+) -> np.ndarray:
     """Diagnostic scripted teacher.
 
-    ``observation`` values are already normalized.  The rule uses
-    ``distance = obs[2] * 12``, ``yaw = obs[3]``, ``pitch = obs[4]``,
-    cooldown ``obs[7]`` and visibility ``obs[8]``.  Strafe and shield are
-    always 0; the teacher never jumps.
+    ``duel_style="basic"`` is the original rule (approach + attack, no shield).
+    ``duel_style="kite"`` keeps a 2.2..3.2 block attack distance, shields and
+    backs off while the attack cooldown recovers, and only attacks from range.
     """
 
     obs = np.asarray(observation, dtype=np.float32)
@@ -115,6 +120,16 @@ def teacher_action(observation: Any, task: str = DEFAULT_TASK) -> np.ndarray:
 
     if task == "navigate":
         return _navigate_teacher_action(obs)
+    if duel_style not in DUEL_STYLES:
+        raise TeacherRuleError(f"duel_style must be one of {DUEL_STYLES}, got {duel_style!r}")
+    if duel_style == "kite":
+        return _duel_kite_teacher_action(obs)
+    return _duel_basic_teacher_action(obs)
+
+
+def _duel_basic_teacher_action(obs: np.ndarray) -> np.ndarray:
+    """Original duel teacher (approach and attack, no shield)."""
+
     action = np.zeros(len(ACTION_NVEC), dtype=np.int64)
     distance = float(obs[2]) * 12.0
     yaw = float(obs[3])
@@ -184,6 +199,52 @@ def _navigate_teacher_action(obs: np.ndarray) -> np.ndarray:
     return action
 
 
+def _duel_kite_teacher_action(obs: np.ndarray) -> np.ndarray:
+    """Shield-first duel teacher (2026-10-26, 30/30 vs pursuit zombie).
+
+    * attack only when the cooldown is ready, the target is in range and aimed;
+    * otherwise keep the shield up (persisted between steps by the controller)
+      and hold position, only walking forward when the target is far away;
+    * after taking a hit, immediately shield and step back once to break the
+      zombie's combo (``lastSelfDamage`` marks that step).
+    """
+
+    action = np.zeros(len(ACTION_NVEC), dtype=np.int64)
+    distance = float(obs[FEATURE_INDEX["distance"]]) * 12.0
+    yaw = float(obs[FEATURE_INDEX["yawError"]])
+    pitch = float(obs[FEATURE_INDEX["pitchError"]])
+    cooldown = float(obs[FEATURE_INDEX["attackCooldown"]])
+    visible = float(obs[FEATURE_INDEX["visible"]]) > 0.5
+    in_range = float(obs[FEATURE_INDEX["inAttackRange"]]) > 0.5
+    hurt = float(obs[FEATURE_INDEX["lastSelfDamage"]]) > 0.005
+
+    if abs(yaw) > 0.015:
+        if yaw > 0:
+            action[2] = 4 if abs(yaw) > 0.06 else 3
+        else:
+            action[2] = 1 if abs(yaw) > 0.06 else 2
+    if abs(pitch) > 0.035:
+        action[3] = 2 if pitch > 0 else 1
+
+    aligned = abs(yaw) < 0.16 and abs(pitch) < 0.25
+    ready = cooldown > 0.95
+    if hurt:
+        action[5] = 1
+        action[0] = 2
+    elif ready and in_range and aligned and visible:
+        action[4] = 1
+    else:
+        action[5] = 1
+        if distance > 3.4:
+            action[0] = 1
+        elif distance < 1.4:
+            action[0] = 2
+
+    if np.any(action < 0) or np.any(action >= np.asarray(ACTION_NVEC, dtype=np.int64)):
+        raise TeacherRuleError("kite teacher produced an out-of-range action")
+    return action
+
+
 # ---------------------------------------------------------------------------
 # Collection
 # ---------------------------------------------------------------------------
@@ -196,6 +257,7 @@ class CollectConfig:
     seed: int = 2000
     stage: str = "stationary"
     task: str = DEFAULT_TASK
+    duel_style: str = "basic"
     token: str | None = None
     token_file: str | None = None
     timeout: float = 15.0
@@ -214,6 +276,8 @@ class CollectConfig:
             raise EnvConfigError("seed + episodes - 1 must stay a JS-safe integer")
         if self.task not in TASKS:
             raise EnvConfigError(f"task must be one of {TASKS}")
+        if self.duel_style not in DUEL_STYLES:
+            raise EnvConfigError(f"duel_style must be one of {DUEL_STYLES}")
         if self.task == "navigate":
             if self.stage != "stationary":
                 raise EnvConfigError("stage only applies to the duel task")
@@ -329,6 +393,7 @@ def _collect_episode(
     stage: str,
     max_steps: int,
     task: str = DEFAULT_TASK,
+    duel_style: str = "basic",
 ) -> tuple[dict[str, list[Any]], dict[str, Any]]:
     """Run one scripted episode.
 
@@ -356,7 +421,7 @@ def _collect_episode(
     error: dict[str, str] | None = None
 
     for _ in range(max_steps):
-        action = teacher_action(obs, task)
+        action = teacher_action(obs, task, duel_style=duel_style)
         pre_observation = np.asarray(obs, dtype=np.float32).copy()
         try:
             next_obs, reward, terminated, truncated, step_info = env.step(action)
@@ -433,6 +498,7 @@ def collect_demonstrations(
         "seedBase": config.seed,
         "task": config.task,
         "stage": config.stage,
+        "duelStyle": config.duel_style,
         "teacher": TEACHER_VERSION,
         "source": DEMONSTRATION_SOURCE,
         "training": False,
@@ -479,6 +545,7 @@ def collect_demonstrations(
                 stage=config.stage,
                 max_steps=config.max_steps,
                 task=config.task,
+                duel_style=config.duel_style,
             )
             meta["index"] = index
             for key in collected:
@@ -493,6 +560,7 @@ def collect_demonstrations(
                     "teacher": TEACHER_VERSION,
                     "episode": meta,
                     "task": config.task,
+                    "duelStyle": config.duel_style,
                     "featureNames": list(FEATURE_NAMES),
                     "actionNvec": list(ACTION_NVEC),
                 }
@@ -573,6 +641,7 @@ def collect_demonstrations(
         "baseUrl": config.base_url,
         "task": config.task,
         "stage": config.stage,
+        "duelStyle": config.duel_style,
         "seedBase": int(config.seed),
         "episodesRequested": config.episodes,
         "episodesAttempted": len(episodes_meta),
@@ -1141,6 +1210,7 @@ def _build_collect_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-steps", type=int, default=80)
     parser.add_argument("--seed", type=int, default=2000)
     parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
+    parser.add_argument("--duel-style", choices=DUEL_STYLES, default="basic")
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default="stationary")
     parser.add_argument("--token-file", default=None)
     parser.add_argument("--timeout", type=float, default=15.0)
@@ -1170,6 +1240,7 @@ def _add_collect_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-steps", type=int, default=80)
     parser.add_argument("--seed", type=int, default=2000)
     parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
+    parser.add_argument("--duel-style", choices=DUEL_STYLES, default="basic")
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default="stationary")
     parser.add_argument("--token-file", default=None)
     parser.add_argument("--timeout", type=float, default=15.0)
@@ -1210,6 +1281,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_steps=args.max_steps,
                 seed=args.seed,
                 task=args.task,
+                duel_style=args.duel_style,
                 stage=args.stage,
                 token_file=args.token_file,
                 timeout=args.timeout,

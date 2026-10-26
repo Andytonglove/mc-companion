@@ -324,13 +324,18 @@ export interface LcgSpawn {
 }
 
 /** Deterministic spawn geometry, rounded to four decimals at y=80. */
-export function lcgSpawn(seed: number): LcgSpawn {
+export function lcgSpawn(
+  seed: number,
+  options: { minRange?: number; maxRange?: number } = {},
+): LcgSpawn {
   const next = createLcg(seed);
   const r1 = next();
   const r2 = next();
   const r3 = next();
   const theta = (2 * r1 - 1) * Math.PI;
-  const range = 2.5 + 1.5 * r2;
+  const minRange = options.minRange ?? 2.5;
+  const maxRange = options.maxRange ?? 4;
+  const range = minRange + (maxRange - minRange) * r2;
   return {
     x: round4(0.5 - Math.sin(theta) * range),
     z: round4(0.5 - Math.cos(theta) * range),
@@ -559,7 +564,14 @@ export class RlEpisodeController {
       if (task === 'navigate') {
         return this.resetNavigate(seed, req.clientId);
       }
-      const spawn = lcgSpawn(seed);
+      // A pursuit target that is already active during setup can hit the body
+      // before the episode starts (opening at 12.6 HP instead of 20). Spawn it
+      // further away and keep it frozen until the kit/aim are confirmed; AI is
+      // enabled just before the first observation.
+      const spawn = lcgSpawn(
+        seed,
+        stage === 'pursuit' ? { minRange: 4.5, maxRange: 5.5 } : undefined,
+      );
 
       // 1) Kill only RL-tagged targets and arena items; never touch the rest of
       //    the world.
@@ -589,12 +601,13 @@ export class RlEpisodeController {
       await this.waitForTeleport();
       await this.equipPlayer();
 
-      // 4) Summon exactly one tagged zombie at the deterministic point.
+      // 4) Summon exactly one tagged zombie at the deterministic point. It is
+      //    frozen during reset for both stages and only released for pursuit
+      //    after the kit, aim and target health are confirmed.
       const known = new Set(Object.keys((this.bot as any).entities ?? {}).map((id) => Number(id)));
-      const noai = stage === 'stationary' ? ',NoAI:1b' : '';
       await this.rcon(
         `summon minecraft:zombie ${spawn.x} 80 ${spawn.z} ` +
-          `{Tags:["mc_rl_target"],PersistenceRequired:1b,Silent:1b${noai},DeathLootTable:"minecraft:empty"}`,
+          `{Tags:["mc_rl_target"],PersistenceRequired:1b,Silent:1b,NoAI:1b,DeathLootTable:"minecraft:empty"}`,
       );
       await this.waitTicks(3);
       const target = this.adoptTarget(known, spawn);
@@ -623,6 +636,14 @@ export class RlEpisodeController {
       const initialYaw = idealYaw + (2 * spawn.r3 - 1) * (Math.PI / 3);
       await aimBody(this.bot, initialYaw, 0);
       await this.waitTicks(2);
+
+      // 6b) Release the frozen pursuit target only after setup. It starts
+      //     4.5..5.5 blocks away, so the first policy decision is not taken
+      //     while the zombie is already in melee range.
+      if (stage === 'pursuit') {
+        await this.rcon(`data merge entity ${targetUuid} {NoAI:0b}`);
+        await this.waitTicks(1);
+      }
 
       // 7) Read back the player's own sword and off-hand slot 45.
       this.requirePlayerEquipment();
@@ -976,9 +997,13 @@ export class RlEpisodeController {
     let invalidAttack = false;
     let controlTicks = 0;
     try {
-      // Clear stale controls/actionIssued before the new action.
+      // Clear stale controls/actionIssued before the new action. The shield
+      // state is carried over between steps on purpose: deactivating it in the
+      // gap between two steps gives the zombie a free hit. It is switched
+      // explicitly to the new action's value and released when the episode ends.
       await this.send(channel, { kind: 'controls', clear: true });
-      if (shielding) await this.send(channel, { kind: 'shield', on: false });
+      await this.send(channel, { kind: 'shield', on: shielding });
+      episode.shieldActive = shielding;
 
       // Non-force look increments.
       await this.send(channel, { kind: 'look', yawDeltaDeg, pitchDeltaDeg });
@@ -993,11 +1018,6 @@ export class RlEpisodeController {
         jump: jumpHead === 1,
         sprint: sprintHead === 1,
       });
-      if (shielding) {
-        await this.send(channel, { kind: 'shield', on: true });
-        episode.shieldActive = true;
-      }
-
       // Attack decision: one legal single attack at most.
       if (attackHead === 1) {
         const legality = this.attackLegality(episode, shielding);
@@ -1087,19 +1107,14 @@ export class RlEpisodeController {
       // truncated step.
       throw new RlTransportError(`rl step control failure: ${this.errorText(err)}`);
     } finally {
-      // Clear controls and shield before the observation is taken (documented
-      // consequence: shieldActive is usually 0).
+      // Clear movement controls but KEEP the shield state across the inter-step
+      // gap; `releaseRlBody` lowers it when the episode ends.
       try {
         await channel.request({ kind: 'controls', clear: true }, 1000);
       } catch {
         // ignore
       }
-      try {
-        await channel.request({ kind: 'shield', on: false }, 1000);
-      } catch {
-        // ignore
-      }
-      episode.shieldActive = false;
+      episode.shieldActive = shielding;
     }
 
     // Authoritative target health (RCON), or 0 when the target is dead.
