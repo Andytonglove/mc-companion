@@ -19,7 +19,8 @@ import { pathToFileURL } from 'node:url';
 import { assertNodeVersion, formatCommand, REPO_ROOT, runChild } from './start-server.mjs';
 
 const STAGES = new Set(['stationary', 'pursuit']);
-const TASKS = new Set(['duel', 'navigate']);
+const TASKS = new Set(['duel', 'navigate', 'combat']);
+const OPPONENTS = new Set(['zombie', 'skeleton', 'creeper', 'spider', 'mixed']);
 const DEVICES = new Set(['cpu', 'cuda', 'mps', 'auto']);
 
 function usage() {
@@ -33,8 +34,9 @@ function usage() {
     '  --checkpoint-freq <n>        integer >= 1',
     '  --learning-rate <x>          finite 0 < x <= 1',
     '  --ent-coef <x>               finite 0 <= x <= 1',
-    '  --task <duel|navigate>',
+    '  --task <duel|navigate|combat>',
     '  --stage <stationary|pursuit>',
+    '  --opponent <zombie|skeleton|creeper|spider|mixed>',
     '  --device <cpu|cuda|mps|auto>',
     '  --num-threads <n>            integer 1..256',
     '  --resume <model.zip>         resume from an existing model file',
@@ -75,6 +77,7 @@ const VALUE_FLAGS = new Map([
   ['--ent-coef', 'entCoef'],
   ['--task', 'task'],
   ['--stage', 'stage'],
+  ['--opponent', 'opponent'],
   ['--device', 'device'],
   ['--num-threads', 'numThreads'],
   ['--resume', 'resume'],
@@ -132,6 +135,10 @@ export function validateTrainingOptions(options) {
     if (!STAGES.has(options.stage)) fail(`--stage must be one of ${[...STAGES].join('|')} (got ${options.stage})`);
     validated.stage = options.stage;
   }
+  if (options.opponent !== undefined) {
+    if (!OPPONENTS.has(options.opponent)) fail(`--opponent must be one of ${[...OPPONENTS].join('|')} (got ${options.opponent})`);
+    validated.opponent = options.opponent;
+  }
   if (options.device !== undefined) {
     if (!DEVICES.has(options.device)) fail(`--device must be one of ${[...DEVICES].join('|')} (got ${options.device})`);
     validated.device = options.device;
@@ -180,6 +187,7 @@ export function buildTrainingCommand(options, { env = process.env } = {}) {
   if (options.entCoef !== undefined) argv.push('--ent-coef', String(options.entCoef));
   if (options.task !== undefined) argv.push('--task', options.task);
   if (options.stage !== undefined) argv.push('--stage', options.stage);
+  if (options.opponent !== undefined) argv.push('--opponent', options.opponent);
   if (options.device !== undefined) argv.push('--device', options.device);
   if (options.numThreads !== undefined) argv.push('--num-threads', String(options.numThreads));
   if (options.resume !== undefined) argv.push('--resume', options.resume);

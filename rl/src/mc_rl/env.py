@@ -522,6 +522,7 @@ class MinecraftEnv(gym.Env):
         seed: int | None = None,
         stage: str = "stationary",
         task: str = DEFAULT_TASK,
+        opponent: str = "zombie",
         environ: Mapping[str, str] | None = None,
         default_file: str | os.PathLike[str] | None = None,
         client_id: str | None = None,
@@ -530,6 +531,9 @@ class MinecraftEnv(gym.Env):
         self.base_url = validate_base_url(base_url)
         self._stage_default = _validate_stage(stage)
         self._task_default = _validate_task(task)
+        if opponent not in (*COMBAT_OPPONENTS, "mixed"):
+            raise EnvConfigError(f"opponent must be one of {(*COMBAT_OPPONENTS, 'mixed')}")
+        self._opponent_default = opponent
         self._observation_size = (
             COMBAT_OBSERVATION_SIZE if self._task_default == "combat" else OBSERVATION_SIZE
         )
@@ -830,7 +834,11 @@ class MinecraftEnv(gym.Env):
             if options.get("stage") is not None:
                 raise EnvConfigError("stage is only valid for the duel task")
             stage = "pursuit"
-            opponent = options.get("opponent", "zombie")
+            requested = options.get("opponent", self._opponent_default)
+            if requested == "mixed":
+                opponent = str(self.np_random.choice(COMBAT_OPPONENTS))
+            else:
+                opponent = requested
             if opponent not in COMBAT_OPPONENTS:
                 raise EnvConfigError(f"opponent must be one of {COMBAT_OPPONENTS}")
         else:

@@ -54,6 +54,9 @@ from .artifacts import (
 )
 from .env import (
     ACTION_NVEC,
+    ACTION_NVEC_COMBAT,
+    COMBAT_OBSERVATION_SIZE,
+    COMBAT_OPPONENTS,
     DEFAULT_TASK,
     FEATURE_NAMES,
     OBSERVATION_SIZE,
@@ -100,6 +103,7 @@ class TrainConfig:
     ent_coef: float = 0.01
     stage: str = DEFAULT_STAGE
     task: str = DEFAULT_TASK
+    opponent: str = "zombie"
     device: str = "cpu"
     num_threads: int = 1
     seed: int = 42
@@ -140,8 +144,10 @@ class TrainConfig:
         if self.task == "navigate":
             if self.stage != DEFAULT_STAGE:
                 raise EnvConfigError("stage only applies to the duel task")
-        elif self.stage not in _ALLOWED_STAGES:
+        elif self.task == "duel" and self.stage not in _ALLOWED_STAGES:
             raise EnvConfigError(f"stage must be one of {_ALLOWED_STAGES}")
+        if self.task == "combat" and self.opponent not in (*COMBAT_OPPONENTS, "mixed"):
+            raise EnvConfigError(f"combat opponent must be one of {(*COMBAT_OPPONENTS, 'mixed')}")
         if self.device != "cpu":
             raise EnvConfigError(
                 "this project trains PPO on CPU only (device='cpu'); GPU results are not part of the contract"
@@ -339,14 +345,16 @@ def _linear_out_features(module: th.nn.Module) -> list[int]:
 def _validate_spaces(env: gym.Env) -> None:
     if not isinstance(env.action_space, spaces.MultiDiscrete):
         raise EnvConfigError("environment action_space must be MultiDiscrete([3,3,5,3,2,2])")
-    if env.action_space.nvec.tolist() != list(ACTION_NVEC):
+    nvec = env.action_space.nvec.tolist()
+    if nvec not in (list(ACTION_NVEC), list(ACTION_NVEC_COMBAT)):
         raise EnvConfigError(
-            f"environment action_space must be {list(ACTION_NVEC)}, got {env.action_space.nvec.tolist()}"
+            f"environment action_space must be {list(ACTION_NVEC)} or {list(ACTION_NVEC_COMBAT)}, got {nvec}"
         )
     obs_space = env.observation_space
-    if not isinstance(obs_space, spaces.Box) or obs_space.shape != (OBSERVATION_SIZE,):
+    allowed_shapes = ((OBSERVATION_SIZE,), (COMBAT_OBSERVATION_SIZE,))
+    if not isinstance(obs_space, spaces.Box) or obs_space.shape not in allowed_shapes:
         raise EnvConfigError(
-            f"environment observation_space must be Box({OBSERVATION_SIZE},), got {obs_space}"
+            f"environment observation_space must be Box(48,) or Box(88,), got {obs_space}"
         )
     if obs_space.dtype != np.float32:
         raise EnvConfigError(f"environment observation dtype must be float32, got {obs_space.dtype}")
@@ -521,6 +529,7 @@ def _env_factory(config: TrainConfig) -> MinecraftEnv:
         seed=config.seed,
         stage=config.stage,
         task=config.task,
+        opponent=config.opponent,
     )
 
 
@@ -578,6 +587,7 @@ def run_training(
         "runDir": str(run_dir),
         "task": config.task,
         "stage": config.stage,
+        "opponent": config.opponent,
         "seed": config.seed,
         "totalTimesteps": config.total_timesteps,
         "total_timesteps": config.total_timesteps,
@@ -819,6 +829,7 @@ def run_training(
         "walltimeLimitSeconds": config.walltime_seconds,
         "task": config.task,
         "stage": config.stage,
+        "opponent": config.opponent,
         "seed": config.seed,
         "device": config.device,
         "numThreads": config.num_threads,
@@ -954,6 +965,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ent-coef", type=float, default=0.01)
     parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default=DEFAULT_STAGE)
+    parser.add_argument("--opponent", choices=(*COMBAT_OPPONENTS, "mixed"), default="zombie")
     parser.add_argument("--device", default="cpu", choices=("cpu",))
     parser.add_argument("--num-threads", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
@@ -983,6 +995,7 @@ def main(argv: list[str] | None = None) -> int:
         ent_coef=args.ent_coef,
         task=args.task,
         stage=args.stage,
+        opponent=args.opponent,
         device=args.device,
         num_threads=args.num_threads,
         seed=args.seed,

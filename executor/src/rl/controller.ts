@@ -1365,15 +1365,20 @@ export class RlEpisodeController {
 
     const selfDamage = Math.max(0, selfAtStart - newSelfHealth);
     const targetDamage = Math.max(0, targetAtStart - newTargetHealth);
+    // Combat is trained for a no-hit ceiling: damage is punished harder than in
+    // the duel baseline and a flawless kill gets an explicit bonus.
+    const selfDamagePenalty = episode.task === 'combat' ? -0.8 : -0.3;
     const kill = episode.killConfirmed;
+    const flawless = episode.task === 'combat' && kill && newSelfHealth >= 19.99 ? 2 : 0;
     const death = episode.died || newSelfHealth <= 0;
     const wallMs = this.now() - episode.startedAt;
     const timeout = episode.episodeTicks >= RL_MAX_EPISODE_TICKS || wallMs > this.maxEpisodeWallMs;
     const distanceShaping = 0.03 * (Math.min(oldDistance, 8) - Math.min(distance, 8));
     const rewardComponents: Record<string, number> = {
       targetDamage: 0.25 * targetDamage,
-      selfDamage: -0.3 * selfDamage,
+      selfDamage: selfDamagePenalty * selfDamage,
       kill: kill ? 5 : 0,
+      flawless,
       deathOrArena: death || outOfArena ? -5 : 0,
       invalidAttack: invalidAttack ? -0.03 : 0,
       timeCost: -0.01,
@@ -1381,9 +1386,10 @@ export class RlEpisodeController {
       distanceShaping,
     };
     const reward =
-      0.25 * targetDamage -
-      0.3 * selfDamage +
-      (kill ? 5 : 0) -
+      0.25 * targetDamage +
+      selfDamagePenalty * selfDamage +
+      (kill ? 5 : 0) +
+      flawless -
       (death || outOfArena ? 5 : 0) -
       (invalidAttack ? 0.03 : 0) -
       0.01 -
