@@ -20,6 +20,23 @@ export const RL_OBSERVATION_SIZE = 48;
 export const RL_OBSERVATION_VERSION = 'mc-rl-obs-v2';
 
 /**
+ * ``combat`` is the fair-information task added for the general combat policy
+ * (P0/P1 of docs/RL_V3_PLAN.md). It keeps the protocol envelope so v2 clients
+ * stay valid, but uses a larger, task-specific observation:
+ *
+ *  - no RCON target health: ``estimatedTargetHealth`` is derived from observed
+ *    hits and a weapon/armour damage model;
+ *  - explicit opponent type (zombie / skeleton / creeper), self coordinates,
+ *    loadout stats and an event-history ring;
+ *  - same eight action heads as duel (single opponent, target selection is a
+ *    later P2 addition).
+ */
+export const RL_COMBAT_OBSERVATION_SIZE = 80;
+export const RL_COMBAT_OBSERVATION_VERSION = 'mc-rl-combat-obs-v1';
+export const RL_COMBAT_OPPONENTS = ['zombie', 'skeleton', 'creeper'] as const;
+export type RlCombatOpponent = (typeof RL_COMBAT_OPPONENTS)[number];
+
+/**
  * Feature order is part of the model contract: demos were collected against
  * exactly this order and must be re-collected before changing it.
  */
@@ -76,6 +93,95 @@ export const RL_FEATURE_NAMES = [
   'courseProgress',
 ] as const;
 
+export const RL_COMBAT_FEATURE_NAMES = [
+  // self / loadout (0..14)
+  'selfHealth',
+  'selfAbsorption',
+  'selfFood',
+  'armorPoints',
+  'weaponDamage',
+  'weaponSpeed',
+  'shieldActive',
+  'attackCooldown',
+  'onGround',
+  'velocityForward',
+  'velocityRight',
+  'velocityY',
+  'selfX',
+  'selfZ',
+  'boundaryDistance',
+  // target (15..35)
+  'targetPresent',
+  'targetZombie',
+  'targetSkeleton',
+  'targetCreeper',
+  'targetOther',
+  'distance',
+  'targetDx',
+  'targetDz',
+  'targetDy',
+  'yawError',
+  'pitchError',
+  'visible',
+  'targetVelocityForward',
+  'targetVelocityRight',
+  'estimatedTargetHealth',
+  'targetHealthUncertainty',
+  'estimatedTargetReady',
+  'targetReadyUncertainty',
+  'inAttackRange',
+  'targetArmorPoints',
+  'targetWeaponClass',
+  // history summary (36..43)
+  'ageSinceTargetSwing',
+  'ageSinceTargetHit',
+  'targetAttacksLast2s',
+  'recentSelfDamage',
+  'recentTargetDamage',
+  'projectileAge',
+  'projectileThreat',
+  'fuseEstimate',
+  // arena / misc (44..53)
+  'timeRemaining',
+  'edgeForward',
+  'edgeBack',
+  'edgeLeft',
+  'edgeRight',
+  'frontBlocked',
+  'jumpReady',
+  'sprintActive',
+  'selfYaw',
+  'selfPitch',
+  // event ring, oldest -> newest, 4 events x 6 (54..77)
+  'event0Age',
+  'event0Actor',
+  'event0Type',
+  'event0Magnitude',
+  'event0DirForward',
+  'event0DirRight',
+  'event1Age',
+  'event1Actor',
+  'event1Type',
+  'event1Magnitude',
+  'event1DirForward',
+  'event1DirRight',
+  'event2Age',
+  'event2Actor',
+  'event2Type',
+  'event2Magnitude',
+  'event2DirForward',
+  'event2DirRight',
+  'event3Age',
+  'event3Actor',
+  'event3Type',
+  'event3Magnitude',
+  'event3DirForward',
+  'event3DirRight',
+  // extra self state (78..79)
+  'selfFireTicks',
+  'targetHeight',
+] as const;
+
 export const RL_ACTION_NVEC = [3, 3, 5, 3, 2, 2, 2, 2] as const;
 export const RL_ACTION_HEADS = [
   'forward',
@@ -94,7 +200,7 @@ export const RL_CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
 export const RL_MAX_BODY_BYTES = 8192;
 
 /** Task ids understood by the bridge; reset bodies select one of these. */
-export const RL_TASKS = ['duel', 'navigate'] as const;
+export const RL_TASKS = ['duel', 'navigate', 'combat'] as const;
 export type RlTask = (typeof RL_TASKS)[number];
 
 /** Duel stages (`navigate` has no stages). */
@@ -105,7 +211,11 @@ export type RlStage = (typeof RL_DUEL_STAGES)[number];
 export const RL_DEFAULT_TASK: RlTask = 'duel';
 
 export function isRlTask(value: unknown): value is RlTask {
-  return value === 'duel' || value === 'navigate';
+  return value === 'duel' || value === 'navigate' || value === 'combat';
+}
+
+export function isRlCombatOpponent(value: unknown): value is RlCombatOpponent {
+  return value === 'zombie' || value === 'skeleton' || value === 'creeper';
 }
 
 export function isRlStage(value: unknown): value is RlStage {
@@ -135,6 +245,13 @@ export const RL_TASK_INFO: readonly RlTaskInfo[] = [
     observationSize: RL_OBSERVATION_SIZE,
     actionNvec: [...RL_ACTION_NVEC],
     featureNames: [...RL_FEATURE_NAMES],
+  },
+  {
+    id: 'combat',
+    stages: [],
+    observationSize: RL_COMBAT_OBSERVATION_SIZE,
+    actionNvec: [...RL_ACTION_NVEC],
+    featureNames: [...RL_COMBAT_FEATURE_NAMES],
   },
 ] as const;
 
@@ -168,7 +285,10 @@ export function validateAction(action: unknown): RlActionResult {
 }
 
 export type ResetValidation =
-  | { ok: true; value: { seed?: number; stage: RlStage; task: RlTask } }
+  | {
+      ok: true;
+      value: { seed?: number; stage: RlStage; task: RlTask; opponent?: RlCombatOpponent };
+    }
   | { ok: false; reasons: string[] };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -206,10 +326,21 @@ export function validateResetBody(body: unknown): ResetValidation {
       stage = body.stage;
     }
   }
+  let opponent: RlCombatOpponent | undefined;
+  if (body.opponent !== undefined) {
+    if (!isRlCombatOpponent(body.opponent)) {
+      reasons.push(`opponent must be one of ${RL_COMBAT_OPPONENTS.join(', ')}`);
+    } else if (task !== 'combat') {
+      reasons.push(`opponent is only valid for the combat task, got task=${task}`);
+    } else {
+      opponent = body.opponent;
+    }
+  }
   if (reasons.length > 0) return { ok: false, reasons };
-  return seed === undefined
-    ? { ok: true, value: { stage, task } }
-    : { ok: true, value: { seed, stage, task } };
+  const value: { stage: RlStage; task: RlTask; seed?: number; opponent?: RlCombatOpponent } = { stage, task };
+  if (seed !== undefined) value.seed = seed;
+  if (opponent !== undefined) value.opponent = opponent;
+  return { ok: true, value };
 }
 
 export type StepValidation =

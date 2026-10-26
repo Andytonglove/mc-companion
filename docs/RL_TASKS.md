@@ -181,3 +181,34 @@ killRate/returns`；`train` 的 `episodes` 段增加 `successes/falls/outOfCours
 - 掉落立即终止，但身体仍在下坠，重置路径依赖"先显式重生再 readiness"的修复；
 - HTTP owner 仍无 TTL（客户端崩溃需重启桥），这是 v1 遗留缺口；
 - 训练/评估与桥独占：同一时刻只能有一个 Gym 客户端持有 owner，第二个会 409。
+
+## 10. combat 任务（P0/P1，2026-10-26）
+
+`combat` 是 `mc-rl-v3` 设计（`docs/RL_V3_PLAN.md`）的第一个落地任务，协议外壳仍是 `mc-rl-v2`，但观测是 **80 维、任务专属、公平信息**：
+
+- 删除了 RCON 读来的 `targetHealth`；观测里的 `estimatedTargetHealth` 由“命中事件累计伤害 + 武器/护甲伤害模型 + 不确定度”估计，RCON 只用于奖励/评估真值；
+- 新增 `targetZombie/targetSkeleton/targetCreeper` 类型位、`selfX/selfZ/boundaryDistance`、武器/护甲属性；
+- 新增最近 4 条事件环（age/actor/type/magnitude/dir）与 `estimatedTargetReady`、`projectileAge`、`fuseEstimate` 等事件推断特征；
+- reset 支持 `opponent=zombie|skeleton|creeper`：僵尸铁剑+盾+铁胸甲，骷髅弓，苦力怕无装备；全部冻结召唤、4.5–5.5 格外启动 AI。
+
+### 实测（训练服、无 guard、CPU）
+
+| 策略 | 僵尸 | 骷髅 | 苦力怕 |
+|---|---|---|---|
+| 规则教师（各 20 局，seed 6000/6200） | 20/20 | 20/20（seed 6000） | 20/20 |
+| BC（仅僵尸 40 局，688 transitions） | **18/20**（2 死） | — | — |
+| 混合 BC（40 僵尸 + 20 骷髅 + 20 苦力怕，1425 transitions） | **15/15** | **1/15**（14 次出界） | **15/15** |
+| 混合 BC + 骷髅 DAgger + 边界安全层 | 10/10 | **3/15**（7 出界、5 超时） | 10/10 |
+
+结论：P0 的公平信息层和僵尸策略成立；P1 的苦力怕策略成立；**骷髅是未闭合缺口**——开阔场地里骷髅会持续拉开距离，近战教师/策略都会追到边线。需要下一轮加“弓/远程动作头”或缩小场地/加障碍课程，而不是继续用同一套近战动作硬追。
+
+复跑示例：
+
+```bash
+cd rl
+MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m mc_rl.imitation collect \
+  --base-url http://127.0.0.1:8890 --task combat --opponent zombie \
+  --run-dir runs/demos-combat-zombie-1 --episodes 40 --max-steps 60 --seed 3000
+MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m mc_rl.imitation train \
+  --dataset runs/demos-combat-zombie-1/demonstrations.npz --run-dir runs/bc-combat-zombie-1 --epochs 300
+```

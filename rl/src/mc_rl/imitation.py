@@ -55,6 +55,9 @@ from .artifacts import (
 from .env import (
     ACTION_HEADS,
     ACTION_NVEC,
+    COMBAT_FEATURE_NAMES,
+    COMBAT_OBSERVATION_SIZE,
+    COMBAT_OPPONENTS,
     DEFAULT_TASK,
     TASKS,
     FEATURE_NAMES,
@@ -83,6 +86,7 @@ DEMONSTRATION_SOURCE = "scripted-expert-live-demonstrations"
 TEACHER_VERSION = "scripted-diagnostic-v1"
 HEAD_NAMES = tuple(ACTION_HEADS)
 FEATURE_INDEX = {name: index for index, name in enumerate(FEATURE_NAMES)}
+COMBAT_FEATURE_INDEX = {name: index for index, name in enumerate(COMBAT_FEATURE_NAMES)}
 DUEL_STYLES = ("basic", "kite")
 _ALLOWED_STAGES = ("stationary", "pursuit")
 _MAX_SEED = (1 << 53) - 1
@@ -104,6 +108,7 @@ def teacher_action(
     task: str = DEFAULT_TASK,
     *,
     duel_style: str = "basic",
+    opponent: str = "zombie",
 ) -> np.ndarray:
     """Diagnostic scripted teacher.
 
@@ -113,13 +118,18 @@ def teacher_action(
     """
 
     obs = np.asarray(observation, dtype=np.float32)
-    if obs.shape != (OBSERVATION_SIZE,):
-        raise TeacherRuleError(f"teacher expects a ({OBSERVATION_SIZE},) observation, got {obs.shape}")
+    expected = COMBAT_OBSERVATION_SIZE if task == "combat" else OBSERVATION_SIZE
+    if obs.shape != (expected,):
+        raise TeacherRuleError(f"teacher expects a ({expected},) observation, got {obs.shape}")
     if not np.all(np.isfinite(obs)):
         raise TeacherRuleError("teacher observation contains non-finite values")
 
     if task == "navigate":
         return _navigate_teacher_action(obs)
+    if task == "combat":
+        if opponent not in COMBAT_OPPONENTS:
+            raise TeacherRuleError(f"opponent must be one of {COMBAT_OPPONENTS}")
+        return _combat_teacher_action(obs, opponent)
     if duel_style not in DUEL_STYLES:
         raise TeacherRuleError(f"duel_style must be one of {DUEL_STYLES}, got {duel_style!r}")
     if duel_style == "kite":
@@ -245,6 +255,74 @@ def _duel_kite_teacher_action(obs: np.ndarray) -> np.ndarray:
     return action
 
 
+def _combat_teacher_action(obs: np.ndarray, opponent: str) -> np.ndarray:
+    """Fair-info combat teacher for the 80-dim observation.
+
+    Zombie: shield-first kite rule.  Skeleton: sprint-chase with the shield up.
+    Creeper: hit, back off, repeat.  Near the arena boundary the teacher keeps
+    facing the opponent but backpedals toward the centre instead of chasing out.
+    """
+
+    action = np.zeros(len(ACTION_NVEC), dtype=np.int64)
+    self_x = float(obs[COMBAT_FEATURE_INDEX["selfX"]]) * 12.0
+    self_z = float(obs[COMBAT_FEATURE_INDEX["selfZ"]]) * 12.0
+    boundary = float(obs[COMBAT_FEATURE_INDEX["boundaryDistance"]]) * 12.0
+    absolute_yaw = float(obs[COMBAT_FEATURE_INDEX["selfYaw"]]) * math.pi
+    distance = float(obs[COMBAT_FEATURE_INDEX["distance"]]) * 16.0
+    yaw = float(obs[COMBAT_FEATURE_INDEX["yawError"]]) * math.pi
+    pitch = float(obs[COMBAT_FEATURE_INDEX["pitchError"]]) * (math.pi / 2)
+    cooldown = float(obs[COMBAT_FEATURE_INDEX["attackCooldown"]])
+    visible = float(obs[COMBAT_FEATURE_INDEX["visible"]]) > 0.5
+    in_range = float(obs[COMBAT_FEATURE_INDEX["inAttackRange"]]) > 0.5
+    hurt = float(obs[COMBAT_FEATURE_INDEX["recentSelfDamage"]]) > 0.005
+
+    if abs(yaw) > 0.015:
+        if yaw > 0:
+            action[2] = 4 if abs(yaw) > 0.06 else 3
+        else:
+            action[2] = 1 if abs(yaw) > 0.06 else 2
+    if abs(pitch) > 0.035:
+        action[3] = 2 if pitch > 0 else 1
+
+    if boundary < 2.8:
+        # Keep facing the opponent (shield coverage) but move toward the centre.
+        forward_x = -math.sin(absolute_yaw)
+        forward_z = -math.cos(absolute_yaw)
+        center_dot = forward_x * (-self_x) + forward_z * (-self_z)
+        action[0] = 1 if center_dot >= 0 else 2
+        action[5] = 1
+        action[7] = 1
+        return action
+
+    aligned = abs(yaw) < 0.16 and abs(pitch) < 0.25
+    ready = cooldown > 0.95
+    if hurt:
+        action[5] = 1
+        action[0] = 2
+    elif ready and in_range and aligned and visible:
+        action[4] = 1
+    else:
+        action[5] = 1
+        if opponent == "skeleton":
+            if distance > 3.4:
+                action[0] = 1
+                action[7] = 1
+        elif opponent == "creeper":
+            if distance < 3.4:
+                action[0] = 2
+            elif distance > 3.8:
+                action[0] = 1
+        else:
+            if distance > 3.4:
+                action[0] = 1
+            elif distance < 1.4:
+                action[0] = 2
+
+    if np.any(action < 0) or np.any(action >= np.asarray(ACTION_NVEC, dtype=np.int64)):
+        raise TeacherRuleError("combat teacher produced an out-of-range action")
+    return action
+
+
 # ---------------------------------------------------------------------------
 # Collection
 # ---------------------------------------------------------------------------
@@ -257,6 +335,7 @@ class CollectConfig:
     seed: int = 2000
     stage: str = "stationary"
     task: str = DEFAULT_TASK
+    opponent: str = "zombie"
     duel_style: str = "basic"
     token: str | None = None
     token_file: str | None = None
@@ -278,10 +357,12 @@ class CollectConfig:
             raise EnvConfigError(f"task must be one of {TASKS}")
         if self.duel_style not in DUEL_STYLES:
             raise EnvConfigError(f"duel_style must be one of {DUEL_STYLES}")
+        if self.task == "combat" and self.opponent not in COMBAT_OPPONENTS:
+            raise EnvConfigError(f"opponent must be one of {COMBAT_OPPONENTS}")
         if self.task == "navigate":
             if self.stage != "stationary":
                 raise EnvConfigError("stage only applies to the duel task")
-        elif self.stage not in _ALLOWED_STAGES:
+        elif self.task == "duel" and self.stage not in _ALLOWED_STAGES:
             raise EnvConfigError(f"stage must be one of {_ALLOWED_STAGES}")
 
 
@@ -296,7 +377,9 @@ def _empty_transition_arrays() -> dict[str, list[Any]]:
     }
 
 
-def _stack_transitions(bucket: Mapping[str, list[Any]]) -> dict[str, np.ndarray]:
+def _stack_transitions(
+    bucket: Mapping[str, list[Any]], observation_size: int = OBSERVATION_SIZE
+) -> dict[str, np.ndarray]:
     observations = bucket["observations"]
     actions = bucket["actions"]
     episode_ids = bucket["episodeIds"]
@@ -308,7 +391,7 @@ def _stack_transitions(bucket: Mapping[str, list[Any]]) -> dict[str, np.ndarray]
         obs_array = np.stack(observations).astype(np.float32, copy=False)
         action_array = np.stack(actions).astype(np.int64, copy=False)
     else:
-        obs_array = np.zeros((0, OBSERVATION_SIZE), dtype=np.float32)
+        obs_array = np.zeros((0, observation_size), dtype=np.float32)
         action_array = np.zeros((0, len(ACTION_NVEC)), dtype=np.int64)
     return {
         "observations": obs_array,
@@ -332,8 +415,10 @@ def _validate_transition_arrays(arrays: Mapping[str, np.ndarray], *, require_sou
     terminated = arrays["terminated"]
     truncated = arrays["truncated"]
 
-    if obs.ndim != 2 or obs.shape[1] != OBSERVATION_SIZE:
-        raise DatasetError(f"observations must be (N,{OBSERVATION_SIZE}), got {obs.shape}")
+    if obs.ndim != 2 or obs.shape[1] not in (OBSERVATION_SIZE, COMBAT_OBSERVATION_SIZE):
+        raise DatasetError(
+            f"observations must be (N,{OBSERVATION_SIZE}) or (N,{COMBAT_OBSERVATION_SIZE}), got {obs.shape}"
+        )
     count = obs.shape[0]
     if actions.shape != (count, len(ACTION_NVEC)):
         raise DatasetError(
@@ -393,6 +478,7 @@ def _collect_episode(
     stage: str,
     max_steps: int,
     task: str = DEFAULT_TASK,
+    opponent: str = "zombie",
     duel_style: str = "basic",
 ) -> tuple[dict[str, list[Any]], dict[str, Any]]:
     """Run one scripted episode.
@@ -421,7 +507,7 @@ def _collect_episode(
     error: dict[str, str] | None = None
 
     for _ in range(max_steps):
-        action = teacher_action(obs, task, duel_style=duel_style)
+        action = teacher_action(obs, task, duel_style=duel_style, opponent=opponent)
         pre_observation = np.asarray(obs, dtype=np.float32).copy()
         try:
             next_obs, reward, terminated, truncated, step_info = env.step(action)
@@ -461,6 +547,7 @@ def _collect_episode(
         "episodeId": episode_id,
         "stage": stage,
         "task": task,
+        "opponent": opponent,
         "steps": steps,
         "totalReward": round(total_reward, 6),
         "terminated": bool(terminated),
@@ -499,6 +586,10 @@ def collect_demonstrations(
         "task": config.task,
         "stage": config.stage,
         "duelStyle": config.duel_style,
+        "opponent": config.opponent,
+        "observationSize": COMBAT_OBSERVATION_SIZE if config.task == "combat" else OBSERVATION_SIZE,
+        "opponent": config.opponent,
+        "observationSize": COMBAT_OBSERVATION_SIZE if config.task == "combat" else OBSERVATION_SIZE,
         "teacher": TEACHER_VERSION,
         "source": DEMONSTRATION_SOURCE,
         "training": False,
@@ -545,6 +636,7 @@ def collect_demonstrations(
                 stage=config.stage,
                 max_steps=config.max_steps,
                 task=config.task,
+                opponent=config.opponent,
                 duel_style=config.duel_style,
             )
             meta["index"] = index
@@ -561,7 +653,9 @@ def collect_demonstrations(
                     "episode": meta,
                     "task": config.task,
                     "duelStyle": config.duel_style,
-                    "featureNames": list(FEATURE_NAMES),
+                    "opponent": config.opponent,
+                    "observationSize": COMBAT_OBSERVATION_SIZE if config.task == "combat" else OBSERVATION_SIZE,
+                    "featureNames": list(COMBAT_FEATURE_NAMES if config.task == "combat" else FEATURE_NAMES),
                     "actionNvec": list(ACTION_NVEC),
                 }
                 atomic_write_npz(
@@ -610,7 +704,8 @@ def collect_demonstrations(
             except BaseException:
                 pass
 
-    arrays = _stack_transitions(collected)
+    observation_size = COMBAT_OBSERVATION_SIZE if config.task == "combat" else OBSERVATION_SIZE
+    arrays = _stack_transitions(collected, observation_size)
     total_steps = int(arrays["observations"].shape[0])
     completed_episodes = sum(1 for meta in episodes_meta if meta["complete"])
     kills_observed = sum(1 for meta in episodes_meta if meta["killConfirmed"])
@@ -642,6 +737,8 @@ def collect_demonstrations(
         "task": config.task,
         "stage": config.stage,
         "duelStyle": config.duel_style,
+        "opponent": config.opponent,
+        "observationSize": COMBAT_OBSERVATION_SIZE if config.task == "combat" else OBSERVATION_SIZE,
         "seedBase": int(config.seed),
         "episodesRequested": config.episodes,
         "episodesAttempted": len(episodes_meta),
@@ -654,7 +751,7 @@ def collect_demonstrations(
         "kills": kills_observed if complete else 0,
         "killsObserved": kills_observed,
         "claimsKills": bool(complete and kills_observed > 0),
-        "featureNames": list(FEATURE_NAMES),
+        "featureNames": list(COMBAT_FEATURE_NAMES if config.task == "combat" else FEATURE_NAMES),
         "actionNvec": list(ACTION_NVEC),
         "episodes": episodes_meta,
         "errors": errors,
@@ -756,8 +853,13 @@ def load_dataset(path: str | Path) -> LoadedDataset:
     ids = [str(value) for value in arrays["episodeIds"]]
     if len(set(ids)) < 2:
         raise DatasetError("episode-level split requires at least 2 distinct episodes")
-    if meta.get("featureNames") is not None and list(meta["featureNames"]) != list(FEATURE_NAMES):
-        raise DatasetError("dataset featureNames do not match the 48-feature mc-rl-v2 contract")
+    expected_names = (
+        list(COMBAT_FEATURE_NAMES)
+        if observations.shape[1] == COMBAT_OBSERVATION_SIZE
+        else list(FEATURE_NAMES)
+    )
+    if meta.get("featureNames") is not None and list(meta["featureNames"]) != expected_names:
+        raise DatasetError("dataset featureNames do not match the observation size")
     if meta.get("actionNvec") is not None and list(meta["actionNvec"]) != list(ACTION_NVEC):
         raise DatasetError("dataset actionNvec does not match the mc-rl-v2 action space")
     return LoadedDataset(path=dataset_path, arrays=arrays, meta=meta)
@@ -810,9 +912,9 @@ class OfflineEnv(gym.Env):
 
     metadata = {"render_modes": []}
 
-    def __init__(self) -> None:
+    def __init__(self, observation_size: int = OBSERVATION_SIZE) -> None:
         super().__init__()
-        self.observation_space = spaces.Box(-1.0, 1.0, (OBSERVATION_SIZE,), dtype=np.float32)
+        self.observation_space = spaces.Box(-1.0, 1.0, (observation_size,), dtype=np.float32)
         self.action_space = spaces.MultiDiscrete(
             np.asarray(ACTION_NVEC, dtype=np.int64), dtype=np.int64
         )
@@ -1002,7 +1104,7 @@ def train_bc(
     holdout_obs = observations[holdout_indices]
     holdout_actions = actions[holdout_indices]
 
-    offline_env = OfflineEnv()
+    offline_env = OfflineEnv(int(dataset.arrays["observations"].shape[1]))
     vec_env = DummyVecEnv([lambda: offline_env])
     evaluation_history: list[dict[str, Any]] = []
     best_state: dict[str, th.Tensor] | None = None
@@ -1211,6 +1313,7 @@ def _build_collect_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=2000)
     parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
     parser.add_argument("--duel-style", choices=DUEL_STYLES, default="basic")
+    parser.add_argument("--opponent", choices=COMBAT_OPPONENTS, default="zombie")
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default="stationary")
     parser.add_argument("--token-file", default=None)
     parser.add_argument("--timeout", type=float, default=15.0)
@@ -1241,6 +1344,7 @@ def _add_collect_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--seed", type=int, default=2000)
     parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
     parser.add_argument("--duel-style", choices=DUEL_STYLES, default="basic")
+    parser.add_argument("--opponent", choices=COMBAT_OPPONENTS, default="zombie")
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default="stationary")
     parser.add_argument("--token-file", default=None)
     parser.add_argument("--timeout", type=float, default=15.0)
@@ -1281,6 +1385,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_steps=args.max_steps,
                 seed=args.seed,
                 task=args.task,
+                opponent=args.opponent,
                 duel_style=args.duel_style,
                 stage=args.stage,
                 token_file=args.token_file,

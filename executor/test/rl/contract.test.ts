@@ -5,6 +5,8 @@ import {
   RL_ACTION_NVEC,
   RL_ACTION_TICKS,
   RL_ACTION_TICK_MODE,
+  RL_COMBAT_FEATURE_NAMES,
+  RL_COMBAT_OBSERVATION_SIZE,
   RL_DEFAULT_TASK,
   RL_FEATURE_NAMES,
   RL_OBSERVATION_SIZE,
@@ -35,7 +37,7 @@ test('the RL protocol constants match the v2 contract', () => {
   ]);
   assert.equal(RL_ACTION_TICKS, 4);
   assert.equal(RL_ACTION_TICK_MODE, 'hold-minimum-variable-step');
-  assert.deepEqual([...RL_TASKS], ['duel', 'navigate']);
+  assert.deepEqual([...RL_TASKS], ['duel', 'navigate', 'combat']);
   assert.equal(RL_DEFAULT_TASK, 'duel');
 });
 
@@ -95,15 +97,30 @@ test('feature names are in the exact documented order', () => {
   );
 });
 
-test('health task metadata covers both tasks with one shared space', () => {
-  assert.deepEqual(RL_TASK_INFO.map((task) => task.id), ['duel', 'navigate']);
+test('health task metadata covers all tasks with task-specific observation spaces', () => {
+  assert.deepEqual(RL_TASK_INFO.map((task) => task.id), ['duel', 'navigate', 'combat']);
   assert.deepEqual([...RL_TASK_INFO[0]!.stages], ['stationary', 'pursuit']);
   assert.deepEqual([...RL_TASK_INFO[1]!.stages], []);
+  assert.deepEqual([...RL_TASK_INFO[2]!.stages], []);
   for (const task of RL_TASK_INFO) {
-    assert.equal(task.observationSize, 48);
+    const combat = task.id === 'combat';
+    assert.equal(task.observationSize, combat ? RL_COMBAT_OBSERVATION_SIZE : 48);
+    assert.equal(task.featureNames.length, task.observationSize);
     assert.deepEqual([...task.actionNvec], [3, 3, 5, 3, 2, 2, 2, 2]);
-    assert.deepEqual([...task.featureNames], [...RL_FEATURE_NAMES]);
+    assert.deepEqual(
+      [...task.featureNames],
+      [...(combat ? RL_COMBAT_FEATURE_NAMES : RL_FEATURE_NAMES)],
+    );
   }
+});
+
+test('validateResetBody accepts combat with an opponent and rejects misuse', () => {
+  const ok = validateResetBody({ task: 'combat', opponent: 'skeleton' });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.ok ? ok.value.opponent : null, 'skeleton');
+  assert.equal(validateResetBody({ task: 'duel', opponent: 'zombie' }).ok, false);
+  assert.equal(validateResetBody({ task: 'combat', opponent: 'pig' }).ok, false);
+  assert.equal(validateResetBody({ task: 'combat', stage: 'pursuit' }).ok, false);
 });
 
 test('validateAction accepts eight in-range integers', () => {

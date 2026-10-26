@@ -41,6 +41,7 @@ function baseInfo(overrides: Partial<RlInfo> = {}): RlInfo {
     reason: null,
     selfHealth: 20,
     targetHealth: 20,
+    opponent: null,
     outOfArena: false,
     invalidAttack: false,
     success: false,

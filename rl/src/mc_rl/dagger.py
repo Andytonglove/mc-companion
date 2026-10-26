@@ -68,6 +68,7 @@ class DaggerConfig:
     seed: int = 5000
     task: str = DEFAULT_TASK
     stage: str = "stationary"
+    opponent: str = "zombie"
     duel_style: str = "basic"
     epochs: int = 300
     batch_size: int = 128
@@ -101,8 +102,10 @@ class DaggerConfig:
             raise EnvConfigError(f"task must be one of {TASKS}")
         if self.duel_style not in DUEL_STYLES:
             raise EnvConfigError(f"duel_style must be one of {DUEL_STYLES}")
-        if self.task == "navigate":
-            if self.stage != "stationary":
+        if self.task == "combat" and self.opponent not in ("zombie", "skeleton", "creeper"):
+            raise EnvConfigError("opponent must be zombie, skeleton or creeper")
+        if self.task in ("navigate", "combat"):
+            if self.task == "navigate" and self.stage != "stationary":
                 raise EnvConfigError("stage only applies to the duel task")
         elif self.stage not in _ALLOWED_STAGES:
             raise EnvConfigError(f"stage must be one of {_ALLOWED_STAGES}")
@@ -130,6 +133,8 @@ def _reset_options(config: DaggerConfig) -> dict[str, Any]:
     options: dict[str, Any] = {"task": config.task}
     if config.task == "duel":
         options["stage"] = config.stage
+    elif config.task == "combat":
+        options["opponent"] = config.opponent
     return options
 
 
@@ -142,6 +147,7 @@ def rollout_episode(
     options: dict[str, Any],
     max_steps: int,
     duel_style: str = "basic",
+    opponent: str = "zombie",
 ) -> tuple[dict[str, list[Any]], dict[str, Any]]:
     """Run one learner-driven episode and label every state with the teacher."""
 
@@ -164,7 +170,7 @@ def rollout_episode(
     truncated = False
     final_info: dict[str, Any] = {}
     for _ in range(max_steps):
-        label = teacher_action(observation, task, duel_style=duel_style)
+        label = teacher_action(observation, task, duel_style=duel_style, opponent=opponent)
         action, _ = model.predict(observation, deterministic=True)
         bucket["observations"].append(np.asarray(observation, dtype=np.float32).copy())
         bucket["actions"].append(np.asarray(label, dtype=np.int64).copy())
@@ -214,7 +220,10 @@ def _stack_rollouts(
             else:
                 pieces.append(np.asarray(values, dtype=dtype))
         if not pieces:
-            return np.zeros((0, OBSERVATION_SIZE) if key == "observations" else (0,), dtype=dtype)
+            width = OBSERVATION_SIZE
+            if base_arrays is not None and "observations" in base_arrays:
+                width = int(np.asarray(base_arrays["observations"]).shape[1])
+            return np.zeros((0, width) if key == "observations" else (0,), dtype=dtype)
         return np.concatenate(pieces, axis=0)
 
     return {
@@ -264,6 +273,7 @@ def run_dagger(
         "seed": int(config.seed),
         "task": config.task,
         "stage": config.stage,
+        "opponent": config.opponent,
         "duelStyle": config.duel_style,
         "epochs": config.epochs,
         "batchSize": config.batch_size,
@@ -301,6 +311,7 @@ def run_dagger(
                     options=_reset_options(config),
                     max_steps=config.max_steps,
                     duel_style=config.duel_style,
+                    opponent=config.opponent,
                 )
                 buckets.append(bucket)
                 episodes.append(meta)
@@ -323,7 +334,7 @@ def run_dagger(
                         "maxSteps": config.max_steps,
                         "seedBase": int(config.seed),
                     },
-                    "featureNames": list(FEATURE_NAMES),
+                    "featureNames": list(dataset.meta.get("featureNames") or FEATURE_NAMES),
                     "actionNvec": list(ACTION_NVEC),
                     "episodes": episodes,
                 }
@@ -422,6 +433,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=5000)
     parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
     parser.add_argument("--duel-style", choices=DUEL_STYLES, default="basic")
+    parser.add_argument("--opponent", choices=("zombie","skeleton","creeper"), default="zombie")
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default="stationary")
     parser.add_argument("--epochs", type=int, default=300)
     parser.add_argument("--batch-size", type=int, default=128)
@@ -443,6 +455,7 @@ def main(argv: list[str] | None = None) -> int:
         max_steps=args.max_steps,
         seed=args.seed,
         task=args.task,
+        opponent=args.opponent,
         duel_style=args.duel_style,
         stage=args.stage,
         epochs=args.epochs,

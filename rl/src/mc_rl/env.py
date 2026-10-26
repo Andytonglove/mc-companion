@@ -71,7 +71,7 @@ ACTION_HEADS: tuple[str, ...] = (
     "jump",
     "sprint",
 )
-TASKS: tuple[str, ...] = ("duel", "navigate")
+TASKS: tuple[str, ...] = ("duel", "navigate", "combat")
 DEFAULT_TASK = "duel"
 DEFAULT_TIMEOUT_S = 15.0
 MAX_SEED = (1 << 53) - 1
@@ -126,6 +126,91 @@ FEATURE_NAMES: tuple[str, ...] = (
     "jumpReady",
     "sprintActive",
     "courseProgress",
+)
+
+COMBAT_OBSERVATION_SIZE = 80
+COMBAT_OPPONENTS: tuple[str, ...] = ("zombie", "skeleton", "creeper")
+COMBAT_FEATURE_NAMES: tuple[str, ...] = (
+    "selfHealth",
+    "selfAbsorption",
+    "selfFood",
+    "armorPoints",
+    "weaponDamage",
+    "weaponSpeed",
+    "shieldActive",
+    "attackCooldown",
+    "onGround",
+    "velocityForward",
+    "velocityRight",
+    "velocityY",
+    "selfX",
+    "selfZ",
+    "boundaryDistance",
+    "targetPresent",
+    "targetZombie",
+    "targetSkeleton",
+    "targetCreeper",
+    "targetOther",
+    "distance",
+    "targetDx",
+    "targetDz",
+    "targetDy",
+    "yawError",
+    "pitchError",
+    "visible",
+    "targetVelocityForward",
+    "targetVelocityRight",
+    "estimatedTargetHealth",
+    "targetHealthUncertainty",
+    "estimatedTargetReady",
+    "targetReadyUncertainty",
+    "inAttackRange",
+    "targetArmorPoints",
+    "targetWeaponClass",
+    "ageSinceTargetSwing",
+    "ageSinceTargetHit",
+    "targetAttacksLast2s",
+    "recentSelfDamage",
+    "recentTargetDamage",
+    "projectileAge",
+    "projectileThreat",
+    "fuseEstimate",
+    "timeRemaining",
+    "edgeForward",
+    "edgeBack",
+    "edgeLeft",
+    "edgeRight",
+    "frontBlocked",
+    "jumpReady",
+    "sprintActive",
+    "selfYaw",
+    "selfPitch",
+    "event0Age",
+    "event0Actor",
+    "event0Type",
+    "event0Magnitude",
+    "event0DirForward",
+    "event0DirRight",
+    "event1Age",
+    "event1Actor",
+    "event1Type",
+    "event1Magnitude",
+    "event1DirForward",
+    "event1DirRight",
+    "event2Age",
+    "event2Actor",
+    "event2Type",
+    "event2Magnitude",
+    "event2DirForward",
+    "event2DirRight",
+    "event3Age",
+    "event3Actor",
+    "event3Type",
+    "event3Magnitude",
+    "event3DirForward",
+    "event3DirRight",
+    "selfFireTicks",
+    "targetHeight",
 )
 
 _TOKEN_ENV = "MC_RL_TOKEN"
@@ -340,17 +425,17 @@ def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _validate_observation(payload: Any) -> np.ndarray:
-    if not isinstance(payload, (list, tuple)) or len(payload) != OBSERVATION_SIZE:
+def _validate_observation(payload: Any, size: int = OBSERVATION_SIZE) -> np.ndarray:
+    if not isinstance(payload, (list, tuple)) or len(payload) != size:
         raise EnvProtocolError(
-            f"observation must be a list of {OBSERVATION_SIZE} numbers, got {type(payload).__name__}"
+            f"observation must be a list of {size} numbers, got {type(payload).__name__}"
         )
     try:
         raw = np.asarray(payload)
     except (TypeError, ValueError) as exc:
         raise EnvProtocolError(f"observation is not numeric: {exc}") from exc
-    if raw.shape != (OBSERVATION_SIZE,):
-        raise EnvProtocolError(f"observation shape must be ({OBSERVATION_SIZE},), got {raw.shape}")
+    if raw.shape != (size,):
+        raise EnvProtocolError(f"observation shape must be ({size},), got {raw.shape}")
     if not np.issubdtype(raw.dtype, np.number):
         raise EnvProtocolError(f"observation dtype must be numeric, got {raw.dtype}")
     obs = raw.astype(np.float32, copy=True)
@@ -435,6 +520,13 @@ class MinecraftEnv(gym.Env):
         self.base_url = validate_base_url(base_url)
         self._stage_default = _validate_stage(stage)
         self._task_default = _validate_task(task)
+        self._observation_size = (
+            COMBAT_OBSERVATION_SIZE if self._task_default == "combat" else OBSERVATION_SIZE
+        )
+        self.feature_names = list(
+            COMBAT_FEATURE_NAMES if self._task_default == "combat" else FEATURE_NAMES
+        )
+        self.featureNames = list(self.feature_names)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
             raise EnvConfigError("timeout must be a positive number of seconds")
         self.timeout_seconds = float(timeout)
@@ -453,7 +545,7 @@ class MinecraftEnv(gym.Env):
         self.observation_space = spaces.Box(
             low=-1.0,
             high=1.0,
-            shape=(OBSERVATION_SIZE,),
+            shape=(self._observation_size,),
             dtype=np.float32,
         )
         self.action_space = spaces.MultiDiscrete(
@@ -477,6 +569,7 @@ class MinecraftEnv(gym.Env):
         self._last_step_id: int | None = 0
         self._episode_stage: str | None = None
         self._episode_task: str | None = None
+        self._episode_opponent: str | None = None
         self._episode_seed: int | None = None
         self._episode_finished = False
         self._last_transition_info: dict[str, Any] | None = None
@@ -493,6 +586,14 @@ class MinecraftEnv(gym.Env):
     @property
     def task(self) -> str:
         return self._episode_task or self._task_default
+
+    @property
+    def opponent(self) -> str | None:
+        return self._episode_opponent
+
+    @property
+    def observation_size(self) -> int:
+        return self._observation_size
 
     @property
     def episode_id(self) -> str | None:
@@ -655,7 +756,7 @@ class MinecraftEnv(gym.Env):
             not isinstance(name, str) for name in feature_names
         ):
             raise EnvProtocolError("health.featureNames must be a list of strings")
-        if strict_features and list(feature_names) != list(FEATURE_NAMES):
+        if strict_features and self._task_default != "combat" and list(feature_names) != list(FEATURE_NAMES):
             raise EnvProtocolError(
                 "health.featureNames does not match the 32-feature contract in order"
             )
@@ -666,6 +767,18 @@ class MinecraftEnv(gym.Env):
         if type(payload["isolated"]) is not bool:
             raise EnvProtocolError("health.isolated must be a boolean")
 
+        tasks = payload.get("tasks")
+        if self._task_default == "combat":
+            if not isinstance(tasks, (list, tuple)):
+                raise EnvProtocolError("health.tasks must list the combat task")
+            combat = next((item for item in tasks if isinstance(item, dict) and item.get("id") == "combat"), None)
+            if combat is None:
+                raise EnvProtocolError("health.tasks is missing the combat task")
+            if combat.get("observationSize") != COMBAT_OBSERVATION_SIZE:
+                raise EnvProtocolError(
+                    f"combat observationSize must be {COMBAT_OBSERVATION_SIZE}, "
+                    f"got {combat.get('observationSize')!r}"
+                )
         result = dict(payload)
         result["featureNames"] = list(feature_names)
         return result
@@ -687,15 +800,27 @@ class MinecraftEnv(gym.Env):
             options = {}
         if not isinstance(options, Mapping):
             raise EnvConfigError("reset options must be a mapping")
-        unknown = set(options) - {"stage", "task"}
+        unknown = set(options) - {"stage", "task", "opponent"}
         if unknown:
             raise EnvConfigError(f"unsupported reset options: {', '.join(sorted(unknown))}")
         task = _validate_task(options.get("task", self._task_default))
+        opponent: str | None = None
         if task == "duel":
             stage = _validate_stage(options.get("stage", self._stage_default))
+            if options.get("opponent") is not None:
+                raise EnvConfigError("opponent is only valid for the combat task")
+        elif task == "combat":
+            if options.get("stage") is not None:
+                raise EnvConfigError("stage is only valid for the duel task")
+            stage = "pursuit"
+            opponent = options.get("opponent", "zombie")
+            if opponent not in COMBAT_OPPONENTS:
+                raise EnvConfigError(f"opponent must be one of {COMBAT_OPPONENTS}")
         else:
             if options.get("stage") is not None:
                 raise EnvConfigError("stage is only valid for the duel task")
+            if options.get("opponent") is not None:
+                raise EnvConfigError("opponent is only valid for the combat task")
             stage = self._stage_default
 
         if seed is not None:
@@ -709,6 +834,8 @@ class MinecraftEnv(gym.Env):
         body: dict[str, Any] = {"seed": episode_seed, "task": task}
         if task == "duel":
             body["stage"] = stage
+        elif task == "combat":
+            body["opponent"] = opponent
         try:
             response = self._http.post(
                 "/reset", json=body, headers=self._headers(post=True)
@@ -733,7 +860,7 @@ class MinecraftEnv(gym.Env):
             payload = _decode_json_object(response, what="reset")
             if "observation" not in payload or "info" not in payload:
                 raise EnvProtocolError("reset response must contain observation and info")
-            obs = _validate_observation(payload["observation"])
+            obs = _validate_observation(payload["observation"], self._observation_size)
             info = payload["info"]
             if not isinstance(info, dict):
                 raise EnvProtocolError("reset info must be a JSON object")
@@ -770,6 +897,7 @@ class MinecraftEnv(gym.Env):
         self._last_step_id = 0
         self._episode_stage = stage
         self._episode_task = task
+        self._episode_opponent = opponent
         self._episode_seed = episode_seed
         self._episode_finished = False
         self._last_transition_info = None
@@ -863,7 +991,7 @@ class MinecraftEnv(gym.Env):
         for key in ("observation", "reward", "terminated", "truncated", "info"):
             if key not in payload:
                 raise EnvProtocolError(f"step response missing {key!r}")
-        obs = _validate_observation(payload["observation"])
+        obs = _validate_observation(payload["observation"], self._observation_size)
         reward = _validate_reward(payload["reward"])
         terminated = _validate_flag(payload["terminated"], "terminated")
         truncated = _validate_flag(payload["truncated"], "truncated")

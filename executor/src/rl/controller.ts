@@ -35,6 +35,8 @@ import {
   RL_ACTION_NVEC,
   RL_ACTION_TICKS,
   RL_ACTION_TICK_MODE,
+  RL_COMBAT_FEATURE_NAMES,
+  RL_COMBAT_OBSERVATION_SIZE,
   RL_FEATURE_NAMES,
   RL_OBSERVATION_SIZE,
   RL_PROTOCOL_VERSION,
@@ -42,6 +44,7 @@ import {
   validateAction,
   type RlTask,
   type RlStage,
+  type RlCombatOpponent,
 } from './contract.js';
 import {
   NAV_FALL_Y,
@@ -90,6 +93,51 @@ export const RL_ARENA_MIN_Y = 79.5;
 export const RL_ARENA_MAX_Y = 81;
 export const RL_JOURNAL_CAPACITY = 10000;
 export const RL_EQUIPMENT_NAMES = ['iron_sword', 'shield', 'iron_chestplate'] as const;
+
+/**
+ * Fair-information stats for the combat task. The agent never reads the live
+ * target health; these constants describe the opponent's visible kit and are
+ * used to turn observed hits into an estimated health fraction.
+ */
+export const RL_COMBAT_STATS: Record<
+  RlCombatOpponent,
+  {
+    maxHealth: number;
+    armorPoints: number;
+    weaponClass: number;
+    height: number;
+    cooldownTicks: number;
+    equipment: readonly string[];
+  }
+> = {
+  zombie: { maxHealth: 20, armorPoints: 6, weaponClass: 1, height: 1.95, cooldownTicks: 20, equipment: ['iron_sword', 'shield', 'iron_chestplate'] },
+  skeleton: { maxHealth: 20, armorPoints: 0, weaponClass: 2, height: 1.99, cooldownTicks: 30, equipment: ['bow'] },
+  creeper: { maxHealth: 20, armorPoints: 0, weaponClass: 0, height: 1.7, cooldownTicks: 30, equipment: [] },
+};
+
+/** Player kit stats used only to estimate damage; the live inventory is visible. */
+export const RL_WEAPON_STATS: Record<string, { damage: number; speed: number }> = {
+  iron_sword: { damage: 6, speed: 1.6 },
+  iron_axe: { damage: 9, speed: 0.9 },
+  bow: { damage: 6, speed: 1.0 },
+};
+export const RL_ARMOR_POINTS: Record<string, number> = {
+  leather_chestplate: 3,
+  golden_chestplate: 5,
+  chainmail_chestplate: 5,
+  iron_chestplate: 6,
+  diamond_chestplate: 8,
+  netherite_chestplate: 8,
+};
+
+interface CombatEvent {
+  tick: number;
+  actor: 'self' | 'target' | 'other';
+  type: 'swing' | 'hit' | 'damaged' | 'projectile' | 'death' | 'fuse';
+  magnitude: number;
+  dirForward: number;
+  dirRight: number;
+}
 
 export interface RlRconTarget {
   host: string;
@@ -161,6 +209,8 @@ export interface ResetRequest {
   seed?: number;
   stage?: RlStage;
   task?: RlTask;
+  /** combat only: which single opponent this episode spawns. */
+  opponent?: RlCombatOpponent;
   clientId: string;
 }
 
@@ -188,6 +238,7 @@ export interface RlInfo {
   reason: string | null;
   selfHealth: number;
   targetHealth: number;
+  opponent: RlCombatOpponent | null;
   outOfArena: boolean;
   invalidAttack: boolean;
   /** navigate only: body stands on the goal pad (reason === 'success'). */
@@ -281,6 +332,21 @@ interface EpisodeState {
   killConfirmed: boolean;
   selfHealth: number;
   targetHealth: number;
+  /** combat only */
+  opponent: RlCombatOpponent | null;
+  targetMaxHealth: number;
+  targetArmorPoints: number;
+  targetWeaponClass: number;
+  expectedDamagePerHit: number;
+  estimatedTargetHealth: number;
+  targetHitsLanded: number;
+  targetHealthUncertainty: number;
+  lastTargetSwingTick: number;
+  lastTargetHitTick: number;
+  lastProjectileTick: number;
+  targetAttackIntervals: number[];
+  combatEvents: CombatEvent[];
+  recentTargetDamageFair: number;
   lastSelfDamage: number;
   lastTargetDamage: number;
   oldDistance: number;
@@ -559,6 +625,8 @@ export class RlEpisodeController {
       const seed = req.seed ?? 42;
       const task: RlTask = req.task ?? 'duel';
       const stage: RlStage = task === 'navigate' ? 'stationary' : (req.stage ?? 'stationary');
+      const opponent: RlCombatOpponent | null =
+        task === 'combat' ? (req.opponent ?? 'zombie') : null;
       if (!Number.isSafeInteger(seed) || seed < 0) throw new RlBadRequestError('seed must be a non-negative safe integer');
       await this.ensureArena(task, seed);
       if (task === 'navigate') {
@@ -570,7 +638,7 @@ export class RlEpisodeController {
       // enabled just before the first observation.
       const spawn = lcgSpawn(
         seed,
-        stage === 'pursuit' ? { minRange: 4.5, maxRange: 5.5 } : undefined,
+        stage === 'pursuit' || task === 'combat' ? { minRange: 4.5, maxRange: 5.5 } : undefined,
       );
 
       // 1) Kill only RL-tagged targets and arena items; never touch the rest of
@@ -605,14 +673,15 @@ export class RlEpisodeController {
       //    frozen during reset for both stages and only released for pursuit
       //    after the kit, aim and target health are confirmed.
       const known = new Set(Object.keys((this.bot as any).entities ?? {}).map((id) => Number(id)));
+      const targetType = opponent ?? 'zombie';
       await this.rcon(
-        `summon minecraft:zombie ${spawn.x} 80 ${spawn.z} ` +
+        `summon minecraft:${targetType} ${spawn.x} 80 ${spawn.z} ` +
           `{Tags:["mc_rl_target"],PersistenceRequired:1b,Silent:1b,NoAI:1b,DeathLootTable:"minecraft:empty"}`,
       );
       await this.waitTicks(3);
-      const target = this.adoptTarget(known, spawn);
+      const target = this.adoptTarget(known, spawn, targetType);
       const targetAudit = await this.rcon(
-        `data get entity @e[type=minecraft:zombie,tag=mc_rl_target,limit=1] UUID`,
+        `data get entity @e[tag=mc_rl_target,limit=1] UUID`,
       );
       const targetUuid = parseUuid(targetAudit);
       if (!targetUuid) throw new RlConflictError('target uuid unconfirmed');
@@ -622,13 +691,23 @@ export class RlEpisodeController {
         throw new RlConflictError('target position unconfirmed');
       }
 
-      // 5) Equip the target and confirm the equipment via RCON.
-      await this.rcon(`item replace entity ${targetUuid} weapon.mainhand with minecraft:iron_sword`);
-      await this.rcon(`item replace entity ${targetUuid} weapon.offhand with minecraft:shield`);
-      await this.rcon(`item replace entity ${targetUuid} armor.chest with minecraft:iron_chestplate`);
-      const targetEquipment = await this.rcon(`data get entity ${targetUuid} equipment`);
-      if (!targetEquipment.includes('iron_sword') || !targetEquipment.includes('shield')) {
-        throw new RlConflictError('target equipment unconfirmed');
+      // 5) Equip the target and confirm the equipment via RCON. Combat
+      //    opponents keep their observable kit: zombie is the armoured melee
+      //    baseline, skeleton gets a bow, creeper is unarmed.
+      if (opponent === null || opponent === 'zombie') {
+        await this.rcon(`item replace entity ${targetUuid} weapon.mainhand with minecraft:iron_sword`);
+        await this.rcon(`item replace entity ${targetUuid} weapon.offhand with minecraft:shield`);
+        await this.rcon(`item replace entity ${targetUuid} armor.chest with minecraft:iron_chestplate`);
+        const targetEquipment = await this.rcon(`data get entity ${targetUuid} equipment`);
+        if (!targetEquipment.includes('iron_sword') || !targetEquipment.includes('shield')) {
+          throw new RlConflictError('target equipment unconfirmed');
+        }
+      } else if (opponent === 'skeleton') {
+        await this.rcon(`item replace entity ${targetUuid} weapon.mainhand with minecraft:bow`);
+        const targetEquipment = await this.rcon(`data get entity ${targetUuid} equipment`);
+        if (!targetEquipment.includes('bow')) {
+          throw new RlConflictError('skeleton bow unconfirmed');
+        }
       }
       // 6) Initial look: idealYaw +- pi/3 around the target.
       const botPos = this.botPosition();
@@ -637,10 +716,10 @@ export class RlEpisodeController {
       await aimBody(this.bot, initialYaw, 0);
       await this.waitTicks(2);
 
-      // 6b) Release the frozen pursuit target only after setup. It starts
-      //     4.5..5.5 blocks away, so the first policy decision is not taken
-      //     while the zombie is already in melee range.
-      if (stage === 'pursuit') {
+      // 6b) Release the frozen target only after setup. It starts 4.5..5.5
+      //     blocks away, so the first policy decision is not taken while the
+      //     opponent is already in melee/aim range.
+      if (stage === 'pursuit' || task === 'combat') {
         await this.rcon(`data merge entity ${targetUuid} {NoAI:0b}`);
         await this.waitTicks(1);
       }
@@ -665,15 +744,23 @@ export class RlEpisodeController {
         episodeId,
         serial,
         seed,
-        task: 'duel',
-        stage,
+        task: task === 'combat' ? 'combat' : 'duel',
+        stage: task === 'combat' ? 'pursuit' : stage,
         clientId: req.clientId,
         taskId,
         channel,
         targetUuid,
         targetEntityId: target.id,
-        targetHeight: finiteOr(target.height, 1.8),
+        targetHeight: finiteOr(target.height, opponent ? RL_COMBAT_STATS[opponent].height : 1.8),
         targetLastPos: { x: spawn.x, y: 80, z: spawn.z },
+        opponent,
+        targetMaxHealth: opponent ? RL_COMBAT_STATS[opponent].maxHealth : 20,
+        targetArmorPoints: opponent ? RL_COMBAT_STATS[opponent].armorPoints : 0,
+        targetWeaponClass: opponent ? RL_COMBAT_STATS[opponent].weaponClass : 0,
+        expectedDamagePerHit: opponent
+          ? (RL_WEAPON_STATS.iron_sword?.damage ?? 6) *
+            (1 - Math.min(20, RL_COMBAT_STATS[opponent].armorPoints) / 25)
+          : 0,
         goal: null,
         course: null,
         initialGoalDistance: 0,
@@ -691,6 +778,15 @@ export class RlEpisodeController {
         killConfirmed: false,
         selfHealth: selfHealthAfterSetup,
         targetHealth,
+        estimatedTargetHealth: 1,
+        targetHitsLanded: 0,
+        targetHealthUncertainty: 0.2,
+        lastTargetSwingTick: -1000,
+        lastTargetHitTick: -1000,
+        lastProjectileTick: -1000,
+        targetAttackIntervals: [],
+        combatEvents: [],
+        recentTargetDamageFair: 0,
         lastSelfDamage: 0,
         lastTargetDamage: 0,
         oldDistance: 0,
@@ -718,7 +814,8 @@ export class RlEpisodeController {
       this.log('rl reset complete', {
         episodeId,
         seed,
-        stage,
+        stage: task === 'combat' ? 'pursuit' : stage,
+        opponent,
         spawnX: spawn.x,
         spawnZ: spawn.z,
         targetUuid,
@@ -792,6 +889,20 @@ export class RlEpisodeController {
       killConfirmed: false,
       selfHealth: selfHealthAfterSetup,
       targetHealth: 0,
+      opponent: null,
+      targetMaxHealth: 20,
+      targetArmorPoints: 0,
+      targetWeaponClass: 0,
+      expectedDamagePerHit: 0,
+      estimatedTargetHealth: 1,
+      targetHitsLanded: 0,
+      targetHealthUncertainty: 0.2,
+      lastTargetSwingTick: -1000,
+      lastTargetHitTick: -1000,
+      lastProjectileTick: -1000,
+      targetAttackIntervals: [],
+      combatEvents: [],
+      recentTargetDamageFair: 0,
       lastSelfDamage: 0,
       lastTargetDamage: 0,
       oldDistance: 0,
@@ -838,11 +949,18 @@ export class RlEpisodeController {
       sessionId: this.safeSessionId(),
       intentRevision: this.safeIntentRevision(),
     };
-    let outcome: SubmitOutcome;
-    try {
-      outcome = this.deps.scheduler.submit(submission);
-    } catch (err) {
-      outcome = { accepted: false, status: 'unavailable', reasons: [this.errorText(err)] };
+    let outcome: SubmitOutcome = { accepted: false, status: 'unavailable', reasons: ['not submitted'] };
+    // A terminal episode releases its scheduler task asynchronously. A reset
+    // issued immediately after kill/death can otherwise race the release and
+    // fail with a spurious 409; retry briefly before giving up.
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      try {
+        outcome = this.deps.scheduler.submit(submission);
+      } catch (err) {
+        outcome = { accepted: false, status: 'unavailable', reasons: [this.errorText(err)] };
+      }
+      if (outcome.accepted) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
     if (!outcome.accepted) {
       discardPendingEpisodeChannel(episodeId);
@@ -1440,13 +1558,15 @@ export class RlEpisodeController {
       controlTicks: overrides.controlTicks,
       death: episode.died || episode.selfHealth <= 0,
       killConfirmed: episode.killConfirmed,
-      featureNames: RL_FEATURE_NAMES,
+      featureNames:
+        episode.task === 'combat' ? RL_COMBAT_FEATURE_NAMES : RL_FEATURE_NAMES,
       episodeTicks: episode.episodeTicks,
       terminated: overrides.terminated,
       truncated: overrides.truncated,
       reason: overrides.reason,
       selfHealth: episode.selfHealth,
       targetHealth: episode.targetHealth,
+      opponent: episode.opponent,
       outOfArena: episode.outOfArena,
       invalidAttack: overrides.invalidAttack === true,
       success: episode.success,
@@ -1480,6 +1600,7 @@ export class RlEpisodeController {
 
   private buildObservation(episode: EpisodeState): number[] {
     if (episode.task === 'navigate') return this.buildNavigateObservation(episode);
+    if (episode.task === 'combat') return this.buildCombatObservation(episode);
     return this.buildDuelObservation(episode);
   }
 
@@ -1575,6 +1696,191 @@ export class RlEpisodeController {
     ];
     const extras = this.buildTaskExtras(episode, selfPos, yaw, forward, right, velocity);
     return this.finalizeFeatures([...features, ...extras]);
+  }
+
+  /**
+   * Fair-information combat observation (80 dims). No RCON health is used
+   * here: the target health fraction comes from the episode's hit estimate.
+   */
+  private buildCombatObservation(episode: EpisodeState): number[] {
+    const bot: any = this.bot;
+    const selfPos = this.botPosition();
+    const targetEntity = this.targetEntity(episode);
+    const targetPresent = targetEntity != null;
+    const t = targetPresent
+      ? {
+          x: finiteOr(targetEntity.position?.x, episode.targetLastPos.x),
+          y: finiteOr(targetEntity.position?.y, episode.targetLastPos.y),
+          z: finiteOr(targetEntity.position?.z, episode.targetLastPos.z),
+        }
+      : episode.targetLastPos;
+    const dx = t.x - selfPos.x;
+    const dy = t.y - selfPos.y;
+    const dz = t.z - selfPos.z;
+    const d = Math.hypot(dx, dy, dz);
+    const h = Math.hypot(dx, dz);
+    const H = Math.min(finiteOr(targetEntity?.height, 1.8), 3);
+    const yaw = finiteOr(bot.entity?.yaw, 0);
+    const pitch = finiteOr(bot.entity?.pitch, 0);
+    const yawTarget = Math.atan2(-dx, -dz);
+    const yawError = wrapPi(yawTarget - yaw);
+    const pitchTarget = Math.atan2(dy + 0.55 * H - 1.62, h);
+    const pitchError = pitchTarget - pitch;
+    const forward = { x: -Math.sin(yaw), y: 0, z: -Math.cos(yaw) };
+    const right = { x: -Math.cos(yaw), y: 0, z: Math.sin(yaw) };
+    const velocity = {
+      x: finiteOr(bot.entity?.velocity?.x, 0),
+      y: finiteOr(bot.entity?.velocity?.y, 0),
+      z: finiteOr(bot.entity?.velocity?.z, 0),
+    };
+    const targetVelocity = targetPresent
+      ? {
+          x: finiteOr(targetEntity?.velocity?.x, 0),
+          y: finiteOr(targetEntity?.velocity?.y, 0),
+          z: finiteOr(targetEntity?.velocity?.z, 0),
+        }
+      : { x: 0, y: 0, z: 0 };
+    const dot = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): number =>
+      a.x * b.x + a.y * b.y + a.z * b.z;
+    const tick = this.tick();
+    const visible = this.isVisible(selfPos, t, H, targetPresent);
+    const inAttackRange = d <= RL_ATTACK_RANGE;
+    const opponent = episode.opponent ?? 'zombie';
+    const typeFlags = [
+      opponent === 'zombie' ? 1 : 0,
+      opponent === 'skeleton' ? 1 : 0,
+      opponent === 'creeper' ? 1 : 0,
+      opponent === 'zombie' || opponent === 'skeleton' || opponent === 'creeper' ? 0 : 1,
+    ];
+    const edges = {
+      forward: this.groundAt(selfPos.x + forward.x * 0.5, selfPos.y - 0.5, selfPos.z + forward.z * 0.5),
+      back: this.groundAt(selfPos.x - forward.x * 0.5, selfPos.y - 0.5, selfPos.z - forward.z * 0.5),
+      left: this.groundAt(selfPos.x - right.x * 0.5, selfPos.y - 0.5, selfPos.z - right.z * 0.5),
+      right: this.groundAt(selfPos.x + right.x * 0.5, selfPos.y - 0.5, selfPos.z + right.z * 0.5),
+    };
+    const frontBlocked = this.solidAt(
+      selfPos.x + forward.x * 0.6,
+      selfPos.y + 0.5,
+      selfPos.z + forward.z * 0.6,
+    );
+    const weaponName = this.heldWeaponName();
+    const weapon = (weaponName ? RL_WEAPON_STATS[weaponName] : undefined) ?? { damage: 0, speed: 1 };
+    const armorPoints = this.playerArmorPoints();
+    const boundaryDistance = Math.min(12 - Math.abs(selfPos.x), 12 - Math.abs(selfPos.z));
+    const cooldown = clamp((tick - episode.lastAttackTick) / RL_ATTACK_COOLDOWN_TICKS, 0, 1);
+    const ageSinceTargetSwing =
+      episode.lastTargetSwingTick < 0 ? 1 : clamp((tick - episode.lastTargetSwingTick) / 40, 0, 1);
+    const ageSinceTargetHit =
+      episode.lastTargetHitTick < 0 ? 1 : clamp((tick - episode.lastTargetHitTick) / 40, 0, 1);
+    const attacksLast2s = episode.combatEvents.filter(
+      (event) =>
+        tick - event.tick <= 40 && (event.type === 'swing' || event.type === 'projectile'),
+    ).length;
+    const expectedCooldown = RL_COMBAT_STATS[opponent].cooldownTicks;
+    const readinessSamples = episode.targetAttackIntervals.length;
+    const estimatedReady =
+      episode.lastTargetSwingTick < 0
+        ? 0.5
+        : clamp((tick - episode.lastTargetSwingTick) / expectedCooldown, 0, 1);
+    const readyUncertainty = clamp(1 - Math.min(readinessSamples, 5) / 5, 0.2, 1);
+    const projectileRecent = episode.lastProjectileTick >= 0 && tick - episode.lastProjectileTick <= 40;
+    const fuseEstimate =
+      opponent === 'creeper' ? clamp(1 - d / 4, 0, 1) : 0;
+
+    const features: number[] = [
+      clamp(episode.selfHealth / 20, 0, 1),
+      0, // absorption is not exposed reliably by the client
+      clamp(finiteOr(bot.food, 20) / 20, 0, 1),
+      armorPoints / 20,
+      weapon.damage / 10,
+      weapon.speed / 4,
+      episode.shieldActive ? 1 : 0,
+      cooldown,
+      bot.entity?.onGround === false ? 0 : 1,
+      dot(velocity, forward) / 0.6,
+      dot(velocity, right) / 0.6,
+      velocity.y / 0.6,
+      selfPos.x / 12,
+      selfPos.z / 12,
+      clamp(boundaryDistance / 12, 0, 1),
+      targetPresent ? 1 : 0,
+      ...typeFlags,
+      d / 16,
+      dx / 16,
+      dz / 16,
+      dy / 4,
+      yawError / Math.PI,
+      pitchError / (Math.PI / 2),
+      visible ? 1 : 0,
+      dot(targetVelocity, forward) / 0.6,
+      dot(targetVelocity, right) / 0.6,
+      clamp(episode.estimatedTargetHealth, 0, 1),
+      clamp(episode.targetHealthUncertainty, 0, 1),
+      estimatedReady,
+      readyUncertainty,
+      inAttackRange ? 1 : 0,
+      episode.targetArmorPoints / 20,
+      episode.targetWeaponClass / 2,
+      ageSinceTargetSwing,
+      ageSinceTargetHit,
+      attacksLast2s / 4,
+      clamp(episode.lastSelfDamage / 20, 0, 1),
+      clamp((tick - episode.lastTargetHitTick <= 40 ? episode.recentTargetDamageFair : 0) / 20, 0, 1),
+      episode.lastProjectileTick < 0 ? 1 : clamp((tick - episode.lastProjectileTick) / 40, 0, 1),
+      projectileRecent ? 1 : 0,
+      fuseEstimate,
+      Math.max(0, 1 - episode.episodeTicks / RL_MAX_EPISODE_TICKS),
+      edges.forward ? 1 : 0,
+      edges.back ? 1 : 0,
+      edges.left ? 1 : 0,
+      edges.right ? 1 : 0,
+      frontBlocked ? 1 : 0,
+      bot.entity?.onGround === false ? 0 : 1,
+      bot.getControlState?.('sprint') ? 1 : 0,
+      yaw / Math.PI,
+      pitch / (Math.PI / 2),
+    ];
+
+    const actorCode: Record<CombatEvent['actor'], number> = { self: 1 / 3, target: 2 / 3, other: 1 };
+    const typeCode: Record<CombatEvent['type'], number> = {
+      swing: 1 / 6,
+      hit: 2 / 6,
+      damaged: 3 / 6,
+      projectile: 4 / 6,
+      death: 5 / 6,
+      fuse: 1,
+    };
+    const slots: number[] = [];
+    const start = Math.max(0, episode.combatEvents.length - 4);
+    for (let index = 0; index < 4; index += 1) {
+      const event = episode.combatEvents[start + index];
+      if (!event) {
+        slots.push(1, 0, 0, 0, 0, 0);
+      } else {
+        slots.push(
+          clamp((tick - event.tick) / 40, 0, 1),
+          actorCode[event.actor],
+          typeCode[event.type],
+          clamp(event.magnitude / 10, 0, 1),
+          event.dirForward,
+          event.dirRight,
+        );
+      }
+    }
+    features.push(...slots);
+    features.push(clamp(finiteOr(bot.entity?.fireTicks, 0) / 20, 0, 1));
+    features.push(clamp(finiteOr(targetEntity?.height, 1.8) / 3, 0, 1));
+    return this.finalizeFeatures(features, RL_COMBAT_OBSERVATION_SIZE);
+  }
+
+  private playerArmorPoints(): number {
+    const slots = (this.bot as any).inventory?.slots ?? [];
+    let points = 0;
+    for (const slot of [5, 6, 7, 8]) {
+      const name = slots[slot]?.name;
+      if (typeof name === 'string') points += RL_ARMOR_POINTS[name] ?? 0;
+    }
+    return points;
   }
 
   private buildNavigateObservation(episode: EpisodeState): number[] {
@@ -1726,10 +2032,10 @@ export class RlEpisodeController {
     ];
   }
 
-  private finalizeFeatures(values: number[]): number[] {
-    if (values.length !== RL_OBSERVATION_SIZE) {
+  private finalizeFeatures(values: number[], expected: number = RL_OBSERVATION_SIZE): number[] {
+    if (values.length !== expected) {
       throw new RlUnavailableError(
-        `observation has ${values.length} features, expected ${RL_OBSERVATION_SIZE}`,
+        `observation has ${values.length} features, expected ${expected}`,
       );
     }
     return values.map((value) => {
@@ -1823,11 +2129,12 @@ export class RlEpisodeController {
   private adoptTarget(
     known: Set<number>,
     spawn: { x: number; z: number },
+    targetType = 'zombie',
   ): any {
     const candidates: any[] = [];
     for (const entity of Object.values((this.bot as any).entities ?? {}) as any[]) {
       if (!entity || known.has(entity.id)) continue;
-      if (entity.name !== 'zombie') continue;
+      if (entity.name !== targetType) continue;
       const d = Math.hypot(
         finiteOr(entity.position?.x, Infinity) - spawn.x,
         finiteOr(entity.position?.y, 80) - 80,
@@ -2049,6 +2356,29 @@ export class RlEpisodeController {
     on('physicsTick', () => {
       this.physicsTicks += 1;
     });
+    // Client-visible explosion packet: a creeper that self-destructs is a win
+    // for the player even though there is no player attack to attribute it to.
+    const client: any = (this.bot as any)._client;
+    if (client && typeof client.on === 'function') {
+      const onExplosion = (): void => {
+        const episode = this.episode;
+        if (!episode || episode.task !== 'combat' || episode.terminal) return;
+        if (episode.opponent !== 'creeper') return;
+        if (episode.died) return;
+        episode.targetDead = true;
+        episode.estimatedTargetHealth = 0;
+        episode.killConfirmed = true;
+        this.recordCombatEvent(episode, 'target', 'fuse', 0, episode.targetLastPos);
+      };
+      client.on('explosion', onExplosion);
+      this.unsubscribers.push(() => {
+        try {
+          client.removeListener('explosion', onExplosion);
+        } catch {
+          // ignore
+        }
+      });
+    }
     on('death', () => {
       this.diedSinceReset = true;
       const episode = this.episode;
@@ -2063,17 +2393,91 @@ export class RlEpisodeController {
       if (!episode) return;
       const health = finiteOr((this.bot as any).health, NaN);
       if (!Number.isFinite(health)) return;
+      const previous = episode.selfHealth;
       if (health <= 0) {
         episode.died = true;
         episode.selfHealth = 0;
       } else if (!episode.died) {
         episode.selfHealth = health;
       }
+      if (episode.task === 'combat' && previous > health + 0.01 && !episode.terminal) {
+        const target = this.targetEntity(episode);
+        this.recordCombatEvent(
+          episode,
+          'target',
+          'damaged',
+          previous - health,
+          target?.position ?? episode.targetLastPos,
+        );
+      }
+    });
+    on('entitySwingArm', (entity: any) => {
+      const episode = this.episode;
+      if (!episode || episode.task !== 'combat' || episode.terminal) return;
+      if (entity?.id !== episode.targetEntityId) return;
+      this.noteTargetAttack(episode);
+      const target = this.targetEntity(episode);
+      this.recordCombatEvent(episode, 'target', 'swing', 0, target?.position ?? episode.targetLastPos);
+    });
+    on('entityHurt', (entity: any) => {
+      const episode = this.episode;
+      if (!episode || episode.task !== 'combat' || episode.terminal) return;
+      if (entity?.id !== episode.targetEntityId) return;
+      const tick = this.tick();
+      const bySelf =
+        episode.attackedTarget &&
+        tick - episode.lastLegalAttackTick >= 0 &&
+        tick - episode.lastLegalAttackTick < RL_ATTACK_ATTRIBUTION_TICKS;
+      const target = this.targetEntity(episode);
+      if (bySelf) {
+        episode.targetHitsLanded += 1;
+        episode.estimatedTargetHealth = Math.max(
+          0,
+          episode.estimatedTargetHealth - episode.expectedDamagePerHit / episode.targetMaxHealth,
+        );
+        episode.targetHealthUncertainty = clamp(0.03 + 0.02 * episode.targetHitsLanded, 0, 0.4);
+        episode.recentTargetDamageFair = episode.expectedDamagePerHit;
+        this.recordCombatEvent(
+          episode,
+          'self',
+          'hit',
+          episode.expectedDamagePerHit,
+          target?.position ?? episode.targetLastPos,
+        );
+      } else {
+        this.recordCombatEvent(
+          episode,
+          'other',
+          'hit',
+          0,
+          target?.position ?? episode.targetLastPos,
+        );
+      }
+      episode.lastTargetHitTick = tick;
+    });
+    on('entitySpawn', (entity: any) => {
+      const episode = this.episode;
+      if (!episode || episode.task !== 'combat' || episode.terminal) return;
+      const name = String(entity?.name ?? entity?.displayName ?? '').toLowerCase();
+      if (!name.includes('arrow') && !name.includes('trident')) return;
+      if (episode.opponent !== 'skeleton') return;
+      episode.lastProjectileTick = this.tick();
+      this.noteTargetAttack(episode);
+      this.recordCombatEvent(episode, 'target', 'projectile', 0, entity?.position ?? episode.targetLastPos);
     });
     on('entityDead', (entity: any) => {
       const episode = this.episode;
       if (!episode || entity?.id !== episode.targetEntityId) return;
       episode.targetDead = true;
+      if (episode.task === 'combat') {
+        episode.estimatedTargetHealth = 0;
+        this.recordCombatEvent(episode, 'target', 'death', 0, episode.targetLastPos);
+        // A creeper kills itself with the explosion; surviving it is a win and
+        // there is no player attack to attribute the kill to.
+        if (episode.opponent === 'creeper' && !episode.died) {
+          episode.killConfirmed = true;
+        }
+      }
       const recent = this.tick() - episode.lastLegalAttackTick;
       if (episode.attackedTarget && recent >= 0 && recent < RL_ATTACK_ATTRIBUTION_TICKS) {
         episode.killConfirmed = true;
@@ -2084,6 +2488,43 @@ export class RlEpisodeController {
       if (!episode || entity?.id !== episode.targetEntityId) return;
       episode.targetGone = true;
     });
+  }
+
+  private recordCombatEvent(
+    episode: EpisodeState,
+    actor: CombatEvent['actor'],
+    type: CombatEvent['type'],
+    magnitude: number,
+    source?: { x: number; z: number },
+  ): void {
+    const self = this.botPosition();
+    const yaw = finiteOr((this.bot as any).entity?.yaw, 0);
+    const forward = { x: -Math.sin(yaw), z: -Math.cos(yaw) };
+    const right = { x: -Math.cos(yaw), z: Math.sin(yaw) };
+    const dx = (source?.x ?? self.x) - self.x;
+    const dz = (source?.z ?? self.z) - self.z;
+    episode.combatEvents.push({
+      tick: this.tick(),
+      actor,
+      type,
+      magnitude: clamp(magnitude, 0, 100),
+      dirForward: clamp(dx * forward.x + dz * forward.z, -1, 1),
+      dirRight: clamp(dx * right.x + dz * right.z, -1, 1),
+    });
+    if (episode.combatEvents.length > 4) episode.combatEvents.shift();
+  }
+
+  private noteTargetAttack(episode: EpisodeState): void {
+    const tick = this.tick();
+    const last = episode.lastTargetSwingTick;
+    if (last >= 0) {
+      const interval = tick - last;
+      if (interval > 0 && interval < 200) {
+        episode.targetAttackIntervals.push(interval);
+        if (episode.targetAttackIntervals.length > 5) episode.targetAttackIntervals.shift();
+      }
+    }
+    episode.lastTargetSwingTick = tick;
   }
 
   private currentSelfHealth(episode: EpisodeState): number {
