@@ -37,6 +37,7 @@ from gymnasium.utils import seeding
 
 __all__ = [
     "ACTION_NVEC",
+    "ACTION_NVEC_COMBAT",
     "DEFAULT_TOKEN_FILE",
     "DEFAULT_TIMEOUT_S",
     "FEATURE_NAMES",
@@ -61,6 +62,7 @@ __all__ = [
 PROTOCOL_VERSION = "mc-rl-v2"
 OBSERVATION_SIZE = 48
 ACTION_NVEC: tuple[int, ...] = (3, 3, 5, 3, 2, 2, 2, 2)
+ACTION_NVEC_COMBAT: tuple[int, ...] = (3, 3, 7, 3, 2, 2, 2, 2, 3)
 ACTION_HEADS: tuple[str, ...] = (
     "forward",
     "strafe",
@@ -128,7 +130,7 @@ FEATURE_NAMES: tuple[str, ...] = (
     "courseProgress",
 )
 
-COMBAT_OBSERVATION_SIZE = 80
+COMBAT_OBSERVATION_SIZE = 88
 COMBAT_OPPONENTS: tuple[str, ...] = ("zombie", "skeleton", "creeper")
 COMBAT_FEATURE_NAMES: tuple[str, ...] = (
     "selfHealth",
@@ -211,6 +213,14 @@ COMBAT_FEATURE_NAMES: tuple[str, ...] = (
     "event3DirRight",
     "selfFireTicks",
     "targetHeight",
+    "usingItem",
+    "bowDrawTicks",
+    "arrowCount",
+    "selectedItemClass",
+    "offhandShield",
+    "projectileInFlight",
+    "lastProjectileAge",
+    "aimArc",
 )
 
 _TOKEN_ENV = "MC_RL_TOKEN"
@@ -527,6 +537,9 @@ class MinecraftEnv(gym.Env):
             COMBAT_FEATURE_NAMES if self._task_default == "combat" else FEATURE_NAMES
         )
         self.featureNames = list(self.feature_names)
+        self._action_nvec = (
+            ACTION_NVEC_COMBAT if self._task_default == "combat" else ACTION_NVEC
+        )
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
             raise EnvConfigError("timeout must be a positive number of seconds")
         self.timeout_seconds = float(timeout)
@@ -549,7 +562,7 @@ class MinecraftEnv(gym.Env):
             dtype=np.float32,
         )
         self.action_space = spaces.MultiDiscrete(
-            np.asarray(ACTION_NVEC, dtype=np.int64), dtype=np.int64
+            np.asarray(self._action_nvec, dtype=np.int64), dtype=np.int64
         )
         # The Gymnasium seeding convention seeds the action space too; keep the
         # sampling spaces reproducible for diagnostics/random baselines.
@@ -779,6 +792,10 @@ class MinecraftEnv(gym.Env):
                     f"combat observationSize must be {COMBAT_OBSERVATION_SIZE}, "
                     f"got {combat.get('observationSize')!r}"
                 )
+            if list(combat.get("actionNvec") or []) != list(ACTION_NVEC_COMBAT):
+                raise EnvProtocolError(
+                    f"combat actionNvec must be {list(ACTION_NVEC_COMBAT)}"
+                )
         result = dict(payload)
         result["featureNames"] = list(feature_names)
         return result
@@ -972,16 +989,16 @@ class MinecraftEnv(gym.Env):
             raw = np.asarray(action)
         except (TypeError, ValueError) as exc:
             raise EnvProtocolError(f"action is not array-like: {exc}") from exc
-        if raw.shape != (len(ACTION_NVEC),):
+        if raw.shape != (len(self._action_nvec),):
             raise EnvProtocolError(
-                f"action shape must be ({len(ACTION_NVEC)},), got {raw.shape}"
+                f"action shape must be ({len(self._action_nvec)},), got {raw.shape}"
             )
         if raw.dtype == np.bool_ or not np.issubdtype(raw.dtype, np.integer):
             raise EnvProtocolError(f"action dtype must be integer, got {raw.dtype}")
         values = raw.astype(np.int64)
-        if np.any(values < 0) or np.any(values >= np.asarray(ACTION_NVEC, dtype=np.int64)):
+        if np.any(values < 0) or np.any(values >= np.asarray(self._action_nvec, dtype=np.int64)):
             raise EnvProtocolError(
-                f"action {values.tolist()} outside MultiDiscrete({list(ACTION_NVEC)})"
+                f"action {values.tolist()} outside MultiDiscrete({list(self._action_nvec)})"
             )
         return values
 

@@ -55,6 +55,7 @@ from .artifacts import (
 from .env import (
     ACTION_HEADS,
     ACTION_NVEC,
+    ACTION_NVEC_COMBAT,
     COMBAT_FEATURE_NAMES,
     COMBAT_OBSERVATION_SIZE,
     COMBAT_OPPONENTS,
@@ -263,7 +264,7 @@ def _combat_teacher_action(obs: np.ndarray, opponent: str) -> np.ndarray:
     facing the opponent but backpedals toward the centre instead of chasing out.
     """
 
-    action = np.zeros(len(ACTION_NVEC), dtype=np.int64)
+    action = np.zeros(9, dtype=np.int64)
     self_x = float(obs[COMBAT_FEATURE_INDEX["selfX"]]) * 12.0
     self_z = float(obs[COMBAT_FEATURE_INDEX["selfZ"]]) * 12.0
     boundary = float(obs[COMBAT_FEATURE_INDEX["boundaryDistance"]]) * 12.0
@@ -278,11 +279,24 @@ def _combat_teacher_action(obs: np.ndarray, opponent: str) -> np.ndarray:
 
     if abs(yaw) > 0.015:
         if yaw > 0:
-            action[2] = 4 if abs(yaw) > 0.06 else 3
+            action[2] = 6 if abs(yaw) > 0.12 else (5 if abs(yaw) > 0.04 else 4)
         else:
-            action[2] = 1 if abs(yaw) > 0.06 else 2
+            action[2] = 1 if abs(yaw) > 0.12 else (2 if abs(yaw) > 0.04 else 3)
     if abs(pitch) > 0.035:
         action[3] = 2 if pitch > 0 else 1
+
+    if opponent == "skeleton":
+        arrows = float(obs[COMBAT_FEATURE_INDEX["arrowCount"]]) * 64
+        using = float(obs[COMBAT_FEATURE_INDEX["usingItem"]]) > 0.5
+        draw = float(obs[COMBAT_FEATURE_INDEX["bowDrawTicks"]])
+        if distance > 2.6 and arrows > 0:
+            action[8] = 1 if (not using or draw < 0.95) else 2
+            action[5] = 0
+            if distance < 4.5:
+                action[0] = 2
+            elif distance > 9.0:
+                action[0] = 1
+            return action
 
     if boundary < 2.8:
         # Keep facing the opponent (shield coverage) but move toward the centre.
@@ -318,7 +332,7 @@ def _combat_teacher_action(obs: np.ndarray, opponent: str) -> np.ndarray:
             elif distance < 1.4:
                 action[0] = 2
 
-    if np.any(action < 0) or np.any(action >= np.asarray(ACTION_NVEC, dtype=np.int64)):
+    if np.any(action < 0) or np.any(action >= np.asarray(ACTION_NVEC_COMBAT, dtype=np.int64)):
         raise TeacherRuleError("combat teacher produced an out-of-range action")
     return action
 
@@ -378,7 +392,9 @@ def _empty_transition_arrays() -> dict[str, list[Any]]:
 
 
 def _stack_transitions(
-    bucket: Mapping[str, list[Any]], observation_size: int = OBSERVATION_SIZE
+    bucket: Mapping[str, list[Any]],
+    observation_size: int = OBSERVATION_SIZE,
+    action_nvec: tuple[int, ...] = ACTION_NVEC,
 ) -> dict[str, np.ndarray]:
     observations = bucket["observations"]
     actions = bucket["actions"]
@@ -392,7 +408,7 @@ def _stack_transitions(
         action_array = np.stack(actions).astype(np.int64, copy=False)
     else:
         obs_array = np.zeros((0, observation_size), dtype=np.float32)
-        action_array = np.zeros((0, len(ACTION_NVEC)), dtype=np.int64)
+        action_array = np.zeros((0, len(action_nvec)), dtype=np.int64)
     return {
         "observations": obs_array,
         "actions": action_array,
@@ -420,9 +436,10 @@ def _validate_transition_arrays(arrays: Mapping[str, np.ndarray], *, require_sou
             f"observations must be (N,{OBSERVATION_SIZE}) or (N,{COMBAT_OBSERVATION_SIZE}), got {obs.shape}"
         )
     count = obs.shape[0]
-    if actions.shape != (count, len(ACTION_NVEC)):
+    nvec = ACTION_NVEC_COMBAT if obs.shape[1] == COMBAT_OBSERVATION_SIZE else ACTION_NVEC
+    if actions.shape != (count, len(nvec)):
         raise DatasetError(
-            f"actions must be ({count},{len(ACTION_NVEC)}), got {actions.shape}"
+            f"actions must be ({count},{len(nvec)}), got {actions.shape}"
         )
     if ids.shape != (count,):
         raise DatasetError(f"episodeIds must be ({count},), got {ids.shape}")
@@ -437,7 +454,7 @@ def _validate_transition_arrays(arrays: Mapping[str, np.ndarray], *, require_sou
     if not np.issubdtype(actions.dtype, np.integer) or actions.dtype == np.bool_:
         raise DatasetError(f"actions must be integer, got {actions.dtype}")
     if count and (
-        np.any(actions < 0) or np.any(actions >= np.asarray(ACTION_NVEC, dtype=actions.dtype))
+        np.any(actions < 0) or np.any(actions >= np.asarray(nvec, dtype=actions.dtype))
     ):
         raise DatasetError("actions are outside the mc-rl-v2 MultiDiscrete space")
     if not np.all(np.isfinite(rewards.astype(np.float64))):
@@ -643,7 +660,11 @@ def collect_demonstrations(
             for key in collected:
                 collected[key].extend(bucket[key])
             episodes_meta.append(meta)
-            arrays = _stack_transitions(bucket)
+            arrays = _stack_transitions(
+                bucket,
+                COMBAT_OBSERVATION_SIZE if config.task == "combat" else OBSERVATION_SIZE,
+                ACTION_NVEC_COMBAT if config.task == "combat" else ACTION_NVEC,
+            )
             if arrays["observations"].shape[0] > 0:
                 partial_meta = {
                     "schema": "mc-rl-demo-partial-v1",
@@ -656,7 +677,7 @@ def collect_demonstrations(
                     "opponent": config.opponent,
                     "observationSize": COMBAT_OBSERVATION_SIZE if config.task == "combat" else OBSERVATION_SIZE,
                     "featureNames": list(COMBAT_FEATURE_NAMES if config.task == "combat" else FEATURE_NAMES),
-                    "actionNvec": list(ACTION_NVEC),
+                    "actionNvec": list(ACTION_NVEC_COMBAT if config.task == "combat" else ACTION_NVEC),
                 }
                 atomic_write_npz(
                     _partial_episode_path(run_dir, index),
@@ -705,7 +726,11 @@ def collect_demonstrations(
                 pass
 
     observation_size = COMBAT_OBSERVATION_SIZE if config.task == "combat" else OBSERVATION_SIZE
-    arrays = _stack_transitions(collected, observation_size)
+    arrays = _stack_transitions(
+        collected,
+        observation_size,
+        ACTION_NVEC_COMBAT if config.task == "combat" else ACTION_NVEC,
+    )
     total_steps = int(arrays["observations"].shape[0])
     completed_episodes = sum(1 for meta in episodes_meta if meta["complete"])
     kills_observed = sum(1 for meta in episodes_meta if meta["killConfirmed"])
@@ -752,7 +777,7 @@ def collect_demonstrations(
         "killsObserved": kills_observed,
         "claimsKills": bool(complete and kills_observed > 0),
         "featureNames": list(COMBAT_FEATURE_NAMES if config.task == "combat" else FEATURE_NAMES),
-        "actionNvec": list(ACTION_NVEC),
+        "actionNvec": list(ACTION_NVEC_COMBAT if config.task == "combat" else ACTION_NVEC),
         "episodes": episodes_meta,
         "errors": errors,
         "error": ({"type": type(error).__name__, "message": str(error)[:700]} if error else None),
@@ -860,8 +885,13 @@ def load_dataset(path: str | Path) -> LoadedDataset:
     )
     if meta.get("featureNames") is not None and list(meta["featureNames"]) != expected_names:
         raise DatasetError("dataset featureNames do not match the observation size")
-    if meta.get("actionNvec") is not None and list(meta["actionNvec"]) != list(ACTION_NVEC):
-        raise DatasetError("dataset actionNvec does not match the mc-rl-v2 action space")
+    expected_actions = (
+        list(ACTION_NVEC_COMBAT)
+        if observations.shape[1] == COMBAT_OBSERVATION_SIZE
+        else list(ACTION_NVEC)
+    )
+    if meta.get("actionNvec") is not None and list(meta["actionNvec"]) != expected_actions:
+        raise DatasetError("dataset actionNvec does not match the observation task")
     return LoadedDataset(path=dataset_path, arrays=arrays, meta=meta)
 
 
@@ -912,11 +942,15 @@ class OfflineEnv(gym.Env):
 
     metadata = {"render_modes": []}
 
-    def __init__(self, observation_size: int = OBSERVATION_SIZE) -> None:
+    def __init__(
+        self,
+        observation_size: int = OBSERVATION_SIZE,
+        action_nvec: tuple[int, ...] = ACTION_NVEC,
+    ) -> None:
         super().__init__()
         self.observation_space = spaces.Box(-1.0, 1.0, (observation_size,), dtype=np.float32)
         self.action_space = spaces.MultiDiscrete(
-            np.asarray(ACTION_NVEC, dtype=np.int64), dtype=np.int64
+            np.asarray(action_nvec, dtype=np.int64), dtype=np.int64
         )
         self.reset_calls = 0
         self.step_calls = 0
@@ -941,11 +975,15 @@ def _configure_torch(num_threads: int = 1) -> None:
         pass
 
 
-def _policy_actor_logits(policy: Any, observations: th.Tensor) -> list[th.Tensor]:
+def _policy_actor_logits(
+    policy: Any,
+    observations: th.Tensor,
+    action_nvec: tuple[int, ...] = ACTION_NVEC,
+) -> list[th.Tensor]:
     features = policy.extract_features(observations, policy.pi_features_extractor)
     latent = policy.mlp_extractor.forward_actor(features)
     logits = policy.action_net(latent)
-    return list(th.split(logits, list(ACTION_NVEC), dim=1))
+    return list(th.split(logits, list(action_nvec), dim=1))
 
 
 def _head_losses(logits: list[th.Tensor], actions: th.Tensor) -> list[th.Tensor]:
@@ -987,10 +1025,15 @@ def _macro_recall(predictions: np.ndarray, targets: np.ndarray, n_classes: int) 
     return {"macroRecall": recall, "classes": per_class}
 
 
-def _evaluate_policy(policy: Any, observations: th.Tensor, actions: th.Tensor) -> dict[str, Any]:
+def _evaluate_policy(
+    policy: Any,
+    observations: th.Tensor,
+    actions: th.Tensor,
+    action_nvec: tuple[int, ...] = ACTION_NVEC,
+) -> dict[str, Any]:
     policy.set_training_mode(False)
     with th.no_grad():
-        logits = _policy_actor_logits(policy, observations)
+        logits = _policy_actor_logits(policy, observations, action_nvec)
         losses = _head_losses(logits, actions)
         loss = float(th.stack(losses).mean().item())
         predictions = np.stack(
@@ -998,22 +1041,23 @@ def _evaluate_policy(policy: Any, observations: th.Tensor, actions: th.Tensor) -
         )
     targets = actions.cpu().numpy()
     per_head: list[dict[str, Any]] = []
-    for head in range(len(ACTION_NVEC)):
+    names = list(HEAD_NAMES) + (["use"] if len(action_nvec) > len(HEAD_NAMES) else [])
+    for head in range(len(action_nvec)):
         accuracy = float(np.mean(predictions[:, head] == targets[:, head]))
-        recall_block = _macro_recall(predictions[:, head], targets[:, head], int(ACTION_NVEC[head]))
+        recall_block = _macro_recall(predictions[:, head], targets[:, head], int(action_nvec[head]))
         per_head.append(
             {
                 "head": head,
-                "name": HEAD_NAMES[head],
-                "nvec": int(ACTION_NVEC[head]),
+                "name": names[head],
+                "nvec": int(action_nvec[head]),
                 "accuracy": accuracy,
                 "macroRecall": recall_block["macroRecall"],
                 "classRecall": recall_block["classes"],
                 "predictedClassCounts": np.bincount(
-                    predictions[:, head], minlength=int(ACTION_NVEC[head])
+                    predictions[:, head], minlength=int(action_nvec[head])
                 ).tolist(),
                 "targetClassCounts": np.bincount(
-                    targets[:, head], minlength=int(ACTION_NVEC[head])
+                    targets[:, head], minlength=int(action_nvec[head])
                 ).tolist(),
             }
         )
@@ -1104,7 +1148,9 @@ def train_bc(
     holdout_obs = observations[holdout_indices]
     holdout_actions = actions[holdout_indices]
 
-    offline_env = OfflineEnv(int(dataset.arrays["observations"].shape[1]))
+    obs_width = int(dataset.arrays["observations"].shape[1])
+    action_nvec = ACTION_NVEC_COMBAT if obs_width == COMBAT_OBSERVATION_SIZE else ACTION_NVEC
+    offline_env = OfflineEnv(obs_width, action_nvec)
     vec_env = DummyVecEnv([lambda: offline_env])
     evaluation_history: list[dict[str, Any]] = []
     best_state: dict[str, th.Tensor] | None = None
@@ -1153,7 +1199,7 @@ def train_bc(
                 batch_indices = th.as_tensor(
                     permutation[start : start + config.batch_size], dtype=th.long
                 )
-                logits = _policy_actor_logits(policy, train_obs[batch_indices])
+                logits = _policy_actor_logits(policy, train_obs[batch_indices], action_nvec)
                 loss = th.stack(_head_losses(logits, train_actions[batch_indices])).mean()
                 optimizer.zero_grad()
                 loss.backward()
@@ -1171,7 +1217,7 @@ def train_bc(
                 "bcUpdates": bc_updates,
             }
             if epoch in eval_epochs:
-                holdout_metrics = _evaluate_policy(policy, holdout_obs, holdout_actions)
+                holdout_metrics = _evaluate_policy(policy, holdout_obs, holdout_actions, action_nvec)
                 event["holdoutLoss"] = holdout_metrics["loss"]
                 event["holdoutJointAccuracy"] = holdout_metrics["jointAccuracy"]
                 evaluation_history.append(
@@ -1189,7 +1235,7 @@ def train_bc(
             raise DatasetError("BC never evaluated its holdout set")
         policy.load_state_dict(best_state)
         policy.set_training_mode(False)
-        final_holdout = _evaluate_policy(policy, holdout_obs, holdout_actions)
+        final_holdout = _evaluate_policy(policy, holdout_obs, holdout_actions, action_nvec)
 
         # These assertions are the contract: offline BC did not create a PPO
         # update, a timestep, or any environment rollout.

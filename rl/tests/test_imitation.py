@@ -234,10 +234,10 @@ class SplitTest(unittest.TestCase):
 
 
 class CombatTeacherRuleTest(unittest.TestCase):
-    def test_combat_teacher_accepts_80_dim(self) -> None:
-        obs = np.zeros(80, dtype=np.float32)
+    def test_combat_teacher_accepts_88_dim(self) -> None:
+        obs = np.zeros(88, dtype=np.float32)
         action = teacher_action(obs, "combat", opponent="zombie")
-        self.assertEqual(action.shape, (8,))
+        self.assertEqual(action.shape, (9,))
 
     def test_combat_teacher_rejects_wrong_size(self) -> None:
         with self.assertRaises(Exception):

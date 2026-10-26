@@ -106,7 +106,10 @@ test('health task metadata covers all tasks with task-specific observation space
     const combat = task.id === 'combat';
     assert.equal(task.observationSize, combat ? RL_COMBAT_OBSERVATION_SIZE : 48);
     assert.equal(task.featureNames.length, task.observationSize);
-    assert.deepEqual([...task.actionNvec], [3, 3, 5, 3, 2, 2, 2, 2]);
+    assert.deepEqual(
+      [...task.actionNvec],
+      combat ? [3, 3, 7, 3, 2, 2, 2, 2, 3] : [3, 3, 5, 3, 2, 2, 2, 2],
+    );
     assert.deepEqual(
       [...task.featureNames],
       [...(combat ? RL_COMBAT_FEATURE_NAMES : RL_FEATURE_NAMES)],

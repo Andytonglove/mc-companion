@@ -31,7 +31,7 @@ export const RL_OBSERVATION_VERSION = 'mc-rl-obs-v2';
  *  - same eight action heads as duel (single opponent, target selection is a
  *    later P2 addition).
  */
-export const RL_COMBAT_OBSERVATION_SIZE = 80;
+export const RL_COMBAT_OBSERVATION_SIZE = 88;
 export const RL_COMBAT_OBSERVATION_VERSION = 'mc-rl-combat-obs-v1';
 export const RL_COMBAT_OPPONENTS = ['zombie', 'skeleton', 'creeper'] as const;
 export type RlCombatOpponent = (typeof RL_COMBAT_OPPONENTS)[number];
@@ -180,9 +180,19 @@ export const RL_COMBAT_FEATURE_NAMES = [
   // extra self state (78..79)
   'selfFireTicks',
   'targetHeight',
+  // use/bow (80..87)
+  'usingItem',
+  'bowDrawTicks',
+  'arrowCount',
+  'selectedItemClass',
+  'offhandShield',
+  'projectileInFlight',
+  'lastProjectileAge',
+  'aimArc',
 ] as const;
 
 export const RL_ACTION_NVEC = [3, 3, 5, 3, 2, 2, 2, 2] as const;
+export const RL_ACTION_NVEC_COMBAT = [3, 3, 7, 3, 2, 2, 2, 2, 3] as const;
 export const RL_ACTION_HEADS = [
   'forward',
   'strafe',
@@ -193,6 +203,7 @@ export const RL_ACTION_HEADS = [
   'jump',
   'sprint',
 ] as const;
+export const RL_ACTION_HEADS_COMBAT = [...RL_ACTION_HEADS, 'use'] as const;
 export const RL_ACTION_TICKS = 4;
 export const RL_ACTION_TICK_MODE = 'hold-minimum-variable-step';
 
@@ -250,7 +261,7 @@ export const RL_TASK_INFO: readonly RlTaskInfo[] = [
     id: 'combat',
     stages: [],
     observationSize: RL_COMBAT_OBSERVATION_SIZE,
-    actionNvec: [...RL_ACTION_NVEC],
+    actionNvec: [...RL_ACTION_NVEC_COMBAT],
     featureNames: [...RL_COMBAT_FEATURE_NAMES],
   },
 ] as const;
@@ -260,15 +271,18 @@ export type RlActionResult =
   | { ok: false; reasons: string[] };
 
 /** Validates eight integer action indices, one per head, against each head size. */
-export function validateAction(action: unknown): RlActionResult {
+export function validateAction(
+  action: unknown,
+  nvecSpec: readonly number[] = RL_ACTION_NVEC,
+): RlActionResult {
   if (!Array.isArray(action)) return { ok: false, reasons: ['action must be an array'] };
-  if (action.length !== RL_ACTION_NVEC.length) {
-    return { ok: false, reasons: [`action must have ${RL_ACTION_NVEC.length} entries, got ${action.length}`] };
+  if (action.length !== nvecSpec.length) {
+    return { ok: false, reasons: [`action must have ${nvecSpec.length} entries, got ${action.length}`] };
   }
   const value: number[] = [];
   const reasons: string[] = [];
-  for (let head = 0; head < RL_ACTION_NVEC.length; head++) {
-    const nvec = RL_ACTION_NVEC[head] as number;
+  for (let head = 0; head < nvecSpec.length; head++) {
+    const nvec = nvecSpec[head] as number;
     const raw = action[head];
     if (typeof raw !== 'number' || !Number.isInteger(raw)) {
       reasons.push(`head ${head} must be an integer`);
@@ -362,7 +376,9 @@ export function validateStepBody(body: unknown): StepValidation {
   } else {
     stepId = body.stepId;
   }
-  const action = validateAction(body.action);
+  const action = Array.isArray(body.action) && body.action.length === RL_ACTION_NVEC_COMBAT.length
+    ? validateAction(body.action, RL_ACTION_NVEC_COMBAT)
+    : validateAction(body.action, RL_ACTION_NVEC);
   if (!action.ok) reasons.push(...action.reasons);
   if (reasons.length > 0) return { ok: false, reasons };
   return { ok: true, value: { episodeId, stepId, action: (action as { ok: true; value: number[] }).value } };

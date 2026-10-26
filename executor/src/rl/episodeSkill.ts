@@ -53,6 +53,8 @@ export type RlCommand =
       sprint?: boolean;
     }
   | { id: number; kind: 'shield'; on: boolean }
+  | { id: number; kind: 'use'; on: boolean }
+  | { id: number; kind: 'equip'; item: string }
   | { id: number; kind: 'attack'; targetId: number }
   | { id: number; kind: 'waitTicks'; ticks: number; targetId?: number }
   | { id: number; kind: 'finish'; reason: string };
@@ -61,6 +63,8 @@ export type RlCommandInput =
   | Omit<Extract<RlCommand, { kind: 'look' }>, 'id'>
   | Omit<Extract<RlCommand, { kind: 'controls' }>, 'id'>
   | Omit<Extract<RlCommand, { kind: 'shield' }>, 'id'>
+  | Omit<Extract<RlCommand, { kind: 'use' }>, 'id'>
+  | Omit<Extract<RlCommand, { kind: 'equip' }>, 'id'>
   | Omit<Extract<RlCommand, { kind: 'attack' }>, 'id'>
   | Omit<Extract<RlCommand, { kind: 'waitTicks' }>, 'id'>
   | Omit<Extract<RlCommand, { kind: 'finish' }>, 'id'>;
@@ -161,6 +165,11 @@ function stopPvp(bot: Bot): void {
 export function releaseRlBody(bot: Bot, ctx?: SkillContext): void {
   clearControls(bot);
   releaseShield(bot);
+  try {
+    (bot as any).deactivateItem?.();
+  } catch {
+    // ignore
+  }
   stopPvp(bot);
   void ctx;
 }
@@ -393,6 +402,26 @@ export class EpisodeChannel {
           await bot.deactivateItem?.(true);
         }
         return { id: command.id, ok: true };
+      }
+      case 'use': {
+        if (command.on) {
+          await bot.activateItem?.(false);
+        } else {
+          await bot.deactivateItem?.(false);
+        }
+        return { id: command.id, ok: true };
+      }
+      case 'equip': {
+        const item = (bot.inventory?.items?.() ?? []).find(
+          (candidate: any) => candidate?.name === command.item,
+        );
+        if (!item) return { id: command.id, ok: false, error: 'item_missing' };
+        try {
+          await bot.equip(item, 'hand');
+          return { id: command.id, ok: true };
+        } catch (err) {
+          return { id: command.id, ok: false, error: `equip_failed:${(err as Error).message}` };
+        }
       }
       case 'attack': {
         const target = bot.entities?.[command.targetId];

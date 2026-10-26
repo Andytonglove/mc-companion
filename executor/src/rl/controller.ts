@@ -35,6 +35,7 @@ import {
   RL_ACTION_NVEC,
   RL_ACTION_TICKS,
   RL_ACTION_TICK_MODE,
+  RL_ACTION_NVEC_COMBAT,
   RL_COMBAT_FEATURE_NAMES,
   RL_COMBAT_OBSERVATION_SIZE,
   RL_FEATURE_NAMES,
@@ -355,6 +356,11 @@ interface EpisodeState {
   terminal: boolean;
   terminalReason: string | null;
   shieldActive: boolean;
+  usingItem: boolean;
+  useStartTick: number;
+  activeItemClass: 'sword' | 'bow' | 'other';
+  lastReleaseTick: number;
+  projectileInFlight: boolean;
   controlTicks: number;
 }
 
@@ -661,10 +667,13 @@ export class RlEpisodeController {
       await this.rcon(`effect give ${this.playerName} minecraft:instant_health 1 10 true`);
       await this.rcon(`effect give ${this.playerName} minecraft:saturation 1 10 true`);
       await this.rcon(`clear ${this.playerName}`);
-      for (const item of RL_EQUIPMENT_NAMES) {
-        await this.rcon(`give ${this.playerName} minecraft:${item} 1`);
+      const kit: string[] = task === 'combat'
+        ? [...RL_EQUIPMENT_NAMES, 'bow', 'arrow']
+        : [...RL_EQUIPMENT_NAMES];
+      for (const item of kit) {
+        await this.rcon(`give ${this.playerName} minecraft:${item} ${item === 'arrow' ? 32 : 1}`);
       }
-      await this.waitForInventory(RL_EQUIPMENT_NAMES);
+      await this.waitForInventory(kit);
       await this.waitTicks(1);
       await this.waitForTeleport();
       await this.equipPlayer();
@@ -795,6 +804,11 @@ export class RlEpisodeController {
         terminal: false,
         terminalReason: null,
         shieldActive: false,
+        usingItem: false,
+        useStartTick: -1000,
+        activeItemClass: 'sword',
+        lastReleaseTick: -1000,
+        projectileInFlight: false,
         controlTicks: 0,
       };
       this.episode = episode;
@@ -911,6 +925,11 @@ export class RlEpisodeController {
       terminal: false,
       terminalReason: null,
       shieldActive: false,
+      usingItem: false,
+      useStartTick: -1000,
+      activeItemClass: 'sword',
+      lastReleaseTick: -1000,
+      projectileInFlight: false,
       controlTicks: 0,
     };
     this.episode = episode;
@@ -991,15 +1010,17 @@ export class RlEpisodeController {
       if (!this.ownerClientId) throw new RlConflictError('training session has no owner; reset first');
       const readiness = this.readiness();
       if (!readiness.ready) throw new RlUnavailableError(readiness.reason ?? 'rl bridge not ready');
-      const action = validateAction(req.action);
-      if (!action.ok) throw new RlBadRequestError('invalid action', action.reasons);
-      const value = action.value;
-      const key = actionKey(value);
-
       const episode = this.episode;
       if (!episode || episode.episodeId !== req.episodeId) {
         throw new RlConflictError('stale episode');
       }
+      const action = validateAction(
+        req.action,
+        episode.task === 'combat' ? RL_ACTION_NVEC_COMBAT : RL_ACTION_NVEC,
+      );
+      if (!action.ok) throw new RlBadRequestError('invalid action', action.reasons);
+      const value = action.value;
+      const key = actionKey(value);
       // Duplicate replay: same episode + step + action returns the cached
       // response without issuing a new action.
       if (this.cache && this.cache.episodeId === req.episodeId && this.cache.stepId === req.stepId) {
@@ -1095,12 +1116,15 @@ export class RlEpisodeController {
       shieldHead = 0,
       jumpHead = 0,
       sprintHead = 0,
+      useHead = 0,
     ] = action;
-    const yawOptions = [0, -15, -5, 5, 15];
+    const yawOptions =
+      episode.task === 'combat' ? [0, -15, -5, -1, 1, 5, 15] : [0, -15, -5, 5, 15];
     const pitchOptions = [0, -10, 10];
     const yawDeltaDeg = yawOptions[yawHead] ?? 0;
     const pitchDeltaDeg = pitchOptions[pitchHead] ?? 0;
-    const shielding = shieldHead === 1;
+    const combatUse = episode.task === 'combat' ? useHead : 0;
+    const shielding = shieldHead === 1 && combatUse === 0;
 
     const channel = episode.channel;
     if (channel.isClosed()) throw new RlConflictError('episode body ownership is gone');
@@ -1123,6 +1147,34 @@ export class RlEpisodeController {
       await this.send(channel, { kind: 'shield', on: shielding });
       episode.shieldActive = shielding;
 
+      if (episode.task === 'combat') {
+        if (useHead === 1) {
+          if (episode.activeItemClass !== 'bow') {
+            await this.send(channel, { kind: 'equip', item: 'bow' }, 2000);
+            episode.activeItemClass = 'bow';
+          }
+          if (!episode.usingItem) episode.useStartTick = this.tick();
+          await this.send(channel, { kind: 'use', on: true }, 2000);
+          episode.usingItem = true;
+        } else if (useHead === 2) {
+          if (episode.usingItem) {
+            await this.send(channel, { kind: 'use', on: false }, 2000);
+            episode.usingItem = false;
+          }
+          episode.lastReleaseTick = this.tick();
+          episode.projectileInFlight = true;
+        } else {
+          if (episode.usingItem) {
+            await this.send(channel, { kind: 'use', on: false }, 2000);
+            episode.usingItem = false;
+          }
+          if (episode.activeItemClass !== 'sword') {
+            await this.send(channel, { kind: 'equip', item: 'iron_sword' }, 2000);
+            episode.activeItemClass = 'sword';
+          }
+        }
+      }
+
       // Non-force look increments.
       await this.send(channel, { kind: 'look', yawDeltaDeg, pitchDeltaDeg });
 
@@ -1138,7 +1190,10 @@ export class RlEpisodeController {
       });
       // Attack decision: one legal single attack at most.
       if (attackHead === 1) {
-        const legality = this.attackLegality(episode, shielding);
+        const legality =
+          combatUse !== 0 || episode.activeItemClass !== 'sword'
+            ? { ok: false as const, reason: 'not_melee' }
+            : this.attackLegality(episode, shielding);
         if (!legality.ok) {
           invalidAttack = true;
           this.log('rl: invalid attack', { episodeId: episode.episodeId, reason: legality.reason });
@@ -1368,7 +1423,8 @@ export class RlEpisodeController {
     const pitchHead = action[3] ?? 0;
     const jumpHead = action[6] ?? 0;
     const sprintHead = action[7] ?? 0;
-    const yawOptions = [0, -15, -5, 5, 15];
+    const yawOptions =
+      episode.task === 'combat' ? [0, -15, -5, -1, 1, 5, 15] : [0, -15, -5, 5, 15];
     const pitchOptions = [0, -10, 10];
     const yawDeltaDeg = yawOptions[yawHead] ?? 0;
     const pitchDeltaDeg = pitchOptions[pitchHead] ?? 0;
@@ -1870,6 +1926,24 @@ export class RlEpisodeController {
     features.push(...slots);
     features.push(clamp(finiteOr(bot.entity?.fireTicks, 0) / 20, 0, 1));
     features.push(clamp(finiteOr(targetEntity?.height, 1.8) / 3, 0, 1));
+    const arrowCount = ((this.bot as any).inventory?.items?.() ?? []).filter(
+      (item: any) => item?.name === 'arrow',
+    ).reduce((sum: number, item: any) => sum + finiteOr(item.count, 0), 0);
+    const offhand = (this.bot as any).inventory?.slots?.[45];
+    features.push(
+      episode.usingItem ? 1 : 0,
+      episode.usingItem
+        ? clamp((tick - episode.useStartTick) / 20, 0, 1)
+        : 0,
+      clamp(arrowCount / 64, 0, 1),
+      episode.activeItemClass === 'bow' ? 0.5 : episode.activeItemClass === 'sword' ? 0 : 1,
+      offhand?.name === 'shield' ? 1 : 0,
+      episode.projectileInFlight ? 1 : 0,
+      episode.lastReleaseTick < 0
+        ? 1
+        : clamp((tick - episode.lastReleaseTick) / 40, 0, 1),
+      Math.abs(yawError) < 0.15 && Math.abs(pitchError) < 0.25 ? 1 : 0,
+    );
     return this.finalizeFeatures(features, RL_COMBAT_OBSERVATION_SIZE);
   }
 
@@ -2428,8 +2502,13 @@ export class RlEpisodeController {
         episode.attackedTarget &&
         tick - episode.lastLegalAttackTick >= 0 &&
         tick - episode.lastLegalAttackTick < RL_ATTACK_ATTRIBUTION_TICKS;
+      const arrowHit =
+        episode.projectileInFlight &&
+        episode.lastReleaseTick >= 0 &&
+        tick - episode.lastReleaseTick < 60;
       const target = this.targetEntity(episode);
-      if (bySelf) {
+      if (bySelf || arrowHit) {
+        episode.projectileInFlight = false;
         episode.targetHitsLanded += 1;
         episode.estimatedTargetHealth = Math.max(
           0,
