@@ -12,7 +12,7 @@
 | executor 编译产物测试 | 417/417，typecheck/build 通过 | `verification-summary.json` |
 | planner pytest | 549 passed / 3 skipped | 同上 |
 | 跨语言 HTTP（真实桥夹具 + 协调器） | 3 passed | 同上 |
-| rl unittest（fake bridge） | 95/95 | 同上 |
+| rl unittest（fake bridge） | 103/103 | 同上 |
 | tools 自测 | 19/19 | 同上 |
 | 真实 1.21.6 专服 bot-only | 12/12 | `live-skill-acceptance.json` |
 | 反射线上（selfDefense / selfPreservation） | 任务触发并执行 | `reflex-live.json` |
@@ -88,7 +88,8 @@
   **这只是第一阶段课程**（走廊中线永远可通，缺口/台阶/侧柱固定），
   不代表泛化寻路；随机门洞、绕障、复杂地形、多目标均未验证。
 - **打斗（duel）已重训**：80 局示范/1021 transitions → BC（joint 0.898）**0/10 kill**（移动头不前进，击退后停在射程外）；DAgger 2 轮（1978 transitions）后 **10/10 kill**；再从 DAgger 策略做 PPO 1024 步（40 updates），训练期 **81/81 kill**、独立评估 **10/10 kill**（5 刀一杀、0 受伤）。
-- **会还手的僵尸（pursuit）**：静止 PPO 策略零样本 3/5 kill；再做 1024 步 pursuit 微调后独立评估 **8/10 kill**、2 death（meanReturn 4.66）。盾牌动作头仍基本未被使用，pursuit 短预算从零微调曾退化（0 kill/7 death），故采用“先静止、再 pursuit”的课程顺序。
+- **会还手的僵尸（pursuit）**：v10 盾优先教师 + BC/DAgger + 安全层，独立评估 **150/150 kill、0 death、0 out-of-arena**（三组互不重叠的 50 个种子）。**纯模型不加安全层是 99/100**：偶发 no-op（不攻击、不举盾、不转向）会在 12 步内被持剑僵尸打死；安全层只接管朝向（教师规则）和“非攻击步强制举盾”，攻击/移动仍由模型决定。PPO 对照 99/100，加安全层 49/50，不是最终交付。
+- 本轮环境修复（会影响可复现性）：盾牌状态跨 step 保持；pursuit reset 冻结目标、4.5–5.5 格外启动 AI、开局 20 HP。`shieldActive` 观测现在反映真实状态，不再是恒定 0。
 - `navigate` 的终点/缺口/台阶由种子在 `executor/src/rl/navigate.ts` 里确定；观测只有
   6 个方向探测，没有地图/LiDAR，迷宫类地形不可学。
 - `navigate` 掉落（y<79）后身体仍在下坠；重置路径必须先显式重生再 readiness 检查，

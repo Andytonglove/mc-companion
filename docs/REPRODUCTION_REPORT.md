@@ -34,7 +34,7 @@
 | executor 编译产物 `node --test` | **417 / 417** | 调度/台账/命令日志/原子计划/13 技能/桥/反射/运行时/RL 契约 |
 | planner `pytest` | **553 passed, 3 skipped** | 协调器/checkpoint/预算/严格 JSON/目标校验/judge/daemon/一次性恢复 |
 | 跨语言 HTTP | **3 passed** | 真实 TS 夹具 + 真实 Python 协调器（claim → 原子计划 → done → 重复 payload 200） |
-| rl `unittest` | **95 / 95** | Gym 客户端、PPO/BC/评估/产物（fake bridge） |
+| rl `unittest` | **103 / 103** | Gym 客户端、PPO/BC/评估/产物（fake bridge） |
 | tools 自测 | **19 / 19** | setup-rl-server 9 + start-planner-dsh 10 |
 
 ## 4. 真实 1.21.6 专服（bot-only）

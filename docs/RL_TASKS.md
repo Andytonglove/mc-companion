@@ -159,9 +159,16 @@ killRate/returns`；`train` 的 `episodes` 段增加 `successes/falls/outOfCours
 | DAgger（2 轮 × 30 局 learner 轨迹 + 教师标注，聚合成 1978 transitions） | 第 2 轮 rollout **10/30 kill**；最终 BC 独立评估 **10/10 kill**（5 刀一杀、0 受伤） |
 | PPO 微调（stationary，1024 步 / 40 updates，从 DAgger 策略起步） | 训练期 **81/81 局 kill、0 death**；独立评估 **10/10 kill**、meanReturn 9.91 |
 | 零样本 pursuit（会还手的僵尸） | 静止策略零样本 3/5 kill；再从静止 PPO 策略做 pursuit 微调 1024 步（40 updates）→ 训练期 79 kill/24 death，独立评估 **8/10 kill**（2 death） |
+| v10：盾优先教师（2026-10-26） | 300+ 局实测：规则教师 **30/30**、线上 smoke 15/15；无需后撤，只“合法就砍、否则举盾、挨打后退一步” |
+| v10 示范 → BC → DAgger | 60 局/861 transitions → BC 留出 joint 0.878（attack 1.0/1.0）；纯 BC 在 100 局里 99/100（1 次 no-op 死亡）；DAgger 第 1 轮（+557 transitions）仍 99/100 |
+| **最终交付：DAgger 策略 + 安全层** | **150/150 kill、0 death、0 out-of-arena**（种子 10700–10749 / 11200–11249 / 11300–11349，与训练种子不重叠），平均 ~15 步 |
+| PPO 对照 | 从 BC 微调 1024 步后独立评估 **99/100**（1 次 no-op 死亡）；加安全层 49/50，未作为最终交付 |
 
 要点：
 
+- **盾牌必须跨 step 保持**：控制器原先每步结束收盾，步与步之间的空窗会被僵尸白打；改成显式设置、只在 episode 结束释放后，教师/策略的伤害才稳定为 0。
+- **pursuit reset 原本带伤开局**：僵尸在装备/瞄准阶段就自由行动，开局只有 12.6 HP。改为冻结召唤 + 4.5–5.5 格外启动 AI，开局固定 20 HP。
+- **纯策略仍有 rare failure**：BC/PPO 偶尔输出“既不攻击也不举盾也不转向”的 no-op，面对持剑僵尸会 12 步内被打死。最终交付在模型外加了**确定性安全层**：朝向由教师的 yaw/pitch 规则给出，非攻击步强制举盾；模型仍决定攻击与移动。150 个未见种子上零失败。
 - BC 单靠“模仿得好”（joint 0.898）不够——**分布一漂移就全盘失效**；DAgger 的价值是在 learner 自己会去到的状态上补教师标签。
 - PPO 只在 DAgger 策略之上做小幅微调（`lr=5e-5`、`ent=1e-3`），没有从零探索；短预算从零学打斗仍不现实。
 - 训练期的 `caffeinate -dimsu` 是必要的：Mac 睡眠 15 分钟会让桥 keepalive 超时退出，表现为“训练神秘失败”。

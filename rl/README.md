@@ -19,6 +19,7 @@ the production executor.
 | `mc_rl.train` | SB3 PPO training, checkpoints, wall-clock truncation, resume, metrics |
 | `mc_rl.imitation` | `collect` scripted teacher demonstrations; `train` offline BC on the PPO policy container |
 | `mc_rl.dagger` | DAgger correction: learner-driven rollouts labelled by the scripted teacher + aggregated BC retraining |
+| `mc_rl.guard` | Deterministic aim+shield guard around a duel policy and a guarded evaluation CLI |
 | `mc_rl.evaluate` | independent deterministic PPO/BC evaluation, optional random baseline |
 | `mc_rl.smoke` | diagnostics-only scripted/random runs (never learning results) |
 

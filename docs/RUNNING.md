@@ -140,6 +140,10 @@ node ../tools/start-rl-training.mjs --task navigate --resume runs/bc-nav/bc_poli
 .venv/bin/python -B -m mc_rl.evaluate --task duel --stage stationary \
   --model runs/bc-duel/bc_policy.zip --run-dir runs/eval-bc-duel --episodes 5
 
+# 3.5.4 带安全层评估（打斗最终交付口径；安全层=教师朝向+非攻击步举盾）
+.venv/bin/python -B -m mc_rl.guard --model runs/dagger-duel-v10-1500/round-1/bc/bc_policy.zip \
+  --episodes 50 --seed 700 --stage pursuit --run-dir runs/eval-guard-700
+
 # 3.5.3 BC 误差累积时用 DAgger 纠偏（learner 跑、教师标注、聚合重训）
 .venv/bin/python -B -m mc_rl.dagger --base-url http://127.0.0.1:8890 \
   --dataset runs/demos-duel/demonstrations.npz \
