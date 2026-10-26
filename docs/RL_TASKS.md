@@ -189,7 +189,8 @@ killRate/returns`；`train` 的 `episodes` 段增加 `successes/falls/outOfCours
 - 删除了 RCON 读来的 `targetHealth`；观测里的 `estimatedTargetHealth` 由“命中事件累计伤害 + 武器/护甲伤害模型 + 不确定度”估计，RCON 只用于奖励/评估真值；
 - 新增 `targetZombie/targetSkeleton/targetCreeper` 类型位、`selfX/selfZ/boundaryDistance`、武器/护甲属性；
 - 新增最近 4 条事件环（age/actor/type/magnitude/dir）与 `estimatedTargetReady`、`projectileAge`、`fuseEstimate` 等事件推断特征；
-- reset 支持 `opponent=zombie|skeleton|creeper`：僵尸铁剑+盾+铁胸甲，骷髅弓，苦力怕无装备；全部冻结召唤、4.5–5.5 格外启动 AI。玩家 combat 套件额外给弓 + 32 箭；`use=1` 自动切弓并拉弓，`2` 释放，`0` 切回剑。
+- reset 支持 `opponent=zombie|skeleton|creeper|spider`：玩家固定铁剑+盾+铁胸甲；僵尸同套件，骷髅弓，苦力怕/蜘蛛无装备；全部冻结召唤、4.5–5.5 格外启动 AI。**弓箭实验已停用**：combat 玩家套件不再给弓；`use` 头仍保留在协议里，仅作未来食物/药水扩展，不参与当前策略。
+- 竞技场修正：物理墙在 ±12，旧“出界”判定是 ±10，中间 2 格成了远程怪的合法风筝区。现把出界线对齐到墙内 ±11.8，玩家可以追到墙边把骷髅逼角。
 - combat yaw 有 7 档（含 ±1°），用于弓箭瞄准；观测新增 `usingItem/bowDrawTicks/arrowCount/selectedItemClass/offhandShield/projectileInFlight/lastProjectileAge/aimArc`。
 
 ### 实测（训练服、无 guard、CPU）
@@ -200,9 +201,10 @@ killRate/returns`；`train` 的 `episodes` 段增加 `successes/falls/outOfCours
 | BC（仅僵尸 40 局，688 transitions） | **18/20**（2 死） | — | — |
 | 混合 BC（40 僵尸 + 20 骷髅 + 20 苦力怕，1425 transitions） | **15/15** | **1/15**（14 次出界） | **15/15** |
 | 混合 BC + 骷髅 DAgger + 边界安全层 | 10/10 | **3/15**（7 出界、5 超时） | 10/10 |
-| 骷髅弓教师（use=1/2，1° 瞄准） | — | 3 局：death / 80 步超时 / 80 步超时；目标剩 14/4/14 HP，箭耗尽 | — |
+| 近战教师（铁剑+盾，墙角修正后） | 30/30 | **5/5（9600–9604）** | 20/20 | 蜘蛛 20/20 |
+| 近战混合 BC（90 局/1451 transitions） | **10/10** | **4/10**（4 超时、1 死、5 杀） | **10/10** | **10/10** |
 
-结论：P0 的公平信息层和僵尸策略成立；P1 的苦力怕策略成立；**骷髅仍是未闭合缺口**。`use` 头已落地并验证能切弓、拉弓、放箭、扣目标血（32 箭打掉 6–18 HP），但教师只靠“站桩拉弓”会被骷髅箭反杀或超时；下一步需要“放箭后举盾/横移”的节奏策略、更细的弹道提前量，或自博弈训练，而不是只加动作头。
+结论：**铁剑+铁甲+盾的近战路线成立**——僵尸/苦力怕/蜘蛛各 10/10；骷髅教师 5/5，但混合 BC 策略只 4/10（4 次超时，说明模仿没学会“追到墙角”的时序）。下一步用修正后的教师做 DAgger（当前 DAgger 在骷髅局间偶发 HTTP 500，需先修“步间死亡/任务取消”的健壮性）或增加骷髅示范，而不是继续加弓箭。
 
 复跑示例：
 

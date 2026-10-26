@@ -45,7 +45,7 @@ export interface RlControllerPort {
     seed?: number;
     stage?: 'stationary' | 'pursuit';
     task?: 'duel' | 'navigate' | 'combat';
-    opponent?: 'zombie' | 'skeleton' | 'creeper';
+    opponent?: 'zombie' | 'skeleton' | 'creeper' | 'spider';
     clientId: string;
   }): Promise<RlResetResponse>;
   step(req: { episodeId: string; stepId: number; action: number[]; clientId: string }): Promise<RlStepResponse>;

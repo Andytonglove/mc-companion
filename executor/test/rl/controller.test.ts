@@ -434,7 +434,7 @@ test('leaving the arena terminates with out-of-arena, death flag false', async (
   const harness = createHarness();
   try {
     const reset = await harness.controller.reset({ seed: 9, stage: 'stationary', clientId: CLIENT });
-    harness.botHarness.bot.entity.position = new Vec3(11, 80, 0.5);
+    harness.botHarness.bot.entity.position = new Vec3(12, 80, 0.5);
     const response = await harness.controller.step({
       episodeId: reset.info.episodeId,
       stepId: 1,

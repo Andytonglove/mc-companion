@@ -33,7 +33,7 @@ export const RL_OBSERVATION_VERSION = 'mc-rl-obs-v2';
  */
 export const RL_COMBAT_OBSERVATION_SIZE = 88;
 export const RL_COMBAT_OBSERVATION_VERSION = 'mc-rl-combat-obs-v1';
-export const RL_COMBAT_OPPONENTS = ['zombie', 'skeleton', 'creeper'] as const;
+export const RL_COMBAT_OPPONENTS = ['zombie', 'skeleton', 'creeper', 'spider'] as const;
 export type RlCombatOpponent = (typeof RL_COMBAT_OPPONENTS)[number];
 
 /**
@@ -226,7 +226,7 @@ export function isRlTask(value: unknown): value is RlTask {
 }
 
 export function isRlCombatOpponent(value: unknown): value is RlCombatOpponent {
-  return value === 'zombie' || value === 'skeleton' || value === 'creeper';
+  return value === 'zombie' || value === 'skeleton' || value === 'creeper' || value === 'spider';
 }
 
 export function isRlStage(value: unknown): value is RlStage {

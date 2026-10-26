@@ -335,7 +335,7 @@ def run_dagger(
                         "seedBase": int(config.seed),
                     },
                     "featureNames": list(dataset.meta.get("featureNames") or FEATURE_NAMES),
-                    "actionNvec": list(ACTION_NVEC),
+                    "actionNvec": list(dataset.meta.get("actionNvec") or ACTION_NVEC),
                     "episodes": episodes,
                 }
             )

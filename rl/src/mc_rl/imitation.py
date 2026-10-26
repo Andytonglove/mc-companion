@@ -285,20 +285,7 @@ def _combat_teacher_action(obs: np.ndarray, opponent: str) -> np.ndarray:
     if abs(pitch) > 0.035:
         action[3] = 2 if pitch > 0 else 1
 
-    if opponent == "skeleton":
-        arrows = float(obs[COMBAT_FEATURE_INDEX["arrowCount"]]) * 64
-        using = float(obs[COMBAT_FEATURE_INDEX["usingItem"]]) > 0.5
-        draw = float(obs[COMBAT_FEATURE_INDEX["bowDrawTicks"]])
-        if distance > 2.6 and arrows > 0:
-            action[8] = 1 if (not using or draw < 0.95) else 2
-            action[5] = 0
-            if distance < 4.5:
-                action[0] = 2
-            elif distance > 9.0:
-                action[0] = 1
-            return action
-
-    if boundary < 2.8:
+    if boundary < 1.0:
         # Keep facing the opponent (shield coverage) but move toward the centre.
         forward_x = -math.sin(absolute_yaw)
         forward_z = -math.cos(absolute_yaw)
@@ -317,10 +304,14 @@ def _combat_teacher_action(obs: np.ndarray, opponent: str) -> np.ndarray:
         action[4] = 1
     else:
         action[5] = 1
-        if opponent == "skeleton":
+        if opponent in ("skeleton", "spider"):
             if distance > 3.4:
                 action[0] = 1
-                action[7] = 1
+                if opponent == "skeleton":
+                    projectile_age = float(obs[COMBAT_FEATURE_INDEX["lastProjectileAge"]])
+                    if projectile_age < 0.5:
+                        action[5] = 0
+                        action[7] = 1
         elif opponent == "creeper":
             if distance < 3.4:
                 action[0] = 2

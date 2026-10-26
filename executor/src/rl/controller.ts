@@ -89,7 +89,11 @@ export const RL_ATTACK_YAW_TOLERANCE = 0.22;
 export const RL_ATTACK_PITCH_TOLERANCE = 0.5;
 export const RL_ATTACK_COOLDOWN_TICKS = 13;
 export const RL_ATTACK_ATTRIBUTION_TICKS = 40;
-export const RL_ARENA_LIMIT_XZ = 10;
+// The physical barrier walls are at +/-12. The old 10-block out-of-arena
+// line left a 2-block ring where a ranged mob could legally stand and shoot
+// while a melee player following it lost the episode. Align the soft limit
+// with the wall interior so the walled area is the actual arena.
+export const RL_ARENA_LIMIT_XZ = 11.8;
 export const RL_ARENA_MIN_Y = 79.5;
 export const RL_ARENA_MAX_Y = 81;
 export const RL_JOURNAL_CAPACITY = 10000;
@@ -114,6 +118,7 @@ export const RL_COMBAT_STATS: Record<
   zombie: { maxHealth: 20, armorPoints: 6, weaponClass: 1, height: 1.95, cooldownTicks: 20, equipment: ['iron_sword', 'shield', 'iron_chestplate'] },
   skeleton: { maxHealth: 20, armorPoints: 0, weaponClass: 2, height: 1.99, cooldownTicks: 30, equipment: ['bow'] },
   creeper: { maxHealth: 20, armorPoints: 0, weaponClass: 0, height: 1.7, cooldownTicks: 30, equipment: [] },
+  spider: { maxHealth: 16, armorPoints: 0, weaponClass: 1, height: 0.9, cooldownTicks: 20, equipment: [] },
 };
 
 /** Player kit stats used only to estimate damage; the live inventory is visible. */
@@ -667,11 +672,9 @@ export class RlEpisodeController {
       await this.rcon(`effect give ${this.playerName} minecraft:instant_health 1 10 true`);
       await this.rcon(`effect give ${this.playerName} minecraft:saturation 1 10 true`);
       await this.rcon(`clear ${this.playerName}`);
-      const kit: string[] = task === 'combat'
-        ? [...RL_EQUIPMENT_NAMES, 'bow', 'arrow']
-        : [...RL_EQUIPMENT_NAMES];
+      const kit: string[] = [...RL_EQUIPMENT_NAMES];
       for (const item of kit) {
-        await this.rcon(`give ${this.playerName} minecraft:${item} ${item === 'arrow' ? 32 : 1}`);
+        await this.rcon(`give ${this.playerName} minecraft:${item} 1`);
       }
       await this.waitForInventory(kit);
       await this.waitTicks(1);
@@ -1031,6 +1034,44 @@ export class RlEpisodeController {
         throw new RlConflictError(`out-of-order stepId: expected ${episode.stepId + 1}, got ${req.stepId}`);
       }
       if (episode.terminal) throw new RlConflictError('episode already terminated');
+
+      // The body can die between two steps, which closes the episode skill
+      // channel before the next action arrives. That is a real terminal death,
+      // not an unknown transport failure: return it so the env can finish.
+      if (episode.channel.isClosed()) {
+        const healthNow = this.currentSelfHealth(episode);
+        if (episode.died || healthNow <= 0 || (this.bot as any)?.entity == null) {
+          episode.stepId = req.stepId;
+          episode.episodeTicks += RL_ACTION_TICKS;
+          episode.died = true;
+          episode.selfHealth = 0;
+          episode.terminal = true;
+          episode.terminalReason = 'death';
+          const components = this.zeroComponents();
+          components.selfDamage = -0.3 * 20;
+          components.deathOrArena = -5;
+          components.timeCost = -0.01;
+          components.total = Object.values(components).reduce((sum, value) => sum + value, 0);
+          const observation = this.buildObservation(episode);
+          const info = this.buildInfo(episode, {
+            rewardComponents: components,
+            controlTicks: RL_ACTION_TICKS,
+            terminated: true,
+            truncated: false,
+            reason: 'death',
+          });
+          const response = {
+            observation,
+            reward: components.total,
+            terminated: true,
+            truncated: false,
+            info,
+          };
+          this.cache = { episodeId: episode.episodeId, stepId: req.stepId, actionKey: key, response };
+          this.recordJournal(response, episode);
+          return cloneResponse(response);
+        }
+      }
 
       const response =
         episode.task === 'navigate'

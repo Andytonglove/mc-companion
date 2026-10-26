@@ -131,7 +131,7 @@ FEATURE_NAMES: tuple[str, ...] = (
 )
 
 COMBAT_OBSERVATION_SIZE = 88
-COMBAT_OPPONENTS: tuple[str, ...] = ("zombie", "skeleton", "creeper")
+COMBAT_OPPONENTS: tuple[str, ...] = ("zombie", "skeleton", "creeper", "spider")
 COMBAT_FEATURE_NAMES: tuple[str, ...] = (
     "selfHealth",
     "selfAbsorption",
