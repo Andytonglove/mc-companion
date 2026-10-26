@@ -66,7 +66,7 @@ MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m unittest discover -s tes
 | 隔离 RL 协议（真实训练服 + RCON 致死） | **15/15** |
 | 真实模型 → 原子计划 → 执行 → 反馈 | 成功（`deepseek-flash`，$0.00034） |
 | 自托管 judge（v1/systemone，so1 + Qwen0.5B） | 真实概率、shadow 模式可接入 |
-| RL 训练链路（演示→BC→DAgger→PPO→评估） | 打斗静止僵尸 **10/10 kill**（PPO）；会还手僵尸：DAgger 策略 + 安全层 **150/150 kill、0 死亡** |
+| RL 训练链路（演示→BC→DAgger→PPO→评估） | 打斗静止僵尸 **10/10 kill**（PPO）；会还手僵尸：DAgger 策略 + 安全层 **150/150 kill、0 死亡**；combat（铁剑+盾+铁甲 vs 僵尸/苦力怕/骷髅/蜘蛛）**80/80、0 死亡** |
 | RL 寻路任务（mc-rl-v2 `navigate`） | 脚本教师 8/9 局到终点；BC 与 BC→PPO 独立评估均 **5/5 success**（第一阶段中线可通课程） |
 
 一键复跑：`node scripts/verify-all.mjs`（写 `validation/verification-summary.json`）。
