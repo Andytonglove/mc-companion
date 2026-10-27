@@ -108,6 +108,9 @@ class TrainConfig:
     num_threads: int = 1
     seed: int = 42
     resume: Path | None = None
+    critic_warmup_steps: int = 0
+    critic_warmup_epochs: int = 200
+    target_kl: float | None = None
     token: str | None = None
     token_file: str | None = None
     timeout: float = 15.0
@@ -160,6 +163,18 @@ class TrainConfig:
             raise EnvConfigError("seed must be an integer")
         if not 0 <= int(self.seed) <= (1 << 53) - 1:
             raise EnvConfigError("seed must be a JS-safe non-negative integer")
+        if isinstance(self.critic_warmup_steps, bool) or not isinstance(self.critic_warmup_steps, int):
+            raise EnvConfigError("critic_warmup_steps must be an integer")
+        if self.critic_warmup_steps < 0:
+            raise EnvConfigError("critic_warmup_steps must be >= 0")
+        if isinstance(self.critic_warmup_epochs, bool) or not isinstance(self.critic_warmup_epochs, int):
+            raise EnvConfigError("critic_warmup_epochs must be an integer")
+        if self.critic_warmup_epochs < 1:
+            raise EnvConfigError("critic_warmup_epochs must be >= 1")
+        if self.target_kl is not None and (
+            not isinstance(self.target_kl, (int, float)) or not np.isfinite(self.target_kl) or self.target_kl <= 0
+        ):
+            raise EnvConfigError("target_kl must be a positive finite number or None")
 
 
 @dataclass
@@ -553,6 +568,82 @@ def _versions() -> dict[str, str]:
     }
 
 
+def _warmup_critic(
+    model: PPO,
+    vec_env: DummyVecEnv,
+    *,
+    steps: int,
+    epochs: int,
+    gamma: float,
+    seed: int,
+) -> dict[str, Any]:
+    """Train only the value path on BC-policy rollouts.
+
+    BC checkpoints carry a random critic; PPO's first advantages are then noise.
+    Freeze the actor, collect a small on-policy batch with the loaded policy and
+    fit the value net before any PPO update.
+    """
+
+    if steps <= 0:
+        return {"steps": 0, "epochs": 0, "finalLoss": None}
+    policy = model.policy
+    policy.set_training_mode(True)
+    value_params = list(policy.mlp_extractor.value_net.parameters()) + list(policy.value_net.parameters())
+    optimizer = th.optim.Adam(value_params, lr=1e-3)
+    observations: list[np.ndarray] = []
+    returns: list[float] = []
+    obs = vec_env.reset()
+    episode_obs: list[np.ndarray] = []
+    episode_rewards: list[float] = []
+    collected = 0
+    while collected < steps:
+        pre_obs = np.asarray(obs[0], dtype=np.float32).copy()
+        actions, _ = model.predict(obs, deterministic=True)
+        obs, rewards, dones, _infos = vec_env.step(actions)
+        episode_obs.append(pre_obs)
+        episode_rewards.append(float(rewards[0]))
+        collected += 1
+        if bool(dones[0]):
+            running = 0.0
+            discounted = [0.0] * len(episode_rewards)
+            for index in range(len(episode_rewards) - 1, -1, -1):
+                running = episode_rewards[index] + gamma * running
+                discounted[index] = running
+            observations.extend(episode_obs)
+            returns.extend(discounted)
+            episode_obs = []
+            episode_rewards = []
+    # Keep the trailing partial episode with a zero bootstrap.
+    if episode_rewards:
+        running = 0.0
+        discounted = [0.0] * len(episode_rewards)
+        for index in range(len(episode_rewards) - 1, -1, -1):
+            running = episode_rewards[index] + gamma * running
+            discounted[index] = running
+        observations.extend(episode_obs)
+        returns.extend(discounted)
+    if not observations:
+        return {"steps": 0, "epochs": 0, "finalLoss": None}
+    x = th.as_tensor(np.asarray(observations, dtype=np.float32), dtype=th.float32)
+    y = th.as_tensor(np.asarray(returns, dtype=np.float32), dtype=th.float32).unsqueeze(1)
+    generator = th.Generator()
+    generator.manual_seed(int(seed))
+    final_loss = None
+    for _epoch in range(epochs):
+        permutation = th.randperm(x.shape[0], generator=generator)
+        for start in range(0, x.shape[0], 128):
+            index = permutation[start : start + 128]
+            optimizer.zero_grad()
+            prediction = policy.predict_values(x[index])
+            loss = th.nn.functional.mse_loss(prediction, y[index])
+            loss.backward()
+            optimizer.step()
+            final_loss = float(loss.detach().item())
+    model._last_obs = None
+    model._last_episode_starts = None
+    return {"steps": int(len(observations)), "epochs": int(epochs), "finalLoss": final_loss}
+
+
 def run_training(
     config: TrainConfig,
     *,
@@ -609,6 +700,9 @@ def run_training(
         "net_arch": DEFAULT_HYPERPARAMS["net_arch"],
         "tensorboard": config.tensorboard,
         "resume": str(resume_source) if resume_source is not None else None,
+        "criticWarmupSteps": config.critic_warmup_steps,
+        "criticWarmupEpochs": config.critic_warmup_epochs,
+        "targetKl": config.target_kl,
         "resumeOverrides": (
             {"learningRate": config.learning_rate, "entCoef": config.ent_coef}
             if resume_source is not None
@@ -707,6 +801,7 @@ def run_training(
             model.learning_rate = float(config.learning_rate)
             model._setup_lr_schedule()
             model.ent_coef = float(config.ent_coef)
+            model.target_kl = config.target_kl
             # Bind the checkpoint to a *new* environment: SB3 would otherwise
             # reuse the saved _last_obs and never reset this env.
             model._last_obs = None
@@ -742,6 +837,7 @@ def run_training(
                 n_epochs=DEFAULT_HYPERPARAMS["n_epochs"],
                 gamma=DEFAULT_HYPERPARAMS["gamma"],
                 ent_coef=config.ent_coef,
+                target_kl=config.target_kl,
                 seed=config.seed,
                 device="cpu",
                 policy_kwargs=policy_kwargs,
@@ -757,6 +853,18 @@ def run_training(
             started_at=started_monotonic,
             events_path=events_path,
             recorder=recorder,
+        )
+        warmup = _warmup_critic(
+            model,
+            vec_env,
+            steps=int(config.critic_warmup_steps),
+            epochs=int(config.critic_warmup_epochs),
+            gamma=float(DEFAULT_HYPERPARAMS["gamma"]),
+            seed=int(config.seed),
+        )
+        append_jsonl(
+            events_path,
+            {"event": "critic_warmup", "time": iso_now(), **warmup},
         )
         learn_started = True
         model.learn(
@@ -970,6 +1078,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--num-threads", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--resume", default=None, help="checkpoint .zip to resume from")
+    parser.add_argument("--critic-warmup-steps", type=int, default=0)
+    parser.add_argument("--critic-warmup-epochs", type=int, default=200)
+    parser.add_argument("--target-kl", type=float, default=None)
     parser.add_argument("--token-file", default=None, help="bridge token file (value is never printed)")
     parser.add_argument("--timeout", type=float, default=15.0)
     parser.add_argument(
@@ -1000,6 +1111,9 @@ def main(argv: list[str] | None = None) -> int:
         num_threads=args.num_threads,
         seed=args.seed,
         resume=Path(args.resume) if args.resume else None,
+        critic_warmup_steps=args.critic_warmup_steps,
+        critic_warmup_epochs=args.critic_warmup_epochs,
+        target_kl=args.target_kl,
         token_file=args.token_file,
         timeout=args.timeout,
         tensorboard=args.tensorboard,

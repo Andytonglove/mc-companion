@@ -41,6 +41,9 @@ function usage() {
     '  --num-threads <n>            integer 1..256',
     '  --resume <model.zip>         resume from an existing model file',
     '  --seed <n>                   integer 0..2147483647',
+    '  --critic-warmup-steps <n>    integer >= 0 (freeze actor, fit value on BC rollouts)',
+    '  --critic-warmup-epochs <n>   integer >= 1',
+    '  --target-kl <x>              finite > 0 (PPO early-stop KL)',
     '  --dry-run                    print the resolved command, start nothing',
     '',
     'Fresh runs refuse a non-empty run directory. History is never overwritten.',
@@ -82,6 +85,9 @@ const VALUE_FLAGS = new Map([
   ['--num-threads', 'numThreads'],
   ['--resume', 'resume'],
   ['--seed', 'seed'],
+  ['--critic-warmup-steps', 'criticWarmupSteps'],
+  ['--critic-warmup-epochs', 'criticWarmupEpochs'],
+  ['--target-kl', 'targetKl'],
 ]);
 
 export function parseTrainingArgs(argv) {
@@ -126,6 +132,15 @@ export function validateTrainingOptions(options) {
   }
   if (options.seed !== undefined) {
     validated.seed = parseInteger('--seed', options.seed, { min: 0, max: 2_147_483_647 });
+  }
+  if (options.criticWarmupSteps !== undefined) {
+    validated.criticWarmupSteps = parseInteger('--critic-warmup-steps', options.criticWarmupSteps, { min: 0, max: 1_000_000 });
+  }
+  if (options.criticWarmupEpochs !== undefined) {
+    validated.criticWarmupEpochs = parseInteger('--critic-warmup-epochs', options.criticWarmupEpochs, { min: 1, max: 100_000 });
+  }
+  if (options.targetKl !== undefined) {
+    validated.targetKl = parseFloatRange('--target-kl', options.targetKl, { minExclusive: 0, max: 10 });
   }
   if (options.task !== undefined) {
     if (!TASKS.has(options.task)) fail(`--task must be one of ${[...TASKS].join('|')} (got ${options.task})`);
@@ -192,6 +207,9 @@ export function buildTrainingCommand(options, { env = process.env } = {}) {
   if (options.numThreads !== undefined) argv.push('--num-threads', String(options.numThreads));
   if (options.resume !== undefined) argv.push('--resume', options.resume);
   if (options.seed !== undefined) argv.push('--seed', String(options.seed));
+  if (options.criticWarmupSteps !== undefined) argv.push('--critic-warmup-steps', String(options.criticWarmupSteps));
+  if (options.criticWarmupEpochs !== undefined) argv.push('--critic-warmup-epochs', String(options.criticWarmupEpochs));
+  if (options.targetKl !== undefined) argv.push('--target-kl', String(options.targetKl));
   return {
     argv,
     cwd: REPO_ROOT,
