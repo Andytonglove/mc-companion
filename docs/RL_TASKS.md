@@ -287,3 +287,18 @@ MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m mc_rl.distill \
 MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m mc_rl.imitation train \
   --dataset runs/demos-combat-distill-1/demonstrations.npz --run-dir runs/bc-combat-distill-1 --epochs 300
 ```
+
+### 对蒸馏模型继续 PPO（2026-10-27）
+
+从蒸馏单模型热启动，`--task combat --opponent mixed`，critic 预热 256 步、`target_kl=0.002`、lr 1e-5、ent 2e-4，跑 2048 步：
+
+| 对手 | 胜率 | 无伤/20 | 均伤 | 最高伤 | 平均步数 |
+|---|---|---|---|---|---|
+| 苦力怕 | **20/20** | **20/20** | **0** | 0 | 8.6 |
+| 僵尸 | 18/20（2 死） | 15/20 | 3.10 | 20.0 | 16.1 |
+| 骷髅 | **20/20** | 9/20 | 2.91 | 7.66 | 34.0 |
+| 蜘蛛 | **20/20** | 11/20 | **0.88** | 3.2 | 13.3 |
+
+对比蒸馏 BC：骷髅 3.70→2.91（无伤 6→9）、蜘蛛 1.92→0.88（无伤 5→11）明显改善；苦力怕保持零伤；但**僵尸从 20/20 退到 18/20（2 死）**。训练期 115/117（2 个未完成片段）、0 死/0 出界，说明失败集中在僵尸的未见种子。
+
+结论：PPO 在**骷髅/蜘蛛**上确实能超过 BC，但混合 PPO 会牺牲僵尸。下一步应做**分对手 PPO**（骷髅/蜘蛛单独训）再拿回来蒸馏，或直接按对手路由 PPO/BC，而不是继续混合 PPO。
