@@ -98,7 +98,7 @@ export const RL_ATTACK_ATTRIBUTION_TICKS = 40;
 // with the wall interior so the walled area is the actual arena.
 export const RL_ARENA_LIMIT_XZ = 11.8;
 export const RL_ARENA_MIN_Y = 79.5;
-export const RL_ARENA_MAX_Y = 81;
+export const RL_ARENA_MAX_Y = 82.5;
 export const RL_JOURNAL_CAPACITY = 10000;
 export const RL_EQUIPMENT_NAMES = ['iron_sword', 'shield', 'iron_chestplate'] as const;
 export const RL_LOADOUT_ITEMS = ['iron_sword', 'shield', 'iron_chestplate'] as const;
