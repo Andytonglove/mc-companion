@@ -1190,6 +1190,7 @@ export class RlEpisodeController {
 
     const selfAtStart = this.currentSelfHealth(episode);
     const targetAtStart = episode.targetHealth;
+    const targetHitsAtStart = episode.targetHitsLanded;
     const oldDistance = this.distanceToTarget(episode);
     episode.controlTicks = 0;
     this.actionIssued = false;
@@ -1383,17 +1384,23 @@ export class RlEpisodeController {
 
     const selfDamage = Math.max(0, selfAtStart - newSelfHealth);
     const targetDamage = Math.max(0, targetAtStart - newTargetHealth);
+    const hitsLanded = Math.max(0, episode.targetHitsLanded - targetHitsAtStart);
     // Combat is trained for a no-hit ceiling: damage is punished harder than in
-    // the duel baseline and a flawless kill gets an explicit bonus.
-    const selfDamagePenalty = episode.task === 'combat' ? -0.8 : -0.3;
+    // the duel baseline and a flawless kill gets an explicit bonus.  A landed
+    // hit also pays a small weapon-independent reward so a fist (1 damage) is
+    // not drowned out by the self-damage penalty.
+    const weaponDamage = RL_WEAPON_STATS[episode.loadout.weapon]?.damage ?? 1;
+    const selfDamagePenalty = episode.task === 'combat' ? (weaponDamage <= 1 ? -0.4 : -0.8) : -0.3;
     const kill = episode.killConfirmed;
     const flawless = episode.task === 'combat' && kill && newSelfHealth >= 19.99 ? 2 : 0;
     const death = episode.died || newSelfHealth <= 0;
     const wallMs = this.now() - episode.startedAt;
     const timeout = episode.episodeTicks >= RL_MAX_EPISODE_TICKS || wallMs > this.maxEpisodeWallMs;
     const distanceShaping = 0.03 * (Math.min(oldDistance, 8) - Math.min(distance, 8));
+    const hitReward = episode.task === 'combat' ? 0.35 * hitsLanded : 0;
     const rewardComponents: Record<string, number> = {
       targetDamage: 0.25 * targetDamage,
+      hitReward,
       selfDamage: selfDamagePenalty * selfDamage,
       kill: kill ? 5 : 0,
       flawless,
@@ -1405,6 +1412,7 @@ export class RlEpisodeController {
     };
     const reward =
       0.25 * targetDamage +
+      hitReward +
       selfDamagePenalty * selfDamage +
       (kill ? 5 : 0) +
       flawless -
