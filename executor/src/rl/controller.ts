@@ -1397,10 +1397,10 @@ export class RlEpisodeController {
     const wallMs = this.now() - episode.startedAt;
     const timeout = episode.episodeTicks >= RL_MAX_EPISODE_TICKS || wallMs > this.maxEpisodeWallMs;
     const distanceShaping = 0.03 * (Math.min(oldDistance, 8) - Math.min(distance, 8));
-    const hitReward = episode.task === 'combat' ? 0.35 * hitsLanded : 0;
     const rewardComponents: Record<string, number> = {
-      targetDamage: 0.25 * targetDamage,
-      hitReward,
+      // Damage is the primary shaping signal: a stronger weapon lands more
+      // damage per successful action and naturally earns more reward.
+      targetDamage: 0.5 * targetDamage,
       selfDamage: selfDamagePenalty * selfDamage,
       kill: kill ? 5 : 0,
       flawless,
@@ -1411,8 +1411,7 @@ export class RlEpisodeController {
       distanceShaping,
     };
     const reward =
-      0.25 * targetDamage +
-      hitReward +
+      0.5 * targetDamage +
       selfDamagePenalty * selfDamage +
       (kill ? 5 : 0) +
       flawless -

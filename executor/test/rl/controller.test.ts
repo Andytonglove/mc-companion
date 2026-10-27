@@ -315,7 +315,7 @@ test('a legal attack kills the target once and terminates with kill priority', a
     assert.equal(response.info.death, false);
     assert.equal(response.reward, Number(response.reward));
     assert.equal(response.info.rewardComponents.kill, 5);
-    assert.equal(response.info.rewardComponents.targetDamage, 5);
+    assert.equal(response.info.rewardComponents.targetDamage, 10);
     assert.equal(response.observation[1], 0, 'target health latched to 0');
     assert.equal(response.observation[15], 0, 'targetPresent is 0 after the kill');
     assert.equal(response.observation[28], 1, 'attackIssued records the legal single attack');
