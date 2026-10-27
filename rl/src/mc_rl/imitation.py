@@ -313,7 +313,10 @@ def _combat_teacher_action(obs: np.ndarray, opponent: str) -> np.ndarray:
                         action[5] = 0
                         action[7] = 1
         elif opponent == "creeper":
-            if distance < 3.4:
+            # Hit-and-run: after every attack the cooldown is not ready, so
+            # retreat regardless of distance to reset the fuse; only re-approach
+            # when the sword is ready again.
+            if not ready:
                 action[0] = 2
             elif distance > 3.8:
                 action[0] = 1
