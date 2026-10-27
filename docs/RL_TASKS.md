@@ -263,3 +263,27 @@ MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m mc_rl.imitation train \
 - 把苦力怕示范替换进混合数据重训统一 BC：苦力怕 20/20、无伤 13/20、均伤 3.84（旧 BC 7.82）；再补骷髅 DAgger 后：僵尸 19/20（1 死）、骷髅 20/20（均伤 5.88）、蜘蛛 20/20（1.04）、苦力怕 20/20（3.84）。**统一策略有明显取舍**：苦力怕/蜘蛛改善，僵尸/骷髅掉血变多；苦力怕专用 BC 是最稳的无伤解。
 
 结论：**苦力怕的无伤已经解决（专用策略）**；统一策略还没做到“四类同时无伤”，当前生产仍是 BC 80/80，苦力怕可挂专用策略。
+
+### Portfolio 蒸馏成单一模型（2026-10-27）
+
+把“按对手路由”的最优专家（苦力怕零伤专用、僵尸/骷髅旧 BC、蜘蛛统一策略）各跑 30 局，采 2122 条示范，训练一个学生 BC（`mc_rl.distill`）：
+
+| 对手 | 胜率 | 无伤/20 | 均伤 | 最高伤 | 平均步数 |
+|---|---|---|---|---|---|
+| 苦力怕 | **20/20** | **20/20** | **0** | 0 | 9.0 |
+| 僵尸 | **20/20** | 17/20 | 1.47 | 14.72 | 16.0 |
+| 骷髅 | **20/20** | 6/20 | 3.70 | 11.64 | 33.5 |
+| 蜘蛛 | **20/20** | 5/20 | 1.92 | 4.8 | 17.1 |
+
+合计 **80/80 kill、0 death、0 out-of-arena**。对比旧 BC：苦力怕从 7.82 降到 0、僵尸从 3.68 降到 1.47；骷髅 3.02→3.70（略差）、蜘蛛 1.28→1.92（略差）。单模型已同时拿到“苦力怕零伤 + 僵尸接近零伤”，是当前最佳单一生产候选；骷髅/蜘蛛的无伤仍需下一轮。
+
+复跑：
+
+```bash
+cd rl
+MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m mc_rl.distill \
+  --base-url http://127.0.0.1:8890 --run-dir runs/demos-combat-distill-1 \
+  --episodes 30 --seed 18000
+MPLCONFIGDIR=$PWD/runs/mpl-cache .venv/bin/python -B -m mc_rl.imitation train \
+  --dataset runs/demos-combat-distill-1/demonstrations.npz --run-dir runs/bc-combat-distill-1 --epochs 300
+```
