@@ -276,6 +276,7 @@ def _combat_teacher_action(obs: np.ndarray, opponent: str) -> np.ndarray:
     visible = float(obs[COMBAT_FEATURE_INDEX["visible"]]) > 0.5
     in_range = float(obs[COMBAT_FEATURE_INDEX["inAttackRange"]]) > 0.5
     hurt = float(obs[COMBAT_FEATURE_INDEX["recentSelfDamage"]]) > 0.005
+    has_shield = float(obs[COMBAT_FEATURE_INDEX["offhandShield"]]) > 0.5
 
     if abs(yaw) > 0.015:
         if yaw > 0:
@@ -291,19 +292,22 @@ def _combat_teacher_action(obs: np.ndarray, opponent: str) -> np.ndarray:
         forward_z = -math.cos(absolute_yaw)
         center_dot = forward_x * (-self_x) + forward_z * (-self_z)
         action[0] = 1 if center_dot >= 0 else 2
-        action[5] = 1
+        if has_shield:
+            action[5] = 1
         action[7] = 1
         return action
 
     aligned = abs(yaw) < 0.16 and abs(pitch) < 0.25
     ready = cooldown > 0.95
     if hurt:
-        action[5] = 1
+        if has_shield:
+            action[5] = 1
         action[0] = 2
     elif ready and in_range and aligned and visible:
         action[4] = 1
     else:
-        action[5] = 1
+        if has_shield:
+            action[5] = 1
         if opponent in ("skeleton", "spider"):
             if distance > 3.4:
                 action[0] = 1

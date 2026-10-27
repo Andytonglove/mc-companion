@@ -38,6 +38,8 @@ import {
   RL_ACTION_NVEC_COMBAT,
   RL_COMBAT_FEATURE_NAMES,
   RL_COMBAT_OBSERVATION_SIZE,
+  RL_DEFAULT_COMBAT_LOADOUT,
+  isRlCombatLoadout,
   RL_FEATURE_NAMES,
   RL_OBSERVATION_SIZE,
   RL_PROTOCOL_VERSION,
@@ -46,6 +48,7 @@ import {
   type RlTask,
   type RlStage,
   type RlCombatOpponent,
+  type RlCombatLoadout,
 } from './contract.js';
 import {
   NAV_FALL_Y,
@@ -98,6 +101,7 @@ export const RL_ARENA_MIN_Y = 79.5;
 export const RL_ARENA_MAX_Y = 81;
 export const RL_JOURNAL_CAPACITY = 10000;
 export const RL_EQUIPMENT_NAMES = ['iron_sword', 'shield', 'iron_chestplate'] as const;
+export const RL_LOADOUT_ITEMS = ['iron_sword', 'shield', 'iron_chestplate'] as const;
 
 /**
  * Fair-information stats for the combat task. The agent never reads the live
@@ -125,6 +129,7 @@ export const RL_COMBAT_STATS: Record<
 export const RL_WEAPON_STATS: Record<string, { damage: number; speed: number }> = {
   iron_sword: { damage: 6, speed: 1.6 },
   iron_axe: { damage: 9, speed: 0.9 },
+  fist: { damage: 1, speed: 4.0 },
   bow: { damage: 6, speed: 1.0 },
 };
 export const RL_ARMOR_POINTS: Record<string, number> = {
@@ -217,6 +222,7 @@ export interface ResetRequest {
   task?: RlTask;
   /** combat only: which single opponent this episode spawns. */
   opponent?: RlCombatOpponent;
+  loadout?: RlCombatLoadout;
   clientId: string;
 }
 
@@ -340,6 +346,7 @@ interface EpisodeState {
   targetHealth: number;
   /** combat only */
   opponent: RlCombatOpponent | null;
+  loadout: RlCombatLoadout;
   targetMaxHealth: number;
   targetArmorPoints: number;
   targetWeaponClass: number;
@@ -638,6 +645,10 @@ export class RlEpisodeController {
       const stage: RlStage = task === 'navigate' ? 'stationary' : (req.stage ?? 'stationary');
       const opponent: RlCombatOpponent | null =
         task === 'combat' ? (req.opponent ?? 'zombie') : null;
+      if (req.loadout !== undefined && !isRlCombatLoadout(req.loadout)) {
+        throw new RlBadRequestError('loadout must be {weapon, shield, armor}');
+      }
+      const loadout: RlCombatLoadout = req.loadout ?? RL_DEFAULT_COMBAT_LOADOUT;
       if (!Number.isSafeInteger(seed) || seed < 0) throw new RlBadRequestError('seed must be a non-negative safe integer');
       await this.ensureArena(task, seed);
       if (task === 'navigate') {
@@ -672,14 +683,18 @@ export class RlEpisodeController {
       await this.rcon(`effect give ${this.playerName} minecraft:instant_health 1 10 true`);
       await this.rcon(`effect give ${this.playerName} minecraft:saturation 1 10 true`);
       await this.rcon(`clear ${this.playerName}`);
-      const kit: string[] = [...RL_EQUIPMENT_NAMES];
+      const kit = [
+        loadout.weapon === 'fist' ? null : loadout.weapon,
+        loadout.shield ? 'shield' : null,
+        loadout.armor === 'none' ? null : loadout.armor,
+      ].filter((item): item is string => item !== null);
       for (const item of kit) {
         await this.rcon(`give ${this.playerName} minecraft:${item} 1`);
       }
-      await this.waitForInventory(kit);
+      if (kit.length > 0) await this.waitForInventory(kit);
       await this.waitTicks(1);
       await this.waitForTeleport();
-      await this.equipPlayer();
+      await this.equipPlayer(loadout);
 
       // 4) Summon exactly one tagged zombie at the deterministic point. It is
       //    frozen during reset for both stages and only released for pursuit
@@ -737,7 +752,7 @@ export class RlEpisodeController {
       }
 
       // 7) Read back the player's own sword and off-hand slot 45.
-      this.requirePlayerEquipment();
+      this.requirePlayerEquipment(loadout);
 
       // 8) Authoritative target health before the episode exists.
       const healthText = await this.rcon(`data get entity ${targetUuid} Health`);
@@ -766,11 +781,12 @@ export class RlEpisodeController {
         targetHeight: finiteOr(target.height, opponent ? RL_COMBAT_STATS[opponent].height : 1.8),
         targetLastPos: { x: spawn.x, y: 80, z: spawn.z },
         opponent,
+        loadout,
         targetMaxHealth: opponent ? RL_COMBAT_STATS[opponent].maxHealth : 20,
         targetArmorPoints: opponent ? RL_COMBAT_STATS[opponent].armorPoints : 0,
         targetWeaponClass: opponent ? RL_COMBAT_STATS[opponent].weaponClass : 0,
         expectedDamagePerHit: opponent
-          ? (RL_WEAPON_STATS.iron_sword?.damage ?? 6) *
+          ? (RL_WEAPON_STATS[loadout.weapon]?.damage ?? 1) *
             (1 - Math.min(20, RL_COMBAT_STATS[opponent].armorPoints) / 25)
           : 0,
         goal: null,
@@ -907,6 +923,7 @@ export class RlEpisodeController {
       selfHealth: selfHealthAfterSetup,
       targetHealth: 0,
       opponent: null,
+      loadout: RL_DEFAULT_COMBAT_LOADOUT,
       targetMaxHealth: 20,
       targetArmorPoints: 0,
       targetWeaponClass: 0,
@@ -1165,7 +1182,10 @@ export class RlEpisodeController {
     const yawDeltaDeg = yawOptions[yawHead] ?? 0;
     const pitchDeltaDeg = pitchOptions[pitchHead] ?? 0;
     const combatUse = episode.task === 'combat' ? useHead : 0;
-    const shielding = shieldHead === 1 && combatUse === 0;
+    const shielding =
+      episode.task === 'combat'
+        ? episode.loadout.shield && shieldHead === 1 && combatUse === 0
+        : shieldHead === 1 && combatUse === 0;
 
     const channel = episode.channel;
     if (channel.isClosed()) throw new RlConflictError('episode body ownership is gone');
@@ -1867,7 +1887,7 @@ export class RlEpisodeController {
       selfPos.z + forward.z * 0.6,
     );
     const weaponName = this.heldWeaponName();
-    const weapon = (weaponName ? RL_WEAPON_STATS[weaponName] : undefined) ?? { damage: 0, speed: 1 };
+    const weapon = (weaponName ? RL_WEAPON_STATS[weaponName] : undefined) ?? { damage: 1, speed: 4 };
     const armorPoints = this.playerArmorPoints();
     const boundaryDistance = Math.min(12 - Math.abs(selfPos.x), 12 - Math.abs(selfPos.z));
     const cooldown = clamp((tick - episode.lastAttackTick) / RL_ATTACK_COOLDOWN_TICKS, 0, 1);
@@ -2270,31 +2290,53 @@ export class RlEpisodeController {
     return target;
   }
 
-  private async equipPlayer(): Promise<void> {
+  private async equipPlayer(loadout: RlCombatLoadout = RL_DEFAULT_COMBAT_LOADOUT): Promise<void> {
     const bot: any = this.bot;
     const find = (name: string): any | null =>
       ((bot.inventory?.items?.() ?? []) as any[]).find((item) => bareName(item) === name) ?? null;
-    const sword = find('iron_sword');
-    const shield = find('shield');
-    const chestplate = find('iron_chestplate');
-    if (!sword || !shield || !chestplate) throw new RlConflictError('player equipment missing from inventory');
     try {
-      await bot.equip(sword, 'hand');
-      await bot.equip(shield, 'off-hand');
-      await bot.equip(chestplate, 'torso');
+      if (loadout.weapon !== 'fist') {
+        const weapon = find(loadout.weapon);
+        if (!weapon) throw new RlConflictError(`player ${loadout.weapon} missing from inventory`);
+        await bot.equip(weapon, 'hand');
+      }
+      if (loadout.shield) {
+        const shield = find('shield');
+        if (!shield) throw new RlConflictError('player shield missing from inventory');
+        await bot.equip(shield, 'off-hand');
+      }
+      if (loadout.armor !== 'none') {
+        const chestplate = find(loadout.armor);
+        if (!chestplate) throw new RlConflictError(`player ${loadout.armor} missing from inventory`);
+        await bot.equip(chestplate, 'torso');
+      }
     } catch (err) {
+      if (err instanceof RlConflictError) throw err;
       throw new RlConflictError(`player equip failed: ${this.errorText(err)}`);
     }
   }
 
-  private requirePlayerEquipment(): void {
+  private requirePlayerEquipment(loadout: RlCombatLoadout = RL_DEFAULT_COMBAT_LOADOUT): void {
     const hand = this.heldWeaponName();
-    if (hand !== 'iron_sword') throw new RlConflictError('player sword unconfirmed');
+    if (loadout.weapon === 'fist') {
+      if (hand !== null) throw new RlConflictError(`player hand is not empty: ${hand}`);
+    } else if (hand !== loadout.weapon) {
+      throw new RlConflictError(`player ${loadout.weapon} unconfirmed`);
+    }
     const slots: any[] | undefined = (this.bot as any).inventory?.slots;
     const offHand = bareName(slots?.[45]);
-    if (offHand !== 'shield') throw new RlConflictError('player off-hand slot 45 unconfirmed');
+    if (loadout.shield && offHand !== 'shield') {
+      throw new RlConflictError('player off-hand slot 45 unconfirmed');
+    }
+    if (!loadout.shield && offHand === 'shield') {
+      throw new RlConflictError('player shield should be absent');
+    }
     const torso = bareName(slots?.[6]) ?? bareName((this.bot as any).entity?.equipment?.[6]);
-    if (torso !== 'iron_chestplate') throw new RlConflictError('player chestplate unconfirmed');
+    if (loadout.armor === 'none') {
+      if (torso === 'iron_chestplate') throw new RlConflictError('player chestplate should be absent');
+    } else if (torso !== loadout.armor) {
+      throw new RlConflictError(`player ${loadout.armor} unconfirmed`);
+    }
   }
 
   private async waitForInventory(names: readonly string[]): Promise<void> {

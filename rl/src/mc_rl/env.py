@@ -132,6 +132,27 @@ FEATURE_NAMES: tuple[str, ...] = (
 
 COMBAT_OBSERVATION_SIZE = 88
 COMBAT_OPPONENTS: tuple[str, ...] = ("zombie", "skeleton", "creeper", "spider")
+COMBAT_WEAPONS: tuple[str, ...] = ("iron_sword", "iron_axe", "fist")
+COMBAT_ARMORS: tuple[str, ...] = ("iron_chestplate", "none")
+DEFAULT_COMBAT_LOADOUT = {"weapon": "iron_sword", "shield": True, "armor": "iron_chestplate"}
+
+
+def _validate_combat_loadout(value: Any) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise EnvConfigError("combat loadout must be a mapping")
+    unknown = set(value) - {"weapon", "shield", "armor"}
+    if unknown:
+        raise EnvConfigError(f"unsupported loadout keys: {', '.join(sorted(unknown))}")
+    weapon = value.get("weapon", DEFAULT_COMBAT_LOADOUT["weapon"])
+    shield = value.get("shield", DEFAULT_COMBAT_LOADOUT["shield"])
+    armor = value.get("armor", DEFAULT_COMBAT_LOADOUT["armor"])
+    if weapon not in COMBAT_WEAPONS:
+        raise EnvConfigError(f"loadout.weapon must be one of {COMBAT_WEAPONS}")
+    if not isinstance(shield, bool):
+        raise EnvConfigError("loadout.shield must be a boolean")
+    if armor not in COMBAT_ARMORS:
+        raise EnvConfigError(f"loadout.armor must be one of {COMBAT_ARMORS}")
+    return {"weapon": weapon, "shield": shield, "armor": armor}
 COMBAT_FEATURE_NAMES: tuple[str, ...] = (
     "selfHealth",
     "selfAbsorption",
@@ -523,6 +544,7 @@ class MinecraftEnv(gym.Env):
         stage: str = "stationary",
         task: str = DEFAULT_TASK,
         opponent: str = "zombie",
+        loadout: Mapping[str, Any] | None = None,
         environ: Mapping[str, str] | None = None,
         default_file: str | os.PathLike[str] | None = None,
         client_id: str | None = None,
@@ -534,6 +556,8 @@ class MinecraftEnv(gym.Env):
         if opponent not in (*COMBAT_OPPONENTS, "mixed"):
             raise EnvConfigError(f"opponent must be one of {(*COMBAT_OPPONENTS, 'mixed')}")
         self._opponent_default = opponent
+        self._loadout_default = _validate_combat_loadout(loadout or DEFAULT_COMBAT_LOADOUT)
+        self._episode_loadout: dict[str, Any] | None = None
         self._observation_size = (
             COMBAT_OBSERVATION_SIZE if self._task_default == "combat" else OBSERVATION_SIZE
         )
@@ -607,6 +631,10 @@ class MinecraftEnv(gym.Env):
     @property
     def opponent(self) -> str | None:
         return self._episode_opponent
+
+    @property
+    def loadout(self) -> dict[str, Any] | None:
+        return self._episode_loadout
 
     @property
     def observation_size(self) -> int:
@@ -821,7 +849,7 @@ class MinecraftEnv(gym.Env):
             options = {}
         if not isinstance(options, Mapping):
             raise EnvConfigError("reset options must be a mapping")
-        unknown = set(options) - {"stage", "task", "opponent"}
+        unknown = set(options) - {"stage", "task", "opponent", "loadout"}
         if unknown:
             raise EnvConfigError(f"unsupported reset options: {', '.join(sorted(unknown))}")
         task = _validate_task(options.get("task", self._task_default))
@@ -841,6 +869,7 @@ class MinecraftEnv(gym.Env):
                 opponent = requested
             if opponent not in COMBAT_OPPONENTS:
                 raise EnvConfigError(f"opponent must be one of {COMBAT_OPPONENTS}")
+            loadout = _validate_combat_loadout(options.get("loadout", self._loadout_default))
         else:
             if options.get("stage") is not None:
                 raise EnvConfigError("stage is only valid for the duel task")
@@ -856,11 +885,13 @@ class MinecraftEnv(gym.Env):
         self.action_space.seed(episode_seed)
         self.observation_space.seed(episode_seed)
 
+        self._episode_loadout = loadout if task == "combat" else None
         body: dict[str, Any] = {"seed": episode_seed, "task": task}
         if task == "duel":
             body["stage"] = stage
         elif task == "combat":
             body["opponent"] = opponent
+            body["loadout"] = loadout
         try:
             response = self._http.post(
                 "/reset", json=body, headers=self._headers(post=True)

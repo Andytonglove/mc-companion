@@ -46,6 +46,7 @@ export interface RlControllerPort {
     stage?: 'stationary' | 'pursuit';
     task?: 'duel' | 'navigate' | 'combat';
     opponent?: 'zombie' | 'skeleton' | 'creeper' | 'spider';
+    loadout?: { weapon: 'iron_sword' | 'iron_axe' | 'fist'; shield: boolean; armor: 'iron_chestplate' | 'none' };
     clientId: string;
   }): Promise<RlResetResponse>;
   step(req: { episodeId: string; stepId: number; action: number[]; clientId: string }): Promise<RlStepResponse>;

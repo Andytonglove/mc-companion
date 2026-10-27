@@ -93,6 +93,31 @@ export const RL_FEATURE_NAMES = [
   'courseProgress',
 ] as const;
 
+export type RlCombatWeapon = 'iron_sword' | 'iron_axe' | 'fist';
+export type RlCombatArmor = 'iron_chestplate' | 'none';
+
+export interface RlCombatLoadout {
+  weapon: RlCombatWeapon;
+  shield: boolean;
+  armor: RlCombatArmor;
+}
+
+export const RL_DEFAULT_COMBAT_LOADOUT: RlCombatLoadout = {
+  weapon: 'iron_sword',
+  shield: true,
+  armor: 'iron_chestplate',
+};
+
+export function isRlCombatLoadout(value: unknown): value is RlCombatLoadout {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    (candidate.weapon === 'iron_sword' || candidate.weapon === 'iron_axe' || candidate.weapon === 'fist') &&
+    typeof candidate.shield === 'boolean' &&
+    (candidate.armor === 'iron_chestplate' || candidate.armor === 'none')
+  );
+}
+
 export const RL_COMBAT_FEATURE_NAMES = [
   // self / loadout (0..14)
   'selfHealth',
@@ -301,7 +326,7 @@ export function validateAction(
 export type ResetValidation =
   | {
       ok: true;
-      value: { seed?: number; stage: RlStage; task: RlTask; opponent?: RlCombatOpponent };
+      value: { seed?: number; stage: RlStage; task: RlTask; opponent?: RlCombatOpponent; loadout?: RlCombatLoadout };
     }
   | { ok: false; reasons: string[] };
 
@@ -350,10 +375,27 @@ export function validateResetBody(body: unknown): ResetValidation {
       opponent = body.opponent;
     }
   }
+  let loadout: RlCombatLoadout | undefined;
+  if (body.loadout !== undefined) {
+    if (!isRlCombatLoadout(body.loadout)) {
+      reasons.push("loadout must be {weapon: iron_sword|iron_axe|fist, shield: bool, armor: iron_chestplate|none}");
+    } else if (task !== 'combat') {
+      reasons.push(`loadout is only valid for the combat task, got task=${task}`);
+    } else {
+      loadout = body.loadout;
+    }
+  }
   if (reasons.length > 0) return { ok: false, reasons };
-  const value: { stage: RlStage; task: RlTask; seed?: number; opponent?: RlCombatOpponent } = { stage, task };
+  const value: {
+    stage: RlStage;
+    task: RlTask;
+    seed?: number;
+    opponent?: RlCombatOpponent;
+    loadout?: RlCombatLoadout;
+  } = { stage, task };
   if (seed !== undefined) value.seed = seed;
   if (opponent !== undefined) value.opponent = opponent;
+  if (loadout !== undefined) value.loadout = loadout;
   return { ok: true, value };
 }
 
