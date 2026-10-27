@@ -348,6 +348,7 @@ class CollectConfig:
     stage: str = "stationary"
     task: str = DEFAULT_TASK
     opponent: str = "zombie"
+    loadout: dict[str, Any] | None = None
     duel_style: str = "basic"
     token: str | None = None
     token_file: str | None = None
@@ -371,6 +372,14 @@ class CollectConfig:
             raise EnvConfigError(f"duel_style must be one of {DUEL_STYLES}")
         if self.task == "combat" and self.opponent not in COMBAT_OPPONENTS:
             raise EnvConfigError(f"opponent must be one of {COMBAT_OPPONENTS}")
+        if self.loadout is not None:
+            if self.task != "combat":
+                raise EnvConfigError("loadout is only valid for the combat task")
+            if not isinstance(self.loadout, dict):
+                raise EnvConfigError("loadout must be an object")
+            unknown = set(self.loadout) - {"weapon", "shield", "armor"}
+            if unknown:
+                raise EnvConfigError(f"unsupported loadout keys: {', '.join(sorted(unknown))}")
         if self.task == "navigate":
             if self.stage != "stationary":
                 raise EnvConfigError("stage only applies to the duel task")
@@ -494,6 +503,7 @@ def _collect_episode(
     max_steps: int,
     task: str = DEFAULT_TASK,
     opponent: str = "zombie",
+    loadout: dict[str, Any] | None = None,
     duel_style: str = "basic",
 ) -> tuple[dict[str, list[Any]], dict[str, Any]]:
     """Run one scripted episode.
@@ -507,6 +517,8 @@ def _collect_episode(
     reset_options: dict[str, Any] = {"task": task}
     if task == "duel":
         reset_options["stage"] = stage
+    if task == "combat" and loadout is not None:
+        reset_options["loadout"] = loadout
     obs, info = env.reset(seed=seed, options=reset_options)
     info = dict(info or {})
     episode_id = info.get("episodeId") or getattr(env, "episode_id", None)
@@ -652,6 +664,7 @@ def collect_demonstrations(
                 max_steps=config.max_steps,
                 task=config.task,
                 opponent=config.opponent,
+                loadout=config.loadout,
                 duel_style=config.duel_style,
             )
             meta["index"] = index
@@ -1358,6 +1371,7 @@ def _build_collect_parser() -> argparse.ArgumentParser:
     parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
     parser.add_argument("--duel-style", choices=DUEL_STYLES, default="basic")
     parser.add_argument("--opponent", choices=COMBAT_OPPONENTS, default="zombie")
+    parser.add_argument("--loadout", default=None, help='JSON loadout, e.g. {"weapon":"fist","shield":false,"armor":"none"}')
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default="stationary")
     parser.add_argument("--token-file", default=None)
     parser.add_argument("--timeout", type=float, default=15.0)
@@ -1389,6 +1403,7 @@ def _add_collect_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
     parser.add_argument("--duel-style", choices=DUEL_STYLES, default="basic")
     parser.add_argument("--opponent", choices=COMBAT_OPPONENTS, default="zombie")
+    parser.add_argument("--loadout", default=None, help='JSON loadout, e.g. {"weapon":"fist","shield":false,"armor":"none"}')
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default="stationary")
     parser.add_argument("--token-file", default=None)
     parser.add_argument("--timeout", type=float, default=15.0)
@@ -1430,6 +1445,7 @@ def main(argv: list[str] | None = None) -> int:
                 seed=args.seed,
                 task=args.task,
                 opponent=args.opponent,
+                loadout=json.loads(args.loadout) if args.loadout else None,
                 duel_style=args.duel_style,
                 stage=args.stage,
                 token_file=args.token_file,
