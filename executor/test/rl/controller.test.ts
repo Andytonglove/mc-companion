@@ -214,7 +214,6 @@ test('reset confirms equipment, summons a tagged zombie and acquires body owners
     assert.ok(harness.rcon.commands.some((command) => command.startsWith('kill @e[tag=mc_rl_target]')));
     assert.ok(harness.rcon.commands.some((command) => command.startsWith('tp RLFighter 0.5 80 0.5')));
     assert.ok(harness.rcon.commands.some((command) => command === 'clear RLFighter'));
-    assert.ok(harness.rcon.commands.some((command) => command.includes('data get entity ' + TARGET_UUID + ' equipment')));
     assert.ok(harness.rcon.commands.some((command) => command.includes('data get entity ' + TARGET_UUID + ' Health')));
 
     const submission = harness.scheduler.submissions[0]!;
@@ -247,16 +246,17 @@ test('pursuit freezes the target during setup and releases it before the episode
   }
 });
 
-test('reset fails rather than returning a fake observation when equipment is unconfirmed', async () => {
-  const harness = createHarness({ failEquipment: true });
+test('reset leaves the opponent vanilla and equips only the bot', async () => {
+  const harness = createHarness();
   try {
-    await assert.rejects(
-      harness.controller.reset({ seed: 42, stage: 'stationary', clientId: CLIENT }),
-      (err: unknown) => err instanceof RlConflictError && /equipment unconfirmed/i.test(err.message),
+    await harness.controller.reset({ seed: 42, stage: 'stationary', clientId: CLIENT });
+    assert.equal(
+      harness.rcon.commands.some((command) => command.startsWith('item replace entity')),
+      false,
+      'opponents are vanilla mobs; only the bot receives a kit',
     );
-    assert.equal(harness.scheduler.submissions.length, 0);
-    // Documented gap: the HTTP owner stays held after a failed reset.
-    assert.equal(harness.controller.health().ownerActive, true);
+    assert.equal((harness.botHarness.bot as any).inventory.slots[45].name, 'shield');
+    assert.equal((harness.botHarness.bot as any).heldItem.name, 'iron_sword');
   } finally {
     harness.close();
   }

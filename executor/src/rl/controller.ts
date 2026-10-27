@@ -119,7 +119,7 @@ export const RL_COMBAT_STATS: Record<
     equipment: readonly string[];
   }
 > = {
-  zombie: { maxHealth: 20, armorPoints: 6, weaponClass: 1, height: 1.95, cooldownTicks: 20, equipment: ['iron_sword', 'shield', 'iron_chestplate'] },
+  zombie: { maxHealth: 20, armorPoints: 0, weaponClass: 1, height: 1.95, cooldownTicks: 20, equipment: [] },
   skeleton: { maxHealth: 20, armorPoints: 0, weaponClass: 2, height: 1.99, cooldownTicks: 30, equipment: ['bow'] },
   creeper: { maxHealth: 20, armorPoints: 0, weaponClass: 0, height: 1.7, cooldownTicks: 30, equipment: [] },
   spider: { maxHealth: 16, armorPoints: 0, weaponClass: 1, height: 0.9, cooldownTicks: 20, equipment: [] },
@@ -695,6 +695,12 @@ export class RlEpisodeController {
       await this.waitTicks(1);
       await this.waitForTeleport();
       await this.equipPlayer(loadout);
+      // Combat opponents are vanilla mobs: keep the arena at night so zombies
+      // and skeletons do not burn and spiders stay hostile.
+      if (task === 'combat') {
+        await this.rcon(`time set midnight`);
+        await this.rcon(`gamerule doDaylightCycle false`);
+      }
 
       // 4) Summon exactly one tagged zombie at the deterministic point. It is
       //    frozen during reset for both stages and only released for pursuit
@@ -721,15 +727,7 @@ export class RlEpisodeController {
       // 5) Equip the target and confirm the equipment via RCON. Combat
       //    opponents keep their observable kit: zombie is the armoured melee
       //    baseline, skeleton gets a bow, creeper is unarmed.
-      if (opponent === null || opponent === 'zombie') {
-        await this.rcon(`item replace entity ${targetUuid} weapon.mainhand with minecraft:iron_sword`);
-        await this.rcon(`item replace entity ${targetUuid} weapon.offhand with minecraft:shield`);
-        await this.rcon(`item replace entity ${targetUuid} armor.chest with minecraft:iron_chestplate`);
-        const targetEquipment = await this.rcon(`data get entity ${targetUuid} equipment`);
-        if (!targetEquipment.includes('iron_sword') || !targetEquipment.includes('shield')) {
-          throw new RlConflictError('target equipment unconfirmed');
-        }
-      } else if (opponent === 'skeleton') {
+      if (opponent === 'skeleton') {
         await this.rcon(`item replace entity ${targetUuid} weapon.mainhand with minecraft:bow`);
         const targetEquipment = await this.rcon(`data get entity ${targetUuid} equipment`);
         if (!targetEquipment.includes('bow')) {
