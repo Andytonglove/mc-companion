@@ -1208,7 +1208,7 @@ export class RlEpisodeController {
       episode.shieldActive = shielding;
 
       if (episode.task === 'combat') {
-        if (useHead === 1) {
+        if (useHead === 1 && (episode.loadout as { weapon?: string }).weapon === 'bow') {
           if (episode.activeItemClass !== 'bow') {
             await this.send(channel, { kind: 'equip', item: 'bow' }, 2000);
             episode.activeItemClass = 'bow';
@@ -1216,7 +1216,7 @@ export class RlEpisodeController {
           if (!episode.usingItem) episode.useStartTick = this.tick();
           await this.send(channel, { kind: 'use', on: true }, 2000);
           episode.usingItem = true;
-        } else if (useHead === 2) {
+        } else if (useHead === 2 && (episode.loadout as { weapon?: string }).weapon === 'bow') {
           if (episode.usingItem) {
             await this.send(channel, { kind: 'use', on: false }, 2000);
             episode.usingItem = false;
@@ -2387,6 +2387,13 @@ export class RlEpisodeController {
 
   private async respawnExplicit(): Promise<void> {
     const bot: any = this.bot;
+    // A client can still report isAlive=false after it has already been
+    // respawned server-side; calling respawn() then never resolves.  Trust the
+    // live health/entity when both are valid.
+    if (finiteOr(bot.health, 0) > 0 && (bot.entity == null || bot.entity.isValid !== false)) {
+      await this.waitTicks(1);
+      return;
+    }
     if (typeof bot.respawn !== 'function') {
       throw new RlUnavailableError('explicit respawn requested but bot.respawn is unavailable');
     }

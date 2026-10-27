@@ -25,6 +25,7 @@ Facts this module is careful about (spec 11.1/11.2):
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -104,6 +105,7 @@ class TrainConfig:
     stage: str = DEFAULT_STAGE
     task: str = DEFAULT_TASK
     opponent: str = "zombie"
+    loadout: dict[str, Any] | None = None
     device: str = "cpu"
     num_threads: int = 1
     seed: int = 42
@@ -151,6 +153,11 @@ class TrainConfig:
             raise EnvConfigError(f"stage must be one of {_ALLOWED_STAGES}")
         if self.task == "combat" and self.opponent not in (*COMBAT_OPPONENTS, "mixed"):
             raise EnvConfigError(f"combat opponent must be one of {(*COMBAT_OPPONENTS, 'mixed')}")
+        if self.loadout is not None:
+            if self.task != "combat":
+                raise EnvConfigError("loadout is only valid for the combat task")
+            if not isinstance(self.loadout, dict):
+                raise EnvConfigError("loadout must be an object")
         if self.device != "cpu":
             raise EnvConfigError(
                 "this project trains PPO on CPU only (device='cpu'); GPU results are not part of the contract"
@@ -545,6 +552,7 @@ def _env_factory(config: TrainConfig) -> MinecraftEnv:
         stage=config.stage,
         task=config.task,
         opponent=config.opponent,
+        loadout=config.loadout,
     )
 
 
@@ -679,6 +687,7 @@ def run_training(
         "task": config.task,
         "stage": config.stage,
         "opponent": config.opponent,
+        "loadout": config.loadout,
         "seed": config.seed,
         "totalTimesteps": config.total_timesteps,
         "total_timesteps": config.total_timesteps,
@@ -938,6 +947,7 @@ def run_training(
         "task": config.task,
         "stage": config.stage,
         "opponent": config.opponent,
+        "loadout": config.loadout,
         "seed": config.seed,
         "device": config.device,
         "numThreads": config.num_threads,
@@ -1074,6 +1084,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default=DEFAULT_STAGE)
     parser.add_argument("--opponent", choices=(*COMBAT_OPPONENTS, "mixed"), default="zombie")
+    parser.add_argument("--loadout", default=None, help='JSON loadout for combat')
     parser.add_argument("--device", default="cpu", choices=("cpu",))
     parser.add_argument("--num-threads", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
@@ -1107,6 +1118,7 @@ def main(argv: list[str] | None = None) -> int:
         task=args.task,
         stage=args.stage,
         opponent=args.opponent,
+        loadout=json.loads(args.loadout) if args.loadout else None,
         device=args.device,
         num_threads=args.num_threads,
         seed=args.seed,

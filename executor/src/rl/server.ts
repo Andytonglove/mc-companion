@@ -420,6 +420,13 @@ export async function main(options: RlMainOptions = {}): Promise<void> {
     bot.once('death', requestRespawn);
     const deathPoll = setInterval(() => {
       if (typeof bot.health === 'number' && bot.health <= 0) requestRespawn();
+      // A dead-screen client can be alive server-side without emitting a second
+      // `spawn`; accept the live body instead of waiting out the 20s timeout.
+      if (bot.entity && typeof bot.health === 'number' && bot.health > 0) {
+        clearTimeout(timer);
+        clearInterval(deathPoll);
+        resolvePromise();
+      }
     }, 500);
     deathPoll.unref?.();
     bot.once('spawn', () => {
