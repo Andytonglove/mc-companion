@@ -14,16 +14,14 @@ import numpy as np
 from sb3_contrib import RecurrentPPO
 from sb3_contrib.common.recurrent.type_aliases import RNNStates
 from stable_baselines3 import PPO
-from stable_baselines3.common.monitor import Monitor
-from stable_baselines3.common.vec_env import DummyVecEnv
-
-from .env import COMBAT_ARMORS, COMBAT_WEAPONS, MinecraftEnv, _validate_combat_loadout
-from .mask import MaskedCombatEnv
+from .env import _validate_combat_loadout
+from .parallel import make_vec_env
 
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser()
     p.add_argument('--base-url', default='http://127.0.0.1:8890')
+    p.add_argument('--env-urls', default=None, help='comma-separated bridge URLs; enables parallel envs')
     p.add_argument('--task', default='combat', choices=('combat',))
     p.add_argument('--opponent', default='zombie')
     p.add_argument('--loadout', required=True, help='JSON loadout, e.g. {"weapon":"iron_sword","shield":false,"armor":"none"}')
@@ -49,15 +47,11 @@ def main() -> int:
     run_dir.mkdir(parents=True, exist_ok=True)
     loadout = _validate_combat_loadout(json.loads(args.loadout))
 
-    def make_env():
-        env = MaskedCombatEnv(
-            args.base_url, task='combat', opponent=args.opponent, loadout=loadout,
-        ) if args.mask else MinecraftEnv(
-            args.base_url, task='combat', opponent=args.opponent, loadout=loadout,
-        )
-        return Monitor(env, filename=str(run_dir / 'monitor.csv'))
-
-    vec = DummyVecEnv([make_env])
+    urls = [u.strip() for u in (args.env_urls or args.base_url).split(',') if u.strip()]
+    vec = make_vec_env(
+        urls, task='combat', opponent=args.opponent, loadout=loadout,
+        mask=bool(args.mask), run_dir=run_dir,
+    )
     vec.seed(args.seed)
     policy_kwargs = {
         'net_arch': [64, 64],
@@ -71,9 +65,9 @@ def main() -> int:
             learning_rate=args.learning_rate, ent_coef=args.ent_coef,
         )
         model._last_obs = None
-        model._last_episode_starts = np.ones((1,), dtype=np.float32)
+        model._last_episode_starts = np.ones((vec.num_envs,), dtype=np.float32)
         import torch
-        zeros = (torch.zeros(1, 1, args.lstm_hidden), torch.zeros(1, 1, args.lstm_hidden))
+        zeros = (torch.zeros(1, vec.num_envs, args.lstm_hidden), torch.zeros(1, vec.num_envs, args.lstm_hidden))
         model._last_lstm_states = RNNStates(pi=zeros, vf=zeros)
         print(f'rnn-init loaded from {args.rnn_init}', flush=True)
     else:

@@ -556,3 +556,19 @@ snn 骷髅教师改进：无盾时冲刺接近，箭在飞时跳跃 + 侧移。5
 - 树干从 (±4,±4)（距中心 4.95，落在出生环 4.5–5.5）移到 (4,0)/(0,4)，避免骷髅生成在树里；20 种子 15/20、0 target-lost。
 
 进一步提速：单环境受 20 TPS + 100ms 控制下限约束；最有效的是 2–4 个独立训练服/机器人并行，或训练专用 tickrate（需同速率部署才有意义）。
+
+### 双环境并行提速（2026-10-29）
+
+第二套独立训练服/桥：
+
+- `.server-rl2`：server 25568、RCON 25577、bridge 8891、bot `RLFighter2`；
+- 复制 `.server-rl` 后改端口，`MC_RL_SERVER_DIR=.server-rl2` 启动；
+- bridge 用 `MC_RL_PORT=8891 MC_RL_SERVER_PORT=25568 MC_RL_RCON_PORT=25577 MC_RL_RCON_PASSWORD=... MC_RL_USERNAME=RLFighter2`；
+- `.server-rl2/` 已加入 gitignore。
+
+实测：
+
+- 并行评估：2 环境各 10 局，20 局 **74.4s**（两台均 10/10），单环境约 2x 时间；
+- 并行训练：`train_rnn --env-urls http://127.0.0.1:8890,http://127.0.0.1:8891`，256 步 **49.1s**；单环境同口径约 0.5s/step，并行约 0.19s/step。
+
+限制：每套服/桥/机器人独立，2 套约多 1.5 GB Java 内存；继续加到 4 套需确认内存。

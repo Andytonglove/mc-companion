@@ -22,7 +22,7 @@ secrets/
 
 # minecraft servers and worlds (never commit worlds, logs, jars)
 .server/
-.server-rl/
+.server-rl*/
 server.jar
 eula.txt
 world/
