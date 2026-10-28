@@ -31,8 +31,8 @@ export const RL_OBSERVATION_VERSION = 'mc-rl-obs-v2';
  *  - same eight action heads as duel (single opponent, target selection is a
  *    later P2 addition).
  */
-export const RL_COMBAT_OBSERVATION_SIZE = 88;
-export const RL_COMBAT_OBSERVATION_VERSION = 'mc-rl-combat-obs-v1';
+export const RL_COMBAT_OBSERVATION_SIZE = 92;
+export const RL_COMBAT_OBSERVATION_VERSION = 'mc-rl-combat-obs-v2';
 export const RL_COMBAT_OPPONENTS = ['zombie', 'skeleton', 'creeper', 'spider'] as const;
 export type RlCombatOpponent = (typeof RL_COMBAT_OPPONENTS)[number];
 
@@ -214,6 +214,10 @@ export const RL_COMBAT_FEATURE_NAMES = [
   'projectileInFlight',
   'lastProjectileAge',
   'aimArc',
+  'projectileRelativeForward',
+  'projectileRelativeRight',
+  'projectileDistance',
+  'projectileTimeToImpact',
 ] as const;
 
 export const RL_ACTION_NVEC = [3, 3, 5, 3, 2, 2, 2, 2] as const;

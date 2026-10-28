@@ -16,7 +16,7 @@ import torch
 from sb3_contrib import RecurrentPPO
 from stable_baselines3.common.vec_env import DummyVecEnv
 
-OBS_SIZE = 88
+OBS_SIZE = 92
 ACTION_NVEC = [3, 3, 7, 3, 2, 2, 2, 2, 3]
 
 

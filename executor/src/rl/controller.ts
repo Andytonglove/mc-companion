@@ -358,6 +358,10 @@ interface EpisodeState {
   lastTargetSwingTick: number;
   lastTargetHitTick: number;
   lastProjectileTick: number;
+  projectileEntityId: number | null;
+  projectileLastPos: TargetSnapshot | null;
+  projectileVelocity: TargetSnapshot | null;
+  projectileSpawnTick: number;
   targetAttackIntervals: number[];
   combatEvents: CombatEvent[];
   recentTargetDamageFair: number;
@@ -826,6 +830,10 @@ export class RlEpisodeController {
         lastTargetSwingTick: -1000,
         lastTargetHitTick: -1000,
         lastProjectileTick: -1000,
+        projectileEntityId: null,
+        projectileLastPos: null,
+        projectileVelocity: null,
+        projectileSpawnTick: -1000,
         targetAttackIntervals: [],
         combatEvents: [],
         recentTargetDamageFair: 0,
@@ -948,6 +956,10 @@ export class RlEpisodeController {
       lastTargetSwingTick: -1000,
       lastTargetHitTick: -1000,
       lastProjectileTick: -1000,
+      projectileEntityId: null,
+      projectileLastPos: null,
+      projectileVelocity: null,
+      projectileSpawnTick: -1000,
       targetAttackIntervals: [],
       combatEvents: [],
       recentTargetDamageFair: 0,
@@ -1929,6 +1941,27 @@ export class RlEpisodeController {
         : clamp((tick - episode.lastTargetSwingTick) / expectedCooldown, 0, 1);
     const readyUncertainty = clamp(1 - Math.min(readinessSamples, 5) / 5, 0.2, 1);
     const projectileRecent = episode.lastProjectileTick >= 0 && tick - episode.lastProjectileTick <= 40;
+    const projectileEntity =
+      episode.projectileEntityId == null ? null : (this.bot as any).entities?.[episode.projectileEntityId];
+    let projectileRelativeForward = 0;
+    let projectileRelativeRight = 0;
+    let projectileDistance = 1;
+    let projectileTimeToImpact = 1;
+    if (projectileEntity?.position) {
+      const rel = {
+        x: finiteOr(projectileEntity.position.x, selfPos.x) - selfPos.x,
+        y: finiteOr(projectileEntity.position.y, selfPos.y) - selfPos.y,
+        z: finiteOr(projectileEntity.position.z, selfPos.z) - selfPos.z,
+      };
+      const horizontal = Math.hypot(rel.x, rel.z);
+      projectileRelativeForward = dot(rel, forward) / 16;
+      projectileRelativeRight = dot(rel, right) / 16;
+      projectileDistance = clamp(horizontal / 16, 0, 1);
+      const velocity = projectileEntity.velocity ?? { x: 0, y: 0, z: 0 };
+      const closing = horizontal > 0.05 ? -dot(rel, velocity) / horizontal : 0;
+      const tti = closing > 0.05 ? horizontal / closing : 40;
+      projectileTimeToImpact = clamp(tti / 40, 0, 1);
+    }
     const fuseEstimate =
       opponent === 'creeper' ? clamp(1 - d / 4, 0, 1) : 0;
 
@@ -1984,6 +2017,10 @@ export class RlEpisodeController {
       bot.getControlState?.('sprint') ? 1 : 0,
       yaw / Math.PI,
       pitch / (Math.PI / 2),
+      projectileRelativeForward,
+      projectileRelativeRight,
+      projectileDistance,
+      projectileTimeToImpact,
     ];
 
     const actorCode: Record<CombatEvent['actor'], number> = { self: 1 / 3, target: 2 / 3, other: 1 };
@@ -2659,6 +2696,14 @@ export class RlEpisodeController {
       if (!name.includes('arrow') && !name.includes('trident')) return;
       if (episode.opponent !== 'skeleton') return;
       episode.lastProjectileTick = this.tick();
+      episode.projectileEntityId = Number.isFinite(entity?.id) ? entity.id : null;
+      episode.projectileLastPos = entity?.position
+        ? { x: finiteOr(entity.position.x, 0), y: finiteOr(entity.position.y, 80), z: finiteOr(entity.position.z, 0) }
+        : null;
+      episode.projectileVelocity = entity?.velocity
+        ? { x: finiteOr(entity.velocity.x, 0), y: finiteOr(entity.velocity.y, 0), z: finiteOr(entity.velocity.z, 0) }
+        : null;
+      episode.projectileSpawnTick = this.tick();
       this.noteTargetAttack(episode);
       this.recordCombatEvent(episode, 'target', 'projectile', 0, entity?.position ?? episode.targetLastPos);
     });

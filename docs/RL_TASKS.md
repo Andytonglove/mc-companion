@@ -572,3 +572,13 @@ snn 骷髅教师改进：无盾时冲刺接近，箭在飞时跳跃 + 侧移。5
 - 并行训练：`train_rnn --env-urls http://127.0.0.1:8890,http://127.0.0.1:8891`，256 步 **49.1s**；单环境同口径约 0.5s/step，并行约 0.19s/step。
 
 限制：每套服/桥/机器人独立，2 套约多 1.5 GB Java 内存；继续加到 4 套需确认内存。
+
+### 箭矢观测 + 重训（2026-10-29）
+
+- combat obs 从 88 升到 **92**，末尾新增：
+  `projectileRelativeForward`, `projectileRelativeRight`, `projectileDistance`, `projectileTimeToImpact`；
+- 旧 88 维模型/示范全部失效，已用新 obs 重采 100 局 2-tick 教师示范；
+- RNN BC joint 0.874，10 局 10/10；**100 个新种子：84 胜、5 死、均 12.4 HP**；
+- 对照：无箭特征的旧 RNN 100 种子只有 65/100。
+
+结论：把箭的相对位置/速度给策略后，躲箭和胜率明显提升；下一步可接 PPO 微调，或做空手可行性矩阵。

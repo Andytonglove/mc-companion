@@ -130,7 +130,7 @@ FEATURE_NAMES: tuple[str, ...] = (
     "courseProgress",
 )
 
-COMBAT_OBSERVATION_SIZE = 88
+COMBAT_OBSERVATION_SIZE = 92
 COMBAT_OPPONENTS: tuple[str, ...] = ("zombie", "skeleton", "creeper", "spider")
 COMBAT_WEAPONS: tuple[str, ...] = ("iron_sword", "iron_axe", "fist")
 COMBAT_ARMORS: tuple[str, ...] = ("iron_chestplate", "none")
@@ -242,6 +242,10 @@ COMBAT_FEATURE_NAMES: tuple[str, ...] = (
     "projectileInFlight",
     "lastProjectileAge",
     "aimArc",
+    "projectileRelativeForward",
+    "projectileRelativeRight",
+    "projectileDistance",
+    "projectileTimeToImpact",
 )
 
 _TOKEN_ENV = "MC_RL_TOKEN"
