@@ -606,6 +606,15 @@ export class RlEpisodeController {
   private async ensureArena(task: RlTask, seed: number): Promise<void> {
     if (!this.arenaPrepared || this.preparedTask !== task) {
       await this.prepareArena();
+      if (task === 'combat') {
+        // Cover pillars give low-defense loadouts a line-of-sight break
+        // against skeleton arrows; bounded to the combat arena only.
+        for (const x of [-4, 4]) {
+          for (const z of [-4, 4]) {
+            await this.rcon(`fill ${x} 80 ${z} ${x} 82 ${z} minecraft:stone`);
+          }
+        }
+      }
       this.preparedTask = task;
     }
     if (task !== 'navigate') return;
