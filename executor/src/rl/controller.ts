@@ -1211,7 +1211,6 @@ export class RlEpisodeController {
     const oldDistance = this.distanceToTarget(episode);
     episode.controlTicks = 0;
     this.actionIssued = false;
-    episode.shieldActive = false;
 
     const actionTicks = episode.task === 'combat' ? RL_COMBAT_ACTION_TICKS : RL_ACTION_TICKS;
     let invalidAttack = false;
@@ -1221,9 +1220,10 @@ export class RlEpisodeController {
       // state is carried over between steps on purpose: deactivating it in the
       // gap between two steps gives the zombie a free hit. It is switched
       // explicitly to the new action's value and released when the episode ends.
-      await this.send(channel, { kind: 'controls', clear: true });
-      await this.send(channel, { kind: 'shield', on: shielding });
-      episode.shieldActive = shielding;
+      if (shielding !== episode.shieldActive) {
+        await this.send(channel, { kind: 'shield', on: shielding });
+        episode.shieldActive = shielding;
+      }
 
       if (episode.task === 'combat') {
         if (useHead === 1 && (episode.loadout as { weapon?: string }).weapon === 'bow') {
@@ -1253,8 +1253,10 @@ export class RlEpisodeController {
         }
       }
 
-      // Non-force look increments.
-      await this.send(channel, { kind: 'look', yawDeltaDeg, pitchDeltaDeg });
+      // Non-force look increments; skip a zero-delta round-trip.
+      if (yawDeltaDeg !== 0 || pitchDeltaDeg !== 0) {
+        await this.send(channel, { kind: 'look', yawDeltaDeg, pitchDeltaDeg });
+      }
 
       // Movement held for the whole step.
       await this.send(channel, {
@@ -1357,15 +1359,6 @@ export class RlEpisodeController {
       // Unexplained control/transport failures are failures, never a fake
       // truncated step.
       throw new RlTransportError(`rl step control failure: ${this.errorText(err)}`);
-    } finally {
-      // Clear movement controls but KEEP the shield state across the inter-step
-      // gap; `releaseRlBody` lowers it when the episode ends.
-      try {
-        await channel.request({ kind: 'controls', clear: true }, 1000);
-      } catch {
-        // ignore
-      }
-      episode.shieldActive = shielding;
     }
 
     // Authoritative target health (RCON), or 0 when the target is dead.
@@ -1382,6 +1375,11 @@ export class RlEpisodeController {
     let newTargetHealth: number;
     if (episode.targetDead) {
       newTargetHealth = 0;
+    } else if (!this.actionIssued && targetPresent && !episode.targetGone) {
+      // A mob's health only changes on a landed player attack in this task.
+      // Skip the RCON read on every other step: it is the single largest
+      // per-step cost and does not feed observations (fair-info rule).
+      newTargetHealth = episode.targetHealth;
     } else {
       try {
         const text = await this.rcon(`data get entity ${episode.targetUuid} Health`);
