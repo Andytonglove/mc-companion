@@ -5,7 +5,7 @@
 // properties, world, password and whitelist:
 //   * game port 25567, RCON 25576, loopback only, offline auth
 //   * whitelist enforced for exactly one offline account: RLFighter
-//   * ops empty, pvp off, nether off, view/simulation distance 4
+//   * ops empty, pvp on (self-play), nether off, view/simulation distance 4
 //   * level-name=rl-world, level-seed=42, flat plains (bedrock/dirt/grass)
 //   * independent random RCON password written only here
 //   * offline UUID computed exactly like Java UUID.nameUUIDFromBytes:
@@ -77,7 +77,7 @@ export const REQUIRED_RL_PROPERTIES = Object.freeze({
   'max-players': '2',
   'spawn-protection': '0',
   'allow-nether': 'false',
-  pvp: 'false',
+  pvp: 'true',
 });
 
 export const RL_EULA_TEXT = [
@@ -139,7 +139,7 @@ export function rlPropertiesText(password) {
     'max-players=2',
     'spawn-protection=0',
     'allow-nether=false',
-    'pvp=false',
+    'pvp=true',
     '',
   ].join('\n');
 }

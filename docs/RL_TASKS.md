@@ -592,3 +592,12 @@ snn 骷髅教师改进：无盾时冲刺接近，箭在飞时跳跃 + 侧移。5
   - 蜘蛛：**0/8，全部死亡**（56–117 步）。
 - 结论：FSM 已能躲箭（骷髅不再被箭射死），但**攻击转化**失败；拳头 20 拳 + 攻击时机/跳劈/击退控制仍不够，脚本教师不足以作为空手 BC 的可靠标签。
 - 下一步：录制玩家实际空手操作做 BC/DAgger，或继续做更完整的玩家式 FSM（跳劈、sprint reset、目标保持）。
+
+### self-play 攻击层修复（2026-10-29）
+
+两个问题一起导致 pilot 失败：
+
+1. **目标取错**：pilot 里 A 用 `other.players[name]` 查目标，实际查到的是 A 自己，bot 在攻击自己，服务端返回 `invalid_entity_attacked` 并踢人；改为 `bot.players[otherName].entity`。
+2. **训练服 `pvp=false`**：即使攻击合法也不掉血；`.server-rl/server.properties` 改为 `pvp=true` 并重启，setup-rl-server 默认也改为 `pvp=true`。
+
+修复后 pilot 实测：`SelfPlayA/B` 同场 snn，双方互相掉血，最终 **A 死亡、B 剩余 10.58 HP**；血量/击杀归因可用。
