@@ -342,6 +342,80 @@ def _combat_teacher_action(obs: np.ndarray, opponent: str) -> np.ndarray:
     return action
 
 
+class EmptyHandFSM:
+    """Stateful bare-hand teacher: approach, strike, charge through, turn back."""
+
+    def __init__(self) -> None:
+        self.phase = "approach"
+        self.ticks = 0
+
+    def act(self, obs: np.ndarray, opponent: str) -> np.ndarray:
+        action = np.zeros(9, dtype=np.int64)
+        self_x = float(obs[COMBAT_FEATURE_INDEX["selfX"]]) * 12.0
+        self_z = float(obs[COMBAT_FEATURE_INDEX["selfZ"]]) * 12.0
+        boundary = float(obs[COMBAT_FEATURE_INDEX["boundaryDistance"]]) * 12.0
+        absolute_yaw = float(obs[COMBAT_FEATURE_INDEX["selfYaw"]]) * math.pi
+        distance = float(obs[COMBAT_FEATURE_INDEX["distance"]]) * 16.0
+        yaw = float(obs[COMBAT_FEATURE_INDEX["yawError"]]) * math.pi
+        pitch = float(obs[COMBAT_FEATURE_INDEX["pitchError"]]) * (math.pi / 2)
+        cooldown = float(obs[COMBAT_FEATURE_INDEX["attackCooldown"]])
+        visible = float(obs[COMBAT_FEATURE_INDEX["visible"]]) > 0.5
+        in_range = float(obs[COMBAT_FEATURE_INDEX["inAttackRange"]]) > 0.5
+        projectile_age = float(obs[COMBAT_FEATURE_INDEX["lastProjectileAge"]])
+        projectile_right = float(obs[COMBAT_FEATURE_INDEX["projectileRelativeRight"]])
+        aligned = abs(yaw) < 0.18 and abs(pitch) < 0.25
+
+        if abs(yaw) > 0.015:
+            if yaw > 0:
+                action[2] = 6 if abs(yaw) > 0.12 else (5 if abs(yaw) > 0.04 else 4)
+            else:
+                action[2] = 1 if abs(yaw) > 0.12 else (2 if abs(yaw) > 0.04 else 3)
+        if abs(pitch) > 0.035:
+            action[3] = 2 if pitch > 0 else 1
+
+        if boundary < 1.0:
+            forward_x = -math.sin(absolute_yaw)
+            forward_z = -math.cos(absolute_yaw)
+            center_dot = forward_x * (-self_x) + forward_z * (-self_z)
+            action[0] = 1 if center_dot >= 0 else 2
+            action[7] = 1
+            return action
+
+        if opponent == "skeleton" and projectile_age < 0.65:
+            action[1] = 1 if projectile_right >= 0 else 2
+            action[6] = 1
+            action[7] = 1
+            return action
+
+        self.ticks += 1
+        if self.phase == "pass":
+            action[0] = 1
+            action[7] = 1
+            if self.ticks >= 5:
+                self.phase = "turn"
+                self.ticks = 0
+            return action
+
+        if self.phase == "turn":
+            if abs(yaw) < 0.25:
+                self.phase = "approach"
+                self.ticks = 0
+            return action
+
+        ready = cooldown > 0.95
+        if in_range and ready and aligned and visible:
+            action[4] = 1
+            self.phase = "pass"
+            self.ticks = 0
+        elif distance > 3.0:
+            action[0] = 1
+            action[7] = 1
+        else:
+            action[1] = 1 if self.ticks % 20 < 10 else 2
+            action[7] = 1
+        return action
+
+
 # ---------------------------------------------------------------------------
 # Collection
 # ---------------------------------------------------------------------------
@@ -540,8 +614,17 @@ def _collect_episode(
     success = False
     error: dict[str, str] | None = None
 
+    empty_hand_fsm = (
+        EmptyHandFSM()
+        if task == "combat" and isinstance(loadout, dict) and loadout.get("weapon") == "fist"
+        else None
+    )
     for _ in range(max_steps):
-        action = teacher_action(obs, task, duel_style=duel_style, opponent=opponent)
+        action = (
+            empty_hand_fsm.act(obs, opponent)
+            if empty_hand_fsm is not None
+            else teacher_action(obs, task, duel_style=duel_style, opponent=opponent)
+        )
         pre_observation = np.asarray(obs, dtype=np.float32).copy()
         try:
             next_obs, reward, terminated, truncated, step_info = env.step(action)
