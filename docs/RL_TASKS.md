@@ -508,3 +508,15 @@ snn 骷髅教师改进：无盾时冲刺接近，箭在飞时跳跃 + 侧移。5
 - 从第一轮 PPO（16/20）再跑 DAgger 20 局：BC 评估 **7/10**；
 - 从该 BC 跑 2048 步 PPO：训练 43/69 杀、27 死；未见种子 **14/20**，低于第一轮 16/20。
 - 结论：16/20 后出现 plateau；继续加 DAgger 轮数/PPO 步数没有收益，下一步要换杠杆（更有多样性的 DAgger 种子、教师提升、recurrent/帧堆叠或课程），而不是堆预算。
+
+### 2 tick + RNN 首轮（2026-10-28）
+
+- `RL_COMBAT_ACTION_TICKS=2`：combat 每动作 2 tick（100 ms），duel 仍 4 tick；executor 418/418。
+- `MaskedCombatEnv` 增加攻击冷却 mask（`attackCooldown < 0.999` 不允许攻击）。
+- `rnn_bc.py`：按 RecurrentPPO 的 LSTM(88)->MLP(64)->action 结构做序列 BC；`train_rnn.py` 支持 RNN PPO 热启动。
+- 结果：
+  - RNN BC（混合数据）对僵尸 9/10；RNN PPO 512 步后 **18/20、均 12 HP**（旧 MLP 20/20、16.3 HP）。
+  - 2 tick 下旧 MLP 骷髅 **8/20**（4 tick 是 16/20），说明控制语义变了，必须重训。
+  - 2-tick 教师采 30 局骷髅 **30/30 杀**，但 RNN BC **0/10**、MLP BC **1/10**；同数据 BC 都克隆失败，是当前瓶颈。
+
+结论：2 tick + RNN 的链路已经跑通（僵尸 18/20），但骷髅的 2-tick BC 需要更多/更对味的示范或 DAgger，尚未闭合。

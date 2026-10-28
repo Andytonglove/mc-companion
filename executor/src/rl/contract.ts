@@ -230,6 +230,8 @@ export const RL_ACTION_HEADS = [
 ] as const;
 export const RL_ACTION_HEADS_COMBAT = [...RL_ACTION_HEADS, 'use'] as const;
 export const RL_ACTION_TICKS = 4;
+/** Combat needs a faster control loop than duel: 2 ticks (100 ms) per action. */
+export const RL_COMBAT_ACTION_TICKS = 2;
 export const RL_ACTION_TICK_MODE = 'hold-minimum-variable-step';
 
 export const RL_CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;

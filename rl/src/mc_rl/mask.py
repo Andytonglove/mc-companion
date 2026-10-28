@@ -40,7 +40,8 @@ class MaskedCombatEnv(MinecraftEnv):
             action[_HEAD_USE] = 0
             in_range = float(observation[_INDEX["inAttackRange"]]) > 0.5
             visible = float(observation[_INDEX["visible"]]) > 0.5
-            if not (in_range and visible):
+            cooldown = float(observation[_INDEX["attackCooldown"]])
+            if not (in_range and visible) or cooldown < 0.999:
                 action[_HEAD_ATTACK] = 0
             boundary = float(observation[_INDEX["boundaryDistance"]]) * 12.0
             if boundary < 1.0:

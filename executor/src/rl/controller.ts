@@ -34,6 +34,7 @@ import { PRIORITY } from '../core/types.js';
 import {
   RL_ACTION_NVEC,
   RL_ACTION_TICKS,
+  RL_COMBAT_ACTION_TICKS,
   RL_ACTION_TICK_MODE,
   RL_ACTION_NVEC_COMBAT,
   RL_COMBAT_FEATURE_NAMES,
@@ -1066,11 +1067,12 @@ export class RlEpisodeController {
       // The body can die between two steps, which closes the episode skill
       // channel before the next action arrives. That is a real terminal death,
       // not an unknown transport failure: return it so the env can finish.
+      const actionTicks = episode.task === 'combat' ? RL_COMBAT_ACTION_TICKS : RL_ACTION_TICKS;
       if (episode.channel.isClosed()) {
         const healthNow = this.currentSelfHealth(episode);
         if (episode.died || healthNow <= 0 || (this.bot as any)?.entity == null) {
           episode.stepId = req.stepId;
-          episode.episodeTicks += RL_ACTION_TICKS;
+          episode.episodeTicks += actionTicks;
           episode.died = true;
           episode.selfHealth = 0;
           episode.terminal = true;
@@ -1083,7 +1085,7 @@ export class RlEpisodeController {
           const observation = this.buildObservation(episode);
           const info = this.buildInfo(episode, {
             rewardComponents: components,
-            controlTicks: RL_ACTION_TICKS,
+            controlTicks: actionTicks,
             terminated: true,
             truncated: false,
             reason: 'death',
@@ -1209,6 +1211,7 @@ export class RlEpisodeController {
     this.actionIssued = false;
     episode.shieldActive = false;
 
+    const actionTicks = episode.task === 'combat' ? RL_COMBAT_ACTION_TICKS : RL_ACTION_TICKS;
     let invalidAttack = false;
     let controlTicks = 0;
     try {
@@ -1292,12 +1295,12 @@ export class RlEpisodeController {
       const tickBefore = this.tick();
       const wait = await this.send(
         channel,
-        { kind: 'waitTicks', ticks: RL_ACTION_TICKS, targetId: episode.targetEntityId },
+        { kind: 'waitTicks', ticks: actionTicks, targetId: episode.targetEntityId },
         5000,
       );
       const tickAfter = this.tick();
       controlTicks = Math.max(0, tickAfter - tickBefore, wait.controlTicks ?? 0);
-      episode.episodeTicks += Math.max(RL_ACTION_TICKS, controlTicks);
+      episode.episodeTicks += Math.max(actionTicks, controlTicks);
       episode.controlTicks = controlTicks;
     } catch (err) {
       // A command can fail because the body died (or the target vanished)
@@ -1316,8 +1319,8 @@ export class RlEpisodeController {
       this.releaseEpisodeBody(episode, deadNow ? 'death-during-control' : 'control-error');
       if (killNow || deadNow || lostNow) {
         episode.stepId = stepId;
-        episode.episodeTicks += RL_ACTION_TICKS;
-        episode.controlTicks = RL_ACTION_TICKS;
+        episode.episodeTicks += actionTicks;
+        episode.controlTicks = actionTicks;
         if (deadNow) {
           episode.died = true;
           episode.selfHealth = 0;
@@ -1342,7 +1345,7 @@ export class RlEpisodeController {
         const observation = this.buildObservation(episode);
         const info = this.buildInfo(episode, {
           rewardComponents: components,
-          controlTicks: RL_ACTION_TICKS,
+          controlTicks: actionTicks,
           terminated,
           truncated,
           reason,
@@ -1523,6 +1526,7 @@ export class RlEpisodeController {
     this.actionIssued = false;
     episode.shieldActive = false;
 
+    const actionTicks = RL_ACTION_TICKS;
     let controlTicks = 0;
     try {
       await this.send(channel, { kind: 'controls', clear: true });
@@ -1544,7 +1548,7 @@ export class RlEpisodeController {
       );
       const tickAfter = this.tick();
       controlTicks = Math.max(0, tickAfter - tickBefore, wait.controlTicks ?? 0);
-      episode.episodeTicks += Math.max(RL_ACTION_TICKS, controlTicks);
+      episode.episodeTicks += Math.max(actionTicks, controlTicks);
       episode.controlTicks = controlTicks;
     } catch (err) {
       const healthNow = finiteOr((this.bot as any).health, 0);
@@ -1559,8 +1563,8 @@ export class RlEpisodeController {
         episode.died = true;
         episode.selfHealth = 0;
         episode.stepId = stepId;
-        episode.episodeTicks += RL_ACTION_TICKS;
-        episode.controlTicks = RL_ACTION_TICKS;
+        episode.episodeTicks += actionTicks;
+        episode.controlTicks = actionTicks;
         episode.terminal = true;
         episode.terminalReason = 'death';
         const components: Record<string, number> = {
