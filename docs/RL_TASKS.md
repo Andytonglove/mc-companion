@@ -601,3 +601,10 @@ snn 骷髅教师改进：无盾时冲刺接近，箭在飞时跳跃 + 侧移。5
 2. **训练服 `pvp=false`**：即使攻击合法也不掉血；`.server-rl/server.properties` 改为 `pvp=true` 并重启，setup-rl-server 默认也改为 `pvp=true`。
 
 修复后 pilot 实测：`SelfPlayA/B` 同场 snn，双方互相掉血，最终 **A 死亡、B 剩余 10.58 HP**；血量/击杀归因可用。
+
+### self-play 最小训练闭环（2026-10-29）
+
+- `tools/selfplay-bridge.mjs`：同服双 bot，A 由策略控制，B 为脚本 aggressive；TCP 8899，2-tick/step，reset/血量/奖励。
+- `rl/src/mc_rl/selfplay_env.py`：24 维观测、9 头 MultiDiscrete。
+- `rl/src/mc_rl/train_selfplay.py`：PPO 单侧训练 + 对脚本 B 的评估。
+- 首次 256 步 PPO：3 局 0 胜，但两局把 B 打到 14/5 HP；样本不足，尚未证明收益。

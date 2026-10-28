@@ -1,0 +1,58 @@
+"""Gym env for the two-bot self-play bridge (A=policied, B=scripted)."""
+from __future__ import annotations
+
+import json
+import socket
+from typing import Any
+
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+from .env import ACTION_NVEC_COMBAT
+
+
+class SelfPlayEnv(gym.Env):
+    metadata = {"render_modes": []}
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 8899, timeout: float = 30.0):
+        self._sock = socket.create_connection((host, port), timeout=timeout)
+        self._file = self._sock.makefile("rwb", buffering=0)
+        self.observation_space = spaces.Box(-np.inf, np.inf, (24,), dtype=np.float32)
+        self.action_space = spaces.MultiDiscrete(ACTION_NVEC_COMBAT)
+        self._last_obs = np.zeros(24, dtype=np.float32)
+        self._done = False
+
+    def _request(self, req: dict[str, Any]) -> dict[str, Any]:
+        self._file.write((json.dumps(req) + "\n").encode())
+        line = self._file.readline()
+        if not line:
+            raise RuntimeError("self-play bridge closed the connection")
+        response = json.loads(line)
+        if "error" in response:
+            raise RuntimeError(response["error"])
+        return response
+
+    def reset(self, *, seed: int | None = None, options: dict | None = None):
+        super().reset(seed=seed)
+        response = self._request({"cmd": "reset"})
+        self._last_obs = np.asarray(response["obs"], dtype=np.float32)
+        self._done = False
+        return self._last_obs, response.get("info", {})
+
+    def step(self, action):
+        if self._done:
+            raise RuntimeError("step called after done; call reset")
+        response = self._request({"cmd": "step", "action": [int(x) for x in np.asarray(action).reshape(-1)]})
+        self._last_obs = np.asarray(response["obs"], dtype=np.float32)
+        reward = float(response["reward"])
+        self._done = bool(response["done"])
+        info = response.get("info", {})
+        return self._last_obs, reward, self._done, False, info
+
+    def close(self):
+        try:
+            self._file.write((json.dumps({"cmd": "close"}) + "\n").encode())
+        except OSError:
+            pass
+        self._sock.close()
