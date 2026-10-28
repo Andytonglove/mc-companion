@@ -69,6 +69,7 @@ class DaggerConfig:
     task: str = DEFAULT_TASK
     stage: str = "stationary"
     opponent: str = "zombie"
+    loadout: dict[str, Any] | None = None
     duel_style: str = "basic"
     epochs: int = 300
     batch_size: int = 128
@@ -135,6 +136,8 @@ def _reset_options(config: DaggerConfig) -> dict[str, Any]:
         options["stage"] = config.stage
     elif config.task == "combat":
         options["opponent"] = config.opponent
+        if config.loadout is not None:
+            options["loadout"] = config.loadout
     return options
 
 
@@ -433,7 +436,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=5000)
     parser.add_argument("--task", choices=TASKS, default=DEFAULT_TASK)
     parser.add_argument("--duel-style", choices=DUEL_STYLES, default="basic")
-    parser.add_argument("--opponent", choices=("zombie","skeleton","creeper"), default="zombie")
+    parser.add_argument("--opponent", choices=("zombie","skeleton","creeper","spider"), default="zombie")
+    parser.add_argument("--loadout", default=None, help="JSON loadout for combat")
     parser.add_argument("--stage", choices=_ALLOWED_STAGES, default="stationary")
     parser.add_argument("--epochs", type=int, default=300)
     parser.add_argument("--batch-size", type=int, default=128)
