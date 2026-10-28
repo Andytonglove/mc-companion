@@ -313,7 +313,14 @@ def _combat_teacher_action(obs: np.ndarray, opponent: str) -> np.ndarray:
                 action[0] = 1
                 if opponent == "skeleton":
                     projectile_age = float(obs[COMBAT_FEATURE_INDEX["lastProjectileAge"]])
-                    if projectile_age < 0.5:
+                    # No shield: keep sprinting in, but strafe/jump when an arrow
+                    # is in flight instead of trying to block it.
+                    if not has_shield:
+                        action[7] = 1
+                        if projectile_age < 0.5:
+                            action[1] = 1
+                            action[6] = 1
+                    elif projectile_age < 0.5:
                         action[5] = 0
                         action[7] = 1
         elif opponent == "creeper":
