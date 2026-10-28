@@ -17,6 +17,7 @@ def parse_args():
     p.add_argument("--run-dir", default="runs/selfplay-ppo-1")
     p.add_argument("--timesteps", type=int, default=2048)
     p.add_argument("--eval-episodes", type=int, default=10)
+    p.add_argument("--opponent", default=None, help="frozen PPO opponent; omit for scripted aggressive B")
     return p.parse_args()
 
 
@@ -24,14 +25,14 @@ def main():
     args = parse_args()
     run_dir = Path(args.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
-    env = Monitor(SelfPlayEnv())
+    env = Monitor(SelfPlayEnv(opponent_path=args.opponent))
     model = PPO("MlpPolicy", env, n_steps=128, batch_size=64, n_epochs=5, learning_rate=0.0003, verbose=1)
     checkpoint = CheckpointCallback(save_freq=256, save_path=str(run_dir), name_prefix='ckpt')
     model.learn(total_timesteps=args.timesteps, callback=checkpoint)
     model.save(run_dir / "final.zip")
     env.close()
 
-    eval_env = Monitor(SelfPlayEnv())
+    eval_env = Monitor(SelfPlayEnv(opponent_path=args.opponent))
     wins = 0
     rows = []
     for i in range(args.eval_episodes):

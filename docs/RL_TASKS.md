@@ -608,3 +608,14 @@ snn 骷髅教师改进：无盾时冲刺接近，箭在飞时跳跃 + 侧移。5
 - `rl/src/mc_rl/selfplay_env.py`：24 维观测、9 头 MultiDiscrete。
 - `rl/src/mc_rl/train_selfplay.py`：PPO 单侧训练 + 对脚本 B 的评估。
 - 首次 256 步 PPO：3 局 0 胜，但两局把 B 打到 14/5 HP；样本不足，尚未证明收益。
+
+### self-play snn pilot 收尾（2026-10-29）
+
+- 训练闭环：25567 双 bot、2-tick bridge、A 策略 vs B 脚本或冻结 4096 模型。
+- 四轮迭代全部 0/3 胜：
+  - 2048 步：最好 20/2；
+  - 4096 步：最好 20/2；
+  - 奖励修正（攻击 +0.02、击杀 +10、300 步）：0/3；
+  - 对冻结 4096 B：0/3。
+- 结论：当前 24 维观测 + 稀疏伤害奖励 + 1–4k 步 PPO 不足以产出可交付 snn 双人对战策略；保留 `rl/runs/combat-selfplay-snn-pilot/policy.zip` 作为最好 checkpoint，不应作为正式策略交付。
+- 瓶颈：obs 缺攻击冷却/命中/地形、奖励稀疏、300 步上限、单步约 0.3s、无课程/league。

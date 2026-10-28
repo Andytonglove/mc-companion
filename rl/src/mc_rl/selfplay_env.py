@@ -9,18 +9,22 @@ import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
+from stable_baselines3 import PPO
+
 from .env import ACTION_NVEC_COMBAT
 
 
 class SelfPlayEnv(gym.Env):
     metadata = {"render_modes": []}
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 8899, timeout: float = 30.0):
+    def __init__(self, host: str = "127.0.0.1", port: int = 8899, timeout: float = 30.0, opponent_path: str | None = None):
+        self._opponent = PPO.load(opponent_path, device="cpu") if opponent_path else None
         self._sock = socket.create_connection((host, port), timeout=timeout)
         self._file = self._sock.makefile("rwb", buffering=0)
         self.observation_space = spaces.Box(-np.inf, np.inf, (24,), dtype=np.float32)
         self.action_space = spaces.MultiDiscrete(ACTION_NVEC_COMBAT)
         self._last_obs = np.zeros(24, dtype=np.float32)
+        self._obs_b = np.zeros(24, dtype=np.float32)
         self._done = False
 
     def _request(self, req: dict[str, Any]) -> dict[str, Any]:
@@ -37,14 +41,20 @@ class SelfPlayEnv(gym.Env):
         super().reset(seed=seed)
         response = self._request({"cmd": "reset"})
         self._last_obs = np.asarray(response["obs"], dtype=np.float32)
+        self._obs_b = np.asarray(response.get("obsB", np.zeros(24)), dtype=np.float32)
         self._done = False
         return self._last_obs, response.get("info", {})
 
     def step(self, action):
         if self._done:
             raise RuntimeError("step called after done; call reset")
-        response = self._request({"cmd": "step", "action": [int(x) for x in np.asarray(action).reshape(-1)]})
+        req = {"cmd": "step", "action": [int(x) for x in np.asarray(action).reshape(-1)]}
+        if self._opponent is not None:
+            action_b, _ = self._opponent.predict(self._obs_b, deterministic=True)
+            req["actionB"] = [int(x) for x in np.asarray(action_b).reshape(-1)]
+        response = self._request(req)
         self._last_obs = np.asarray(response["obs"], dtype=np.float32)
+        self._obs_b = np.asarray(response.get("obsB", self._obs_b), dtype=np.float32)
         reward = float(response["reward"])
         self._done = bool(response["done"])
         info = response.get("info", {})

@@ -20,7 +20,7 @@ for (const name of names) {
 await sleep(5000);
 
 let lastHealth = { SelfPlayA: 20, SelfPlayB: 20 };
-let maxSteps = 200;
+let maxSteps = 300;
 let stepCount = 0;
 
 async function readHealth(name) {
@@ -147,21 +147,24 @@ async function scriptedB() {
   if (dist <= 2.8) { try { bot.attack(target); } catch {} }
 }
 
-async function step(action) {
+async function step(action, actionB = null) {
   stepCount += 1;
   const beforeA = lastHealth.SelfPlayA;
   const beforeB = lastHealth.SelfPlayB;
   await applyAction('SelfPlayA', action);
-  await scriptedB();
+  if (actionB) await applyAction('SelfPlayB', actionB);
+  else await scriptedB();
   await sleep(100);
   lastHealth.SelfPlayA = (await readHealth('SelfPlayA')) ?? lastHealth.SelfPlayA;
   lastHealth.SelfPlayB = (await readHealth('SelfPlayB')) ?? lastHealth.SelfPlayB;
   const damageToOpp = Math.max(0, beforeB - lastHealth.SelfPlayB);
   const damageToSelf = Math.max(0, beforeA - lastHealth.SelfPlayA);
   let reward = damageToOpp - 0.6 * damageToSelf;
+  const targetA = bots.SelfPlayA.players?.SelfPlayB?.entity;
+  if (action?.[4] === 1 && targetA && bots.SelfPlayA.entity && bots.SelfPlayA.entity.position.distanceTo(targetA.position) <= 3.0) reward += 0.02;
   let done = false;
   if (lastHealth.SelfPlayA <= 0) { reward -= 5; done = true; }
-  if (lastHealth.SelfPlayB <= 0) { reward += 5; done = true; }
+  if (lastHealth.SelfPlayB <= 0) { reward += 10; done = true; }
   if (stepCount >= maxSteps) done = true;
   return { obs: obsFor('SelfPlayA'), reward, done, info: { selfHealth: lastHealth.SelfPlayA, oppHealth: lastHealth.SelfPlayB, step: stepCount } };
 }
@@ -177,8 +180,8 @@ const server = net.createServer((socket) => {
       let req;
       try { req = JSON.parse(line); } catch { socket.write(JSON.stringify({ error: 'bad json' }) + '\n'); continue; }
       try {
-        if (req.cmd === 'reset') socket.write(JSON.stringify({ obs: await reset(), info: { selfHealth: lastHealth.SelfPlayA, oppHealth: lastHealth.SelfPlayB } }) + '\n');
-        else if (req.cmd === 'step') socket.write(JSON.stringify(await step(req.action ?? [])) + '\n');
+        if (req.cmd === 'reset') { const obs = await reset(); socket.write(JSON.stringify({ obs, obsB: obsFor('SelfPlayB'), info: { selfHealth: lastHealth.SelfPlayA, oppHealth: lastHealth.SelfPlayB } }) + '\n'); }
+        else if (req.cmd === 'step') socket.write(JSON.stringify(await step(req.action ?? [], req.actionB ?? null)) + '\n');
         else if (req.cmd === 'close') { socket.end(); }
         else socket.write(JSON.stringify({ error: 'unknown cmd' }) + '\n');
       } catch (e) { socket.write(JSON.stringify({ error: String(e?.message ?? e) }) + '\n'); }
