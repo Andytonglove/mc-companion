@@ -614,10 +614,12 @@ export class RlEpisodeController {
         // Tree trunks at the four corners act as arrow cover for low-defense
         // loadouts; canopy trees were tested and blocked movement more than
         // they helped, so keep the compact trunk cover.
-        for (const x of [-4, 4]) {
-          for (const z of [-4, 4]) {
-            await this.rcon(`fill ${x} 80 ${z} ${x} 82 ${z} minecraft:oak_log`);
-          }
+        // Cardinal positions keep the trunks out of the target spawn ring:
+        // the ring is centred at (0.5, 0.5) with radius 4.5-5.5, so corners at
+        // (+/-4, +/-4) were ~4.95 away and could spawn a skeleton inside a
+        // trunk. These trunks are ~3.5 from the centre.
+        for (const [x, z] of [[-4, 0], [4, 0], [0, -4], [0, 4]]) {
+          await this.rcon(`fill ${x} 80 ${z} ${x} 82 ${z} minecraft:oak_log`);
         }
       }
       this.preparedTask = task;
