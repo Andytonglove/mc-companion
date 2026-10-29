@@ -24,13 +24,17 @@ def parse_args():
     p.add_argument("--timesteps", type=int, default=1024)
     p.add_argument("--port", type=int, default=8899)
     p.add_argument("--eval", type=int, default=5)
+    p.add_argument("--mix", action="store_true", help="mix mob env (8890) with self-play")
     return p.parse_args()
 
 
 def main():
     args = parse_args()
     run_dir = Path(args.run_dir); run_dir.mkdir(parents=True, exist_ok=True)
-    env = DummyVecEnv([lambda: Monitor(SelfPlayUnifiedEnv(port=args.port))])
+    factories = [lambda: Monitor(SelfPlayUnifiedEnv(port=args.port))]
+    if args.mix:
+        factories.insert(0, lambda: Monitor(MaskedCombatEnv("http://127.0.0.1:8890", task="combat", loadout=LOADOUT)))
+    env = DummyVecEnv(factories)
     model = RecurrentPPO.load(args.init, env=env, device="cpu", learning_rate=1e-4, ent_coef=0.001)
     model._last_episode_starts = np.ones((1,), dtype=np.float32)
     import torch
