@@ -21,10 +21,10 @@ class SelfPlayEnv(gym.Env):
         self._opponent = PPO.load(opponent_path, device="cpu") if opponent_path else None
         self._sock = socket.create_connection((host, port), timeout=timeout)
         self._file = self._sock.makefile("rwb", buffering=0)
-        self.observation_space = spaces.Box(-np.inf, np.inf, (24,), dtype=np.float32)
+        self.observation_space = spaces.Box(-np.inf, np.inf, (40,), dtype=np.float32)
         self.action_space = spaces.MultiDiscrete(ACTION_NVEC_COMBAT)
-        self._last_obs = np.zeros(24, dtype=np.float32)
-        self._obs_b = np.zeros(24, dtype=np.float32)
+        self._last_obs = np.zeros(40, dtype=np.float32)
+        self._obs_b = np.zeros(40, dtype=np.float32)
         self._done = False
 
     def _request(self, req: dict[str, Any]) -> dict[str, Any]:

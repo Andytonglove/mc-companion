@@ -20,6 +20,10 @@ for (const name of names) {
 await sleep(5000);
 
 let lastHealth = { SelfPlayA: 20, SelfPlayB: 20 };
+let lastAttackAt = { SelfPlayA: -1e9, SelfPlayB: -1e9 };
+let lastSwingAt = { SelfPlayA: -1e9, SelfPlayB: -1e9 };
+let recentDamage = { SelfPlayA: 0, SelfPlayB: 0 };
+let attackIssued = { SelfPlayA: false, SelfPlayB: false };
 let maxSteps = 300;
 let stepCount = 0;
 
@@ -45,6 +49,10 @@ async function reset() {
   await rcon('time set midnight');
   await sleep(1000);
   lastHealth = { SelfPlayA: (await readHealth('SelfPlayA')) ?? 20, SelfPlayB: (await readHealth('SelfPlayB')) ?? 20 };
+  lastAttackAt = { SelfPlayA: -1e9, SelfPlayB: -1e9 };
+  lastSwingAt = { SelfPlayA: -1e9, SelfPlayB: -1e9 };
+  recentDamage = { SelfPlayA: 0, SelfPlayB: 0 };
+  attackIssued = { SelfPlayA: false, SelfPlayB: false };
   stepCount = 0;
   return obsFor('SelfPlayA');
 }
@@ -57,15 +65,20 @@ function angleTo(bot, target) {
 }
 function normAngle(a) { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; }
 
+function solidAt(bot, pos) {
+  const block = bot.blockAt(pos);
+  return Boolean(block && block.name !== 'air' && block.boundingBox === 'block');
+}
+
 function obsFor(name) {
   const bot = bots[name];
-  const other = bots[oppName(name)];
   const otherEntity = bot.players?.[oppName(name)]?.entity;
   const p = bot.entity;
-  const result = new Array(24).fill(0);
+  const result = new Array(40).fill(0);
   if (!p) return result;
+  const opp = oppName(name);
   const hp = lastHealth[name] ?? 20;
-  const ohp = lastHealth[oppName(name)] ?? 20;
+  const ohp = lastHealth[opp] ?? 20;
   result[0] = Math.max(0, Math.min(1, hp / 20));
   result[1] = Math.max(0, Math.min(1, ohp / 20));
   if (otherEntity) {
@@ -75,6 +88,11 @@ function obsFor(name) {
     const yaw = angleTo(bot, otherEntity);
     const yawErr = normAngle(yaw - p.yaw);
     const pitchErr = Math.atan2(otherEntity.position.y + 1.6 - (p.position.y + 1.6), Math.max(0.01, dist));
+    const f = { x: -Math.sin(p.yaw), z: -Math.cos(p.yaw) };
+    const r = { x: -f.z, z: f.x };
+    const v = p.velocity ?? { x: 0, y: 0, z: 0 };
+    const ov = otherEntity.velocity ?? { x: 0, y: 0, z: 0 };
+    const now = Date.now();
     result[2] = Math.min(1, dist / 12);
     result[3] = yawErr / Math.PI;
     result[4] = pitchErr / (Math.PI / 2);
@@ -82,25 +100,37 @@ function obsFor(name) {
     result[6] = p.position.z / 12;
     result[7] = Math.max(0, Math.min(1, Math.min(12 - Math.abs(p.position.x), 12 - Math.abs(p.position.z)) / 12));
     result[8] = p.onGround ? 1 : 0;
-    const f = { x: -Math.sin(p.yaw), z: -Math.cos(p.yaw) };
-    const r = { x: -f.z, z: f.x };
-    const v = p.velocity ?? { x: 0, z: 0 };
     result[9] = (v.x * f.x + v.z * f.z) / 0.6;
     result[10] = (v.x * r.x + v.z * r.z) / 0.6;
     result[11] = (v.y ?? 0) / 0.6;
-    result[12] = 0; // attackCooldown is set by the bridge after attacks
+    result[12] = Math.max(0, Math.min(1, (now - lastAttackAt[name]) / 650));
     result[13] = dist <= 3 ? 1 : 0;
-    result[14] = 1;
-    const ov = otherEntity.velocity ?? { x: 0, z: 0 };
+    result[14] = 1; // bridge sees the opponent entity; no occlusion raycast yet
     result[15] = (ov.x * f.x + ov.z * f.z) / 0.6;
     result[16] = (ov.x * r.x + ov.z * r.z) / 0.6;
-    result[17] = dist / 16;
+    result[17] = (ov.y ?? 0) / 0.6;
     result[18] = p.position.y / 100;
     result[19] = otherEntity.position.y / 100;
     result[20] = Math.abs(yawErr) < 0.2 ? 1 : 0;
     result[21] = lastHealth[name] === null ? 0 : 1;
-    result[22] = lastHealth[oppName(name)] === null ? 0 : 1;
-    result[23] = stepCount / maxSteps;
+    result[22] = lastHealth[opp] === null ? 0 : 1;
+    result[23] = Math.max(0, 1 - stepCount / maxSteps);
+    result[24] = recentDamage[name] / 20;
+    result[25] = recentDamage[opp] / 20;
+    result[26] = attackIssued[name] ? 1 : 0;
+    result[27] = Math.min(1, (now - lastSwingAt[name]) / 1000);
+    result[28] = Math.min(1, (now - lastSwingAt[opp]) / 1000);
+    result[29] = solidAt(bot, p.position.offset(f.x * 0.8, 0, f.z * 0.8)) ? 1 : 0;
+    result[30] = solidAt(bot, p.position.offset(-r.x * 0.8, 0, -r.z * 0.8)) ? 1 : 0;
+    result[31] = solidAt(bot, p.position.offset(r.x * 0.8, 0, r.z * 0.8)) ? 1 : 0;
+    result[32] = solidAt(bot, p.position.offset(-f.x * 0.8, 0, -f.z * 0.8)) ? 1 : 0;
+    result[33] = p.onGround ? 1 : 0;
+    result[34] = bot.controlState?.sprint ? 1 : 0;
+    result[35] = String(bot.heldItem?.name ?? '').includes('sword') ? 1 : 0;
+    result[36] = 0; // no shield in snn
+    result[37] = 0; // no armor in snn
+    result[38] = (otherEntity.height ?? 1.8) / 2;
+    result[39] = Math.abs(yawErr) < 0.35 ? 1 : 0;
   }
   return result;
 }
@@ -127,6 +157,9 @@ async function applyAction(name, action) {
   if (attack === 1 && target && bot.entity) {
     const dist = bot.entity.position.distanceTo(target.position);
     if (dist <= 3.0) {
+      lastAttackAt[name] = Date.now();
+      lastSwingAt[name] = Date.now();
+      attackIssued[name] = true;
       try { bot.attack(target); } catch {}
     }
   }
@@ -144,11 +177,17 @@ async function scriptedB() {
   bot.setControlState('right', false);
   bot.setControlState('jump', false);
   bot.setControlState('sprint', dist > 2.2);
-  if (dist <= 2.8) { try { bot.attack(target); } catch {} }
+  if (dist <= 2.8) {
+    lastAttackAt.SelfPlayB = Date.now();
+    lastSwingAt.SelfPlayB = Date.now();
+    attackIssued.SelfPlayB = true;
+    try { bot.attack(target); } catch {}
+  }
 }
 
 async function step(action, actionB = null) {
   stepCount += 1;
+  attackIssued = { SelfPlayA: false, SelfPlayB: false };
   const beforeA = lastHealth.SelfPlayA;
   const beforeB = lastHealth.SelfPlayB;
   await applyAction('SelfPlayA', action);
@@ -159,6 +198,7 @@ async function step(action, actionB = null) {
   lastHealth.SelfPlayB = (await readHealth('SelfPlayB')) ?? lastHealth.SelfPlayB;
   const damageToOpp = Math.max(0, beforeB - lastHealth.SelfPlayB);
   const damageToSelf = Math.max(0, beforeA - lastHealth.SelfPlayA);
+  recentDamage = { SelfPlayA: damageToSelf, SelfPlayB: damageToOpp };
   let reward = damageToOpp - 0.6 * damageToSelf;
   const targetA = bots.SelfPlayA.players?.SelfPlayB?.entity;
   if (action?.[4] === 1 && targetA && bots.SelfPlayA.entity && bots.SelfPlayA.entity.position.distanceTo(targetA.position) <= 3.0) reward += 0.02;

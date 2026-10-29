@@ -619,3 +619,14 @@ snn 骷髅教师改进：无盾时冲刺接近，箭在飞时跳跃 + 侧移。5
   - 对冻结 4096 B：0/3。
 - 结论：当前 24 维观测 + 稀疏伤害奖励 + 1–4k 步 PPO 不足以产出可交付 snn 双人对战策略；保留 `rl/runs/combat-selfplay-snn-pilot/policy.zip` 作为最好 checkpoint，不应作为正式策略交付。
 - 瓶颈：obs 缺攻击冷却/命中/地形、奖励稀疏、300 步上限、单步约 0.3s、无课程/league。
+
+### self-play 观测补全（2026-10-29）
+
+- self-play 观测从 **24 → 40 维**：
+  - 双方 HP、距离、yaw/pitch 误差、位置、边界；
+  - 双方三轴速度（本地前/右/上）；
+  - 攻击冷却、命中/挥击时效、最近受伤；
+  - 前/后/左/右地形阻挡、jumpReady、sprint；
+  - 武器/护甲/盾状态、目标高度、剩余时间。
+- `tools/selfplay-bridge.mjs` 与 `SelfPlayEnv` 均改为 40 维；旧 24 维 self-play checkpoint 不兼容。
+- 40 维 256 步 smoke：2 局 0 胜，最好一局 20 / 2.1 HP；仅验证接口，不是收益结论。
