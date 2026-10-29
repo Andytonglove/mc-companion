@@ -46,8 +46,8 @@ def map_observation(obs40: np.ndarray) -> np.ndarray:
     put('targetCreeper', 0.0)
     put('targetOther', 1.0)  # player target
     put('distance', min(1.0, dist / 16.0))
-    put('targetDx', 0.0)
-    put('targetDz', 0.0)
+    put('targetDx', (dist * np.sin(yaw)) / 16.0)
+    put('targetDz', (dist * np.cos(yaw)) / 16.0)
     put('targetDy', 0.0)
     put('yawError', yaw / np.pi)
     put('pitchError', pitch / (np.pi / 2))
@@ -62,9 +62,9 @@ def map_observation(obs40: np.ndarray) -> np.ndarray:
     put('inAttackRange', o[13])
     put('targetArmorPoints', 0.0)
     put('targetWeaponClass', 2.0 / 2.0)  # sword class
-    put('ageSinceTargetSwing', 1.0)
+    put('ageSinceTargetSwing', o[28])
     put('ageSinceTargetHit', o[28])
-    put('targetAttacksLast2s', 0.0)
+    put('targetAttacksLast2s', 1.0 if o[28] < 0.5 else 0.0)
     put('recentSelfDamage', o[24])
     put('recentTargetDamage', o[25])
     put('projectileAge', 1.0)
@@ -100,8 +100,10 @@ class SelfPlayUnifiedEnv(SelfPlayEnv):
 
     def reset(self, **kwargs):
         obs, info = super().reset(**kwargs)
+        self.last_raw = obs.copy()
         return map_observation(obs), info
 
     def step(self, action):
         obs, reward, term, trunc, info = super().step(action)
+        self.last_raw = obs.copy()
         return map_observation(obs), reward, term, trunc, info

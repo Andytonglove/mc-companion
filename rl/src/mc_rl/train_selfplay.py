@@ -12,6 +12,7 @@ from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 
 from .selfplay_env import SelfPlayEnv
+from .selfplay_unified_env import SelfPlayUnifiedEnv
 
 
 def parse_args():
@@ -21,6 +22,7 @@ def parse_args():
     p.add_argument("--eval-episodes", type=int, default=10)
     p.add_argument("--opponent", default=None, help="frozen PPO opponent; omit for scripted aggressive B")
     p.add_argument("--env-ports", default="8899", help="comma-separated self-play bridge ports")
+    p.add_argument("--obs92", action="store_true", help="use the unified 92-dim observation adapter")
     p.add_argument("--init", default=None, help="checkpoint to warm-start PPO (curriculum)")
     p.add_argument("--bc-init", default=None, help="BC .pt to copy into the PPO actor")
     return p.parse_args()
@@ -31,8 +33,9 @@ def main():
     run_dir = Path(args.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     ports = [int(p) for p in args.env_ports.split(',') if p.strip()]
+    cls = SelfPlayUnifiedEnv if args.obs92 else SelfPlayEnv
     def _make(port):
-        return Monitor(SelfPlayEnv(port=port, opponent_path=args.opponent))
+        return Monitor(cls(port=port, opponent_path=args.opponent))
     env = DummyVecEnv([partial(_make, p) for p in ports]) if len(ports) == 1 else SubprocVecEnv([partial(_make, p) for p in ports], start_method='spawn')
     if args.init:
         model = PPO.load(args.init, env=env, device="cpu")
@@ -54,7 +57,7 @@ def main():
     model.save(run_dir / "final.zip")
     env.close()
 
-    eval_env = Monitor(SelfPlayEnv(opponent_path=args.opponent))
+    eval_env = Monitor((SelfPlayUnifiedEnv if args.obs92 else SelfPlayEnv)(opponent_path=args.opponent))
     wins = 0
     rows = []
     for i in range(args.eval_episodes):

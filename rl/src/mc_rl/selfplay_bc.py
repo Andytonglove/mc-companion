@@ -10,6 +10,7 @@ from torch import nn
 
 from .env import ACTION_NVEC_COMBAT
 from .selfplay_env import SelfPlayEnv
+from .selfplay_unified_env import SelfPlayUnifiedEnv
 
 N_HEADS = len(ACTION_NVEC_COMBAT)
 
@@ -28,9 +29,9 @@ def teacher_action(obs: np.ndarray) -> np.ndarray:
 
 
 class Policy(nn.Module):
-    def __init__(self):
+    def __init__(self, obs_dim: int = 40):
         super().__init__()
-        self.body = nn.Sequential(nn.Linear(40, 128), nn.ReLU(), nn.Linear(128, 128), nn.ReLU())
+        self.body = nn.Sequential(nn.Linear(obs_dim, 128), nn.ReLU(), nn.Linear(128, 128), nn.ReLU())
         self.heads = nn.ModuleList([nn.Linear(128, n) for n in ACTION_NVEC_COMBAT])
 
     def forward(self, x):
@@ -43,17 +44,17 @@ class Policy(nn.Module):
         return np.array([int(torch.argmax(x, dim=-1).item()) for x in logits], dtype=np.int64)
 
 
-def collect(episodes: int, ports: list[int]):
+def collect(episodes: int, ports: list[int], obs92: bool = False):
     obs_rows = []
     act_rows = []
     wins = 0
     for i in range(episodes):
-        env = SelfPlayEnv(port=ports[i % len(ports)])
+        env = SelfPlayUnifiedEnv(port=ports[i % len(ports)]) if obs92 else SelfPlayEnv(port=ports[i % len(ports)])
         obs, info = env.reset(seed=10000 + i)
         done = False
         steps = 0
         while not done and steps < 40:
-            action = teacher_action(obs)
+            action = teacher_action(env.last_raw if obs92 else obs)
             obs_rows.append(obs.copy())
             act_rows.append(action.copy())
             obs, _, done, trunc, info = env.step(action)
@@ -73,13 +74,14 @@ def main():
     p.add_argument('--run-dir', default='runs/selfplay-bc-passive6')
     p.add_argument('--epochs', type=int, default=100)
     p.add_argument('--eval', type=int, default=10)
+    p.add_argument('--obs92', action='store_true')
     args = p.parse_args()
     run_dir = Path(args.run_dir); run_dir.mkdir(parents=True, exist_ok=True)
     ports = [int(x) for x in args.ports.split(',')]
-    obs, actions, wins = collect(args.episodes, ports)
+    obs, actions, wins = collect(args.episodes, ports, args.obs92)
     np.savez_compressed(run_dir / 'dataset.npz', observations=obs, actions=actions)
     print('dataset', obs.shape, 'teacher wins', wins, '/', args.episodes)
-    model = Policy()
+    model = Policy(obs_dim=92 if args.obs92 else 40)
     opt = torch.optim.Adam(model.parameters(), lr=1e-3)
     x = torch.as_tensor(obs)
     ys = [torch.as_tensor(actions[:, i]) for i in range(N_HEADS)]
@@ -94,7 +96,7 @@ def main():
     eval_wins = 0
     rows = []
     for i in range(args.eval):
-        env = SelfPlayEnv(port=ports[i % len(ports)])
+        env = SelfPlayUnifiedEnv(port=ports[i % len(ports)]) if args.obs92 else SelfPlayEnv(port=ports[i % len(ports)])
         o, info = env.reset(seed=20000 + i)
         done = False; n = 0
         while not done and n < 200:
