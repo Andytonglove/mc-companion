@@ -22,6 +22,7 @@ def parse_args():
     p.add_argument("--opponent", default=None, help="frozen PPO opponent; omit for scripted aggressive B")
     p.add_argument("--env-ports", default="8899", help="comma-separated self-play bridge ports")
     p.add_argument("--init", default=None, help="checkpoint to warm-start PPO (curriculum)")
+    p.add_argument("--bc-init", default=None, help="BC .pt to copy into the PPO actor")
     return p.parse_args()
 
 
@@ -37,7 +38,17 @@ def main():
         model = PPO.load(args.init, env=env, device="cpu")
         print(f'warm-started from {args.init}', flush=True)
     else:
-        model = PPO("MlpPolicy", env, n_steps=128, batch_size=64, n_epochs=5, learning_rate=0.0003, verbose=1)
+        model = PPO("MlpPolicy", env, n_steps=128, batch_size=64, n_epochs=5, learning_rate=0.0003, policy_kwargs={"net_arch": [128, 128]}, verbose=1)
+    if args.bc_init:
+        import torch
+        sd = torch.load(args.bc_init, map_location="cpu")
+        pn = model.policy.mlp_extractor.policy_net
+        pn[0].weight.data.copy_(sd["body.0.weight"]); pn[0].bias.data.copy_(sd["body.0.bias"])
+        pn[2].weight.data.copy_(sd["body.2.weight"]); pn[2].bias.data.copy_(sd["body.2.bias"])
+        w = torch.cat([sd[f"heads.{i}.weight"] for i in range(9)], dim=0)
+        b = torch.cat([sd[f"heads.{i}.bias"] for i in range(9)], dim=0)
+        model.policy.action_net.weight.data.copy_(w); model.policy.action_net.bias.data.copy_(b)
+        print(f'BC warm-started from {args.bc_init}', flush=True)
     checkpoint = CheckpointCallback(save_freq=256, save_path=str(run_dir), name_prefix='ckpt')
     model.learn(total_timesteps=args.timesteps, callback=checkpoint)
     model.save(run_dir / "final.zip")
@@ -59,7 +70,7 @@ def main():
             steps += 1
         hp = float(obs[0]) * 20 if len(obs) else 0.0
         opp = float(obs[1]) * 20 if len(obs) else 0.0
-        wins += int(hp > 0 and opp <= 0)
+        wins += int(bool(info.get('bDied', False)))
         rows.append((round(hp, 1), round(opp, 1), steps, round(total, 1)))
     eval_env.close()
     print("eval", rows, "wins", wins)

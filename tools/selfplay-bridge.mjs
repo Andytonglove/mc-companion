@@ -188,7 +188,10 @@ async function scriptedB() {
   try { await bot.lookAt(target.position.offset(0, 1.6, 0), true); } catch {}
   bot.setControlState('forward', dist > 1.8);
   bot.setControlState('sprint', dist > 2.2);
-  if (B_MODE === 'walk') return;
+  if (B_MODE === 'walk') {
+    if (dist <= 1.8) bot.setControlState('left', true);
+    return;
+  }
   if (dist <= 2.8) {
     lastAttackAt.SelfPlayB = Date.now();
     lastSwingAt.SelfPlayB = Date.now();
@@ -225,7 +228,7 @@ async function step(action, actionB = null) {
   if (aDied) { reward -= 5; done = true; }
   if (bDied) { reward += 10; done = true; }
   if (stepCount >= maxSteps) done = true;
-  return { obs: obsFor('SelfPlayA'), reward, done, info: { selfHealth: lastHealth.SelfPlayA, oppHealth: lastHealth.SelfPlayB, step: stepCount } };
+  return { obs: obsFor('SelfPlayA'), reward, done, info: { selfHealth: lastHealth.SelfPlayA, oppHealth: lastHealth.SelfPlayB, step: stepCount, aDied, bDied } };
 }
 
 const server = net.createServer((socket) => {
