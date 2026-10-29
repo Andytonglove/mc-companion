@@ -223,8 +223,8 @@ async function step(action, actionB = null) {
   const targetA = bots.SelfPlayA.players?.SelfPlayB?.entity;
   if (action?.[4] === 1 && targetA && bots.SelfPlayA.entity && bots.SelfPlayA.entity.position.distanceTo(targetA.position) <= 3.0) reward += 0.2;
   let done = false;
-  const aDied = beforeA <= 0 || (beforeA < 15 && lastHealth.SelfPlayA > beforeA + 5);
-  const bDied = beforeB <= 0 || (beforeB < 15 && lastHealth.SelfPlayB > beforeB + 5);
+  const aDied = beforeA <= 0 || lastHealth.SelfPlayA <= 0 || (beforeA < 15 && lastHealth.SelfPlayA > beforeA + 5);
+  const bDied = beforeB <= 0 || lastHealth.SelfPlayB <= 0 || (beforeB < 15 && lastHealth.SelfPlayB > beforeB + 5);
   if (aDied) { reward -= 5; done = true; }
   if (bDied) { reward += 10; done = true; }
   if (stepCount >= maxSteps) done = true;
