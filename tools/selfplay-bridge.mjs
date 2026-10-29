@@ -8,6 +8,8 @@ import { rconCommand, readRconPasswordFromProperties } from './rcon.mjs';
 const PORT = Number(process.env.SP_SERVER_PORT ?? 25567);
 const RCON = { host: '127.0.0.1', port: Number(process.env.SP_RCON_PORT ?? 25576), password: readRconPasswordFromProperties('.server-rl/server.properties') };
 const TCP_PORT = Number(process.env.SP_TCP_PORT ?? 8899);
+const B_MODE = process.env.SP_B_MODE ?? 'full';
+const B_START_HEALTH = Number(process.env.SP_B_HEALTH ?? 20);
 const rcon = (command) => rconCommand({ ...RCON, command });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const names = ['SelfPlayA', 'SelfPlayB'];
@@ -47,6 +49,7 @@ async function reset() {
   await rcon('tp SelfPlayA -3 80 0');
   await rcon('tp SelfPlayB 3 80 0');
   await rcon('time set midnight');
+  if (B_START_HEALTH < 20) await rcon(`damage SelfPlayB ${20 - B_START_HEALTH} minecraft:generic`);
   await sleep(1000);
   lastHealth = { SelfPlayA: (await readHealth('SelfPlayA')) ?? 20, SelfPlayB: (await readHealth('SelfPlayB')) ?? 20 };
   lastAttackAt = { SelfPlayA: -1e9, SelfPlayB: -1e9 };
@@ -169,14 +172,18 @@ async function scriptedB() {
   const bot = bots.SelfPlayB;
   const target = bot.players?.SelfPlayA?.entity;
   if (!bot.entity || !target) return;
-  const dist = bot.entity.position.distanceTo(target.position);
-  try { await bot.lookAt(target.position.offset(0, 1.6, 0), true); } catch {}
-  bot.setControlState('forward', dist > 1.8);
+  bot.setControlState('forward', false);
   bot.setControlState('back', false);
   bot.setControlState('left', false);
   bot.setControlState('right', false);
   bot.setControlState('jump', false);
+  bot.setControlState('sprint', false);
+  if (B_MODE === 'passive') return;
+  const dist = bot.entity.position.distanceTo(target.position);
+  try { await bot.lookAt(target.position.offset(0, 1.6, 0), true); } catch {}
+  bot.setControlState('forward', dist > 1.8);
   bot.setControlState('sprint', dist > 2.2);
+  if (B_MODE === 'walk') return;
   if (dist <= 2.8) {
     lastAttackAt.SelfPlayB = Date.now();
     lastSwingAt.SelfPlayB = Date.now();
@@ -190,6 +197,8 @@ async function step(action, actionB = null) {
   attackIssued = { SelfPlayA: false, SelfPlayB: false };
   const beforeA = lastHealth.SelfPlayA;
   const beforeB = lastHealth.SelfPlayB;
+  const targetBefore = bots.SelfPlayA.players?.SelfPlayB?.entity;
+  const distBefore = targetBefore && bots.SelfPlayA.entity ? bots.SelfPlayA.entity.position.distanceTo(targetBefore.position) : 0;
   await applyAction('SelfPlayA', action);
   if (actionB) await applyAction('SelfPlayB', actionB);
   else await scriptedB();
@@ -200,8 +209,11 @@ async function step(action, actionB = null) {
   const damageToSelf = Math.max(0, beforeA - lastHealth.SelfPlayA);
   recentDamage = { SelfPlayA: damageToSelf, SelfPlayB: damageToOpp };
   let reward = damageToOpp - 0.6 * damageToSelf;
+  const targetAfter = bots.SelfPlayA.players?.SelfPlayB?.entity;
+  const distAfter = targetAfter && bots.SelfPlayA.entity ? bots.SelfPlayA.entity.position.distanceTo(targetAfter.position) : distBefore;
+  reward += 0.05 * Math.max(-1, Math.min(1, distBefore - distAfter));
   const targetA = bots.SelfPlayA.players?.SelfPlayB?.entity;
-  if (action?.[4] === 1 && targetA && bots.SelfPlayA.entity && bots.SelfPlayA.entity.position.distanceTo(targetA.position) <= 3.0) reward += 0.02;
+  if (action?.[4] === 1 && targetA && bots.SelfPlayA.entity && bots.SelfPlayA.entity.position.distanceTo(targetA.position) <= 3.0) reward += 0.2;
   let done = false;
   if (lastHealth.SelfPlayA <= 0) { reward -= 5; done = true; }
   if (lastHealth.SelfPlayB <= 0) { reward += 10; done = true; }

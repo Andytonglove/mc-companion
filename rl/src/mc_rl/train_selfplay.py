@@ -21,6 +21,7 @@ def parse_args():
     p.add_argument("--eval-episodes", type=int, default=10)
     p.add_argument("--opponent", default=None, help="frozen PPO opponent; omit for scripted aggressive B")
     p.add_argument("--env-ports", default="8899", help="comma-separated self-play bridge ports")
+    p.add_argument("--init", default=None, help="checkpoint to warm-start PPO (curriculum)")
     return p.parse_args()
 
 
@@ -32,7 +33,11 @@ def main():
     def _make(port):
         return Monitor(SelfPlayEnv(port=port, opponent_path=args.opponent))
     env = DummyVecEnv([partial(_make, p) for p in ports]) if len(ports) == 1 else SubprocVecEnv([partial(_make, p) for p in ports], start_method='spawn')
-    model = PPO("MlpPolicy", env, n_steps=128, batch_size=64, n_epochs=5, learning_rate=0.0003, verbose=1)
+    if args.init:
+        model = PPO.load(args.init, env=env, device="cpu")
+        print(f'warm-started from {args.init}', flush=True)
+    else:
+        model = PPO("MlpPolicy", env, n_steps=128, batch_size=64, n_epochs=5, learning_rate=0.0003, verbose=1)
     checkpoint = CheckpointCallback(save_freq=256, save_path=str(run_dir), name_prefix='ckpt')
     model.learn(total_timesteps=args.timesteps, callback=checkpoint)
     model.save(run_dir / "final.zip")
