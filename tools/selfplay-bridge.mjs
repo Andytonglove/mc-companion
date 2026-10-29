@@ -5,9 +5,9 @@ import net from 'node:net';
 import mineflayer from '../executor/node_modules/mineflayer/index.js';
 import { rconCommand, readRconPasswordFromProperties } from './rcon.mjs';
 
-const PORT = 25567;
-const RCON = { host: '127.0.0.1', port: 25576, password: readRconPasswordFromProperties('.server-rl/server.properties') };
-const TCP_PORT = 8899;
+const PORT = Number(process.env.SP_SERVER_PORT ?? 25567);
+const RCON = { host: '127.0.0.1', port: Number(process.env.SP_RCON_PORT ?? 25576), password: readRconPasswordFromProperties('.server-rl/server.properties') };
+const TCP_PORT = Number(process.env.SP_TCP_PORT ?? 8899);
 const rcon = (command) => rconCommand({ ...RCON, command });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const names = ['SelfPlayA', 'SelfPlayB'];

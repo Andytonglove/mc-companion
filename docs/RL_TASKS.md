@@ -630,3 +630,10 @@ snn 骷髅教师改进：无盾时冲刺接近，箭在飞时跳跃 + 侧移。5
   - 武器/护甲/盾状态、目标高度、剩余时间。
 - `tools/selfplay-bridge.mjs` 与 `SelfPlayEnv` 均改为 40 维；旧 24 维 self-play checkpoint 不兼容。
 - 40 维 256 步 smoke：2 局 0 胜，最好一局 20 / 2.1 HP；仅验证接口，不是收益结论。
+
+### self-play 双环境并行（2026-10-29）
+
+- `selfplay-bridge` 支持 `SP_SERVER_PORT` / `SP_RCON_PORT` / `SP_TCP_PORT`；
+- 第二套：25568 / 25577 / 8899 之外再起 8900；
+- `train_selfplay --env-ports 8899,8900` 使用 `SubprocVecEnv`，实测 **5 fps**（单环境约 1 fps）。
+- 40 维、2 环境、4096 步：评估 **0/3，三局均 20/20**，策略塌成不交战；加速有效，但训练仍未产生有效攻击/击杀。

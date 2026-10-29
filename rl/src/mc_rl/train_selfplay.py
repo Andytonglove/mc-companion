@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import argparse
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import CheckpointCallback
 from stable_baselines3.common.monitor import Monitor
+from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 
 from .selfplay_env import SelfPlayEnv
 
@@ -18,6 +20,7 @@ def parse_args():
     p.add_argument("--timesteps", type=int, default=2048)
     p.add_argument("--eval-episodes", type=int, default=10)
     p.add_argument("--opponent", default=None, help="frozen PPO opponent; omit for scripted aggressive B")
+    p.add_argument("--env-ports", default="8899", help="comma-separated self-play bridge ports")
     return p.parse_args()
 
 
@@ -25,7 +28,10 @@ def main():
     args = parse_args()
     run_dir = Path(args.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
-    env = Monitor(SelfPlayEnv(opponent_path=args.opponent))
+    ports = [int(p) for p in args.env_ports.split(',') if p.strip()]
+    def _make(port):
+        return Monitor(SelfPlayEnv(port=port, opponent_path=args.opponent))
+    env = DummyVecEnv([partial(_make, p) for p in ports]) if len(ports) == 1 else SubprocVecEnv([partial(_make, p) for p in ports], start_method='spawn')
     model = PPO("MlpPolicy", env, n_steps=128, batch_size=64, n_epochs=5, learning_rate=0.0003, verbose=1)
     checkpoint = CheckpointCallback(save_freq=256, save_path=str(run_dir), name_prefix='ckpt')
     model.learn(total_timesteps=args.timesteps, callback=checkpoint)
