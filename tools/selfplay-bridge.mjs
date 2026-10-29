@@ -49,8 +49,13 @@ async function reset() {
   await rcon('tp SelfPlayA -3 80 0');
   await rcon('tp SelfPlayB 3 80 0');
   await rcon('time set midnight');
+  await sleep(300);
   if (B_START_HEALTH < 20) await rcon(`damage SelfPlayB ${20 - B_START_HEALTH} minecraft:generic`);
-  await sleep(1000);
+  await sleep(300);
+  for (const name of names) {
+    const target = bots[name].players?.[oppName(name)]?.entity;
+    if (target && bots[name].entity) { try { await bots[name].lookAt(target.position.offset(0, 1.6, 0), true); } catch {} }
+  }
   lastHealth = { SelfPlayA: (await readHealth('SelfPlayA')) ?? 20, SelfPlayB: (await readHealth('SelfPlayB')) ?? 20 };
   lastAttackAt = { SelfPlayA: -1e9, SelfPlayB: -1e9 };
   lastSwingAt = { SelfPlayA: -1e9, SelfPlayB: -1e9 };
@@ -215,8 +220,10 @@ async function step(action, actionB = null) {
   const targetA = bots.SelfPlayA.players?.SelfPlayB?.entity;
   if (action?.[4] === 1 && targetA && bots.SelfPlayA.entity && bots.SelfPlayA.entity.position.distanceTo(targetA.position) <= 3.0) reward += 0.2;
   let done = false;
-  if (lastHealth.SelfPlayA <= 0) { reward -= 5; done = true; }
-  if (lastHealth.SelfPlayB <= 0) { reward += 10; done = true; }
+  const aDied = beforeA <= 0 || (beforeA < 15 && lastHealth.SelfPlayA > beforeA + 5);
+  const bDied = beforeB <= 0 || (beforeB < 15 && lastHealth.SelfPlayB > beforeB + 5);
+  if (aDied) { reward -= 5; done = true; }
+  if (bDied) { reward += 10; done = true; }
   if (stepCount >= maxSteps) done = true;
   return { obs: obsFor('SelfPlayA'), reward, done, info: { selfHealth: lastHealth.SelfPlayA, oppHealth: lastHealth.SelfPlayB, step: stepCount } };
 }
