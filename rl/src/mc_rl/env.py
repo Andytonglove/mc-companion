@@ -131,7 +131,7 @@ FEATURE_NAMES: tuple[str, ...] = (
 )
 
 COMBAT_OBSERVATION_SIZE = 92
-COMBAT_OPPONENTS: tuple[str, ...] = ("zombie", "skeleton", "creeper", "spider")
+COMBAT_OPPONENTS: tuple[str, ...] = ("zombie", "skeleton", "creeper", "spider", "cow")
 COMBAT_WEAPONS: tuple[str, ...] = ("iron_sword", "iron_axe", "fist")
 COMBAT_ARMORS: tuple[str, ...] = ("iron_chestplate", "none")
 DEFAULT_COMBAT_LOADOUT = {"weapon": "iron_sword", "shield": True, "armor": "iron_chestplate"}

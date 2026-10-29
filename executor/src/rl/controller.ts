@@ -124,6 +124,7 @@ export const RL_COMBAT_STATS: Record<
   skeleton: { maxHealth: 20, armorPoints: 0, weaponClass: 2, height: 1.99, cooldownTicks: 30, equipment: ['bow'] },
   creeper: { maxHealth: 20, armorPoints: 0, weaponClass: 0, height: 1.7, cooldownTicks: 30, equipment: [] },
   spider: { maxHealth: 16, armorPoints: 0, weaponClass: 1, height: 0.9, cooldownTicks: 20, equipment: [] },
+  cow: { maxHealth: 10, armorPoints: 0, weaponClass: 0, height: 1.4, cooldownTicks: 40, equipment: [] },
 };
 
 /** Player kit stats used only to estimate damage; the live inventory is visible. */

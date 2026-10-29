@@ -45,7 +45,7 @@ export interface RlControllerPort {
     seed?: number;
     stage?: 'stationary' | 'pursuit';
     task?: 'duel' | 'navigate' | 'combat';
-    opponent?: 'zombie' | 'skeleton' | 'creeper' | 'spider';
+    opponent?: 'zombie' | 'skeleton' | 'creeper' | 'spider' | 'cow';
     loadout?: { weapon: 'iron_sword' | 'iron_axe' | 'fist'; shield: boolean; armor: 'iron_chestplate' | 'none' };
     clientId: string;
   }): Promise<RlResetResponse>;
