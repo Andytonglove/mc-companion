@@ -654,3 +654,13 @@ snn 骷髅教师改进：无盾时冲刺接近，箭在飞时跳跃 + 侧移。5
 - 课程：B passive、6 HP；脚本教师 100/100 击杀。
 - 用教师示范训 MLP BC（40 维、9 头）：**10/10 击杀**，约 4 步/局。
 - 说明：这是课程第一阶段的 BC 先验，不是 full-B self-play 的最终策略；下一步用 BC 热启动 PPO，再升 walk/full。
+
+### self-play BC→PPO full 20HP 结果（2026-10-29）
+
+- 40 维 self-play、9 头、BC 先验 + PPO 1024 步；
+- passive 6HP：5/5 胜；
+- walk 20HP：5/5 胜；
+- **full 20HP aggressive B：20 局 15 胜、5 死**，多数 8–15 步结束，A 常剩 2 HP；
+- 评估修复：用 `bDied` 判定，不再依赖 B 重生后的 HP；
+- 产物：`rl/runs/combat-selfplay-full20-bcppo/policy.zip`。
+- 注意：这是 40 维 self-play 单侧策略，尚未与 92 维 mob 策略统一。
