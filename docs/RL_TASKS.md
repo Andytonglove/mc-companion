@@ -717,3 +717,10 @@ snn 骷髅教师改进：无盾时冲刺接近，箭在飞时跳跃 + 侧移。5
 - 教师：骷髅示范 + 92 维 PvP DAgger；
 - 蒸馏 loss 2.49，四项评估 **zombie 0、skeleton 0、cow 0、player 0（各 10 局）**；
 - 教师本身正向（PvP 7/10、骷髅 5/5），失败点在共享表示/蒸馏，而非环境或数据缺失。
+
+### typed 诊断（2026-10-30）
+
+- 训练集精度：mob head **88.4%**、PvP head **100%** → 不是欠拟合；
+- 发现 `TypedCombatEnv` 类型向量在 `__init__` 时 `self.opponent` 仍为 None，全部编码成 **unknown**；
+- 已改为 reset 后编码；修复后 skeleton/zombie/cow 类型索引正确（5/2/37）；
+- 修复后 shared-trunk 仍四项 0/5，说明还剩**真实环境动作/分布对齐**问题，不是 type 字段缺失。

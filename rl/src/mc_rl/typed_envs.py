@@ -13,7 +13,7 @@ from .selfplay_env import SelfPlayEnv
 class TypedCombatEnv(MaskedCombatEnv):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._type = type_vector(self.opponent)
+        self._type = np.zeros(VECTOR_SIZE, dtype=np.float32)
         self.observation_space = spaces.Box(-np.inf, np.inf, (92 + VECTOR_SIZE,), dtype=np.float32)
 
     def _augment(self, obs):
@@ -21,6 +21,7 @@ class TypedCombatEnv(MaskedCombatEnv):
 
     def reset(self, **kwargs):
         obs, info = super().reset(**kwargs)
+        self._type = type_vector(self.opponent)
         return self._augment(obs), info
 
     def step(self, action):
