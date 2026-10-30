@@ -776,3 +776,11 @@ snn 骷髅教师改进：无盾时冲刺接近，箭在飞时跳跃 + 侧移。5
 - SB3 PPO 从 BC 权重初始化，8k 步，单实例约 27 分钟；
 - 固定种子：**0/5**，目标剩 14–20 HP，比 BC 的 2/5 回退；
 - 结论：当前 PPO 微调破坏 BC 先验，需 KL/BC 正则或冻结部分网络，而不是直接 PPO。
+
+### 旧配方在 170 维复现成功（2026-10-31）
+
+- 规则教师 100 局 **97 胜**，3432 条 episode 数据；
+- **170 维 RNN BC**：joint 0.583，固定种子 **4/5**；
+- **RNN BC → RecurrentPPO 8k**（正确旧配方，非 MLP BC→PPO）：固定种子 **5/5**，全部击杀；
+- 关键修正：RNN BC 的 `Box(-1,1)` 观测空间必须与 typed env 对齐。
+- 产物：`rl/runs/typed-rnn-bc/rnn_bc.zip`、`rl/runs/typed-rnn-ppo-8000/policy.zip`。

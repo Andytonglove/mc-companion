@@ -14,7 +14,7 @@ class TypedCombatEnv(MaskedCombatEnv):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._type = np.zeros(VECTOR_SIZE, dtype=np.float32)
-        self.observation_space = spaces.Box(-np.inf, np.inf, (92 + VECTOR_SIZE,), dtype=np.float32)
+        self.observation_space = spaces.Box(-1.0, 1.0, (92 + VECTOR_SIZE,), dtype=np.float32)
 
     def _augment(self, obs):
         return np.concatenate([np.asarray(obs, dtype=np.float32), self._type]).astype(np.float32)
@@ -33,7 +33,7 @@ class TypedSelfPlayEnv(SelfPlayUnifiedEnv):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._type = type_vector("player")
-        self.observation_space = spaces.Box(-np.inf, np.inf, (92 + VECTOR_SIZE,), dtype=np.float32)
+        self.observation_space = spaces.Box(-1.0, 1.0, (92 + VECTOR_SIZE,), dtype=np.float32)
 
     def _augment(self, obs):
         return np.concatenate([np.asarray(obs, dtype=np.float32), self._type]).astype(np.float32)
