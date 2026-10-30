@@ -1,0 +1,342 @@
+# mc-companion typed combat：最佳方案与从零复现
+
+> 更新时间：2026-10-31
+> 适用：Minecraft 1.21.6 隔离训练服 + 2-tick combat + 170 维 typed observation
+> 当前已验证：骷髅固定种子 40001–40005 **5/5**
+
+## 1. 目标与现状
+
+### 总目标
+
+训练一个 policy，同时支持：
+
+- 打原版 mob（僵尸、骷髅、牛等）；
+- 和玩家（bot）对战。
+
+### 当前已验证的最佳结果
+
+| 方案 | 结果 | 说明 |
+|---|---|---|
+| 规则教师（typed 环境） | 97/100 | 教师上界，不是学习策略 |
+| 170 维 RNN BC | 4/5 | 固定种子 40001–40005 |
+| **RNN BC → RecurrentPPO 8k** | **5/5** | 当前最佳 typed mob 策略 |
+| 旧 92 维 RNN 骷髅 | 84/100 | 旧配方，不是 170 typed |
+| 旧 4-tick 僵尸 | 20/20 | 旧配方 |
+| 92 维 PvP DAgger | 7/10 full20 | 玩家侧，独立模型 |
+
+注意：5/5 是固定 5 个种子的结果，不等价于 100 局统计；扩种子集前不要宣称稳定 100%。
+
+## 2. 最佳方案一句话
+
+> **规则教师采 100 局 episode 数据 → 170 维 RNN BC（MlpLstmPolicy）→ RecurrentPPO warm-start → 8k PPO 微调 → 固定种子评估。**
+
+不是：
+
+- 从零 PPO；
+- MLP BC 直接拷进 PPO；
+- 单一 MLP 混训 mob/玩家；
+- 用 obs 的 index 1 当目标血量。
+
+## 3. 环境与观测
+
+### 动作
+
+- 9 个动作头：forward、strafe、yaw、pitch、attack、shield、jump、sprint、use；
+- 2-tick 控制；
+- `MaskedCombatEnv` 负责明显非法动作的 mask。
+
+### 观测（170 维）
+
+```text
+92 维 combat 特征
++ 64 维实体类型 one-hot
++ 14 维 entity traits
+= 170 维
+```
+
+实现位置：
+
+- `rl/src/mc_rl/entity_types.py`
+  - 64 类：hostile / passive / player / unknown；
+  - 14 traits：max_hp、armor、damage、range、speed、height、width、ranged、explosive、flying、undead、arthropod、illager、passive。
+- `rl/src/mc_rl/typed_envs.py`
+  - `TypedCombatEnv`：92 + 78；
+  - `TypedSelfPlayEnv`：同样 170；
+  - observation_space 必须是 `Box(-1,1,(170,),float32)`。
+
+### 关键修复：类型向量必须在 reset 后编码
+
+错误写法：
+
+```python
+self._type = type_vector(self.opponent)  # __init__ 时 opponent 仍是 None
+```
+
+正确写法：
+
+```python
+def reset(self, **kwargs):
+    obs, info = super().reset(**kwargs)
+    self._type = type_vector(self.opponent)  # reset 后才是实际对手
+    return self._augment(obs), info
+```
+
+否则所有 mob 都会被编码成 `unknown`，评估会莫名其妙全 0。
+
+## 4. 数据采集
+
+### 教师
+
+优先使用脚本规则教师：
+
+```python
+from mc_rl.imitation import _combat_teacher_action
+action = _combat_teacher_action(obs[:92], "skeleton")
+```
+
+规则教师在 typed 环境固定种子可到 5/5，100 局约 97 胜。
+
+### 采集规模
+
+- 至少 **100 局**；
+- 每局最多 100 步；
+- 保存 `episodeIds`，不能只存扁平 transitions。
+
+### 采集命令
+
+```bash
+cd rl
+MPLCONFIGDIR=$PWD/runs/mpl-cache \
+.venv/bin/python -B -m mc_rl.collect_typed_rnn_bc
+```
+
+输出：
+
+```text
+runs/typed-rnn-demos/demonstrations.npz
+  observations: (N, 170) float32
+  actions:      (N, 9) int64
+  episodeIds:   (N,)
+```
+
+当前产出：100 局、约 3432 条，教师 97/100。
+
+## 5. RNN BC（关键步骤）
+
+### 为什么不是 MLP BC
+
+`rnn_bc.py` 明确说明：
+
+> RecurrentPPO cannot warm-start from the MLP BC container：actor 是 LSTM → MLP → action head。
+
+旧配方是：
+
+```text
+episode 序列 → 训练 MlpLstmPolicy 的 actor → 导出 RecurrentPPO → PPO 微调
+```
+
+不是：
+
+```text
+MLP BC 权重 → 硬拷进 PPO
+```
+
+### 实现
+
+- 复制 `rnn_bc.py` 为 `rnn_bc_typed.py`；
+- `OBS_SIZE = 170`；
+- 使用 `ACTION_NVEC_COMBAT`；
+- 按 `episodeIds` 切 episode；
+- 训练 `RecurrentPPO("MlpLstmPolicy", dummy_env)` 的 actor；
+- 保存 `rnn_bc.zip`。
+
+### 命令
+
+```bash
+cd rl
+MPLCONFIGDIR=$PWD/runs/mpl-cache \
+.venv/bin/python -B -m mc_rl.rnn_bc_typed \
+  --dataset runs/typed-rnn-demos/demonstrations.npz \
+  --run-dir runs/typed-rnn-bc \
+  --epochs 30
+```
+
+参考结果：
+
+```text
+epochs=30, transitions=3432, joint≈0.583
+```
+
+固定种子评估：**4/5**。
+
+## 6. PPO warm-start（正确方式）
+
+### 加载方式
+
+必须让 BC 与环境的观测空间一致：
+
+```python
+model = RecurrentPPO.load("runs/typed-rnn-bc/rnn_bc.zip", device="cpu")
+model.set_env(env)  # env.observation_space = Box(-1,1,(170,),float32)
+```
+
+如果 env 是 `Box(-inf,inf)`，会报：
+
+```text
+Observation spaces do not match: Box(-1,1,(170,)) != Box(-inf,inf,(170,))
+```
+
+修复：`TypedCombatEnv` / `TypedSelfPlayEnv` 的 observation_space 统一为 `Box(-1,1, (170,), float32)`。
+
+### 训练命令
+
+```bash
+cd rl
+MPLCONFIGDIR=$PWD/runs/mpl-cache \
+.venv/bin/python -B -m mc_rl.train_typed_rnn_init \
+  --timesteps 8000
+```
+
+实现文件：`rl/src/mc_rl/train_typed_rnn_init.py`
+
+关键超参：
+
+```text
+RecurrentPPO / MlpLstmPolicy
+learning_rate = 1e-4
+n_steps = 128（默认）
+batch_size = 64
+n_epochs = 5
+lstm_hidden = 64
+total_timesteps = 8000
+```
+
+### 当前结果
+
+固定种子 40001–40005：
+
+```text
+40001  target 0  self 16  kill
+40002  target 0  self 15  kill
+40003  target 0  self 16  kill
+40004  target 0  self 13  kill
+40005  target 0  self 16  kill
+wins 5/5
+```
+
+产物：
+
+```text
+rl/runs/typed-rnn-bc/rnn_bc.zip
+rl/runs/typed-rnn-ppo-8000/policy.zip
+```
+
+## 7. 评估口径（必须固定）
+
+### 固定种子
+
+```text
+40001, 40002, 40003, 40004, 40005
+```
+
+### 正确字段
+
+mob：
+
+```python
+killed = (
+    info.get("reason") == "kill"
+    or info.get("killConfirmed")
+    or info.get("targetHealth", 20) <= 0
+)
+```
+
+玩家：
+
+```python
+killed = bool(info.get("bDied")) or info.get("oppHealth", 20) <= 0
+```
+
+### 不要用
+
+```python
+obs[1]  # 这是 selfAbsorption，不是 targetHealth
+```
+
+用 `obs[1]` 判断目标血量会产生假阳性（之前出现过“全部 5/5”的错误结论）。
+
+### `reason` 可能缺失
+
+目标已经 0 HP，但 `reason=None`、`killConfirmed=False` 是出现过的；必须用 `info["targetHealth"]` 兜底。
+
+## 8. 踩过的坑与修复
+
+| 坑 | 现象 | 修复 |
+|---|---|---|
+| Type vector 在 `__init__` 编码 | 所有 mob 都是 unknown | 改到 `reset()` 之后 |
+| MLP BC → PPO | 5k/20k 从零、BC 后回退 0/5 | 用 RNN BC → RecurrentPPO |
+| 观测空间不一致 | `Box(-1,1)` vs `Box(-inf,inf)` | typed env 统一 `Box(-1,1)` |
+| 只用 12 局数据 | BC loss 3.12，0/5 | 至少 100 局，约 3400 条 |
+| 从零 PPO | 目标全程 20 HP，不接战 | 不要从零；先 BC 先验 |
+| 用 `obs[1]` 判目标血量 | 假阳性 5/5 | 用 `info.targetHealth` / `killConfirmed` |
+| 只认 `reason=="kill"` | 实际击杀被记 0 | 加 `targetHealth<=0` 兜底 |
+| 4 个 bridge 并行 | subproc EOF / owner 409 | 重启 controller；单实例更稳 |
+| Java 版本 | `UnsupportedClassVersionError` | 用 Java 21（`/opt/homebrew/opt/openjdk@21/bin/java`） |
+| 多实例端口写错 | server3/4 抢 25568 | 显式 25569/25570、RCON 25578/25579 |
+| 混训单一 MLP | PvP 保留、mob 归零 | mob/PvP 分开训练，再共享 trunk/条件头 |
+| 从零 PPO 20k | 0/5，目标满血 | 不是步数问题，是配方问题 |
+
+## 9. 从零复现清单
+
+### 前置
+
+- Java 21；
+- 隔离训练服（25567/25568/...）；
+- controller（8890/8891/...）；
+- `rl` venv 已安装依赖。
+
+### 步骤
+
+1. 启动训练服与 controller；
+2. 运行采集：
+
+```bash
+cd rl
+MPLCONFIGDIR=$PWD/runs/mpl-cache \
+.venv/bin/python -B -m mc_rl.collect_typed_rnn_bc
+```
+
+3. 训练 RNN BC：
+
+```bash
+MPLCONFIGDIR=$PWD/runs/mpl-cache \
+.venv/bin/python -B -m mc_rl.rnn_bc_typed \
+  --dataset runs/typed-rnn-demos/demonstrations.npz \
+  --run-dir runs/typed-rnn-bc --epochs 30
+```
+
+4. PPO warm-start：
+
+```bash
+MPLCONFIGDIR=$PWD/runs/mpl-cache \
+.venv/bin/python -B -m mc_rl.train_typed_rnn_init --timesteps 8000
+```
+
+5. 评估固定种子 40001–40005，按第 7 节口径；
+6. 只有连续多个种子集稳定正向，才迁移到 zombie/cow/玩家。
+
+## 10. 已知限制
+
+- 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
+- zombie/cow/玩家尚未用同一配方重训并验证；
+- 170 维统一 policy 还未完成；
+- 旧 92 维 zombie 20/20、skeleton 84/100 仍是最强的统计结果，但和 typed 170 不是同一模型；
+- 规则教师 97/100 是上界参考，不是最终交付。
+
+## 11. 下一步
+
+1. 把同一 RNN BC→PPO 配方复制到 zombie；
+2. 再复制到 cow（被动目标，验证接近/攻击）；
+3. PvP 用 92 维 DAgger 的教师数据，迁移到 170；
+4. mob/PvP 都正向后再做共享 trunk、条件头；
+5. 评估矩阵固定：僵尸、骷髅、cow、玩家。

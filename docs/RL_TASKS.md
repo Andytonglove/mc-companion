@@ -784,3 +784,6 @@ snn 骷髅教师改进：无盾时冲刺接近，箭在飞时跳跃 + 侧移。5
 - **RNN BC → RecurrentPPO 8k**（正确旧配方，非 MLP BC→PPO）：固定种子 **5/5**，全部击杀；
 - 关键修正：RNN BC 的 `Box(-1,1)` 观测空间必须与 typed env 对齐。
 - 产物：`rl/runs/typed-rnn-bc/rnn_bc.zip`、`rl/runs/typed-rnn-ppo-8000/policy.zip`。
+
+
+> 从零复现当前最佳 typed 配方，见 [`RL_TYPED_RECIPE.md`](RL_TYPED_RECIPE.md)。
