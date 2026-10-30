@@ -16,7 +16,7 @@ def train():
  for _ in range(80):
   logits=model(x);loss=0
   for h in range(9):
-   w=torch.tensor([1.0,8.0]) if h==4 else None
+   w=None
    loss=loss+nn.functional.cross_entropy(logits[h],y[:,h],weight=w)
   opt.zero_grad();loss.backward();opt.step()
  return model
@@ -30,8 +30,8 @@ def evalm(model,seeds):
  e.close();return w
 seeds=[40001,40002,40003,40004,40005]
 model=train();print("initial",evalm(model,seeds),flush=True)
-for rnd in range(3):
- for ep in range(4):
+for rnd in range(2):
+ for ep in range(5):
   e=TypedCombatEnv("http://127.0.0.1:8890",task="combat",loadout=L,opponent="skeleton")
   o,info=e.reset(seed=55000+rnd*100+ep,options={"task":"combat","opponent":"skeleton"});done=False;n=0
   while not done and n<100:
