@@ -147,7 +147,7 @@ async function applyAction(name, action) {
   const bot = bots[name];
   const target = bot.players?.[oppName(name)]?.entity;
   if (!bot.entity) return;
-  const [forward = 0, strafe = 0, yawHead = 3, pitchHead = 1, attack = 0, jump = 0, sprint = 0] = action;
+  const [forward = 0, strafe = 0, yawHead = 3, pitchHead = 1, attack = 0, shield = 0, jump = 0, sprint = 0, use = 0] = action;
   let yaw = bot.entity.yaw;
   let pitch = bot.entity.pitch;
   const yawDeltas = [-0.5, -0.25, -0.12, 0, 0.12, 0.25, 0.5];
@@ -162,6 +162,11 @@ async function applyAction(name, action) {
   bot.setControlState('right', strafe === 2);
   bot.setControlState('jump', jump === 1);
   bot.setControlState('sprint', sprint === 1);
+  // No shield/use item in the current PvP loadout; keep indices aligned.
+  if (shield === 1) { try { bot.activateItem(); } catch {} }
+  else { try { bot.deactivateItem(); } catch {} }
+  if (use === 1) { try { bot.activateItem(); } catch {} }
+  else if (use === 2) { try { bot.deactivateItem(); } catch {} }
   if (attack === 1 && target && bot.entity) {
     const dist = bot.entity.position.distanceTo(target.position);
     if (dist <= 3.0) {
