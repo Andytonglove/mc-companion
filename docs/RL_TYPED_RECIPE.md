@@ -381,6 +381,12 @@ MPLCONFIGDIR=$PWD/runs/mpl-cache \
 - 92 DAgger 教师仍是唯一有正向的 PvP 教师（57/100），但不足以支撑 BC。
 - 结论：PvP 的下一瓶颈是 **教师/观测迁移**，不是 BC 轮数。
 
+## 9.9 PvP PPO warm-start（2026-11-01）
+
+- 从 170 维 PvP RNN BC 初始化 RecurrentPPO，8k 步；
+- 固定种子 70001–70005：**0/5**，全部 300 步超时、双方 20 HP；
+- PPO 把 PvP 行为推成不交战；不能靠当前 BC 初始化救 PvP。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
