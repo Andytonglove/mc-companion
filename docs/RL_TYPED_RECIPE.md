@@ -412,6 +412,13 @@ MPLCONFIGDIR=$PWD/runs/mpl-cache \
 - 唯一失败：目标剩 1.58 HP 未补掉；
 - 结论：PvP full 阶段稳定，可进入统一模型阶段。
 
+## 9.13 保守 PPO 续训（2026-11-01）
+
+- 从 stage2 full BC（29/30）初始化；
+- PPO 2k，lr=3e-5、n_epochs=1、target_kl=0.01、clip=0.1；
+- 独立种子 150501–150510：**0/10**；
+- 结论：仅调小学习率/KL 不够，仍会破坏 BC；必须加真正的 BC 辅助 loss 或冻结策略。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
