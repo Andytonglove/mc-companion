@@ -216,18 +216,18 @@ async function step(action, actionB = null) {
   const damageToOpp = Math.max(0, beforeB - lastHealth.SelfPlayB);
   const damageToSelf = Math.max(0, beforeA - lastHealth.SelfPlayA);
   recentDamage = { SelfPlayA: damageToSelf, SelfPlayB: damageToOpp };
-  let reward = damageToOpp - 0.6 * damageToSelf;
-  const targetAfter = bots.SelfPlayA.players?.SelfPlayB?.entity;
-  const distAfter = targetAfter && bots.SelfPlayA.entity ? bots.SelfPlayA.entity.position.distanceTo(targetAfter.position) : distBefore;
-  reward += 0.05 * Math.max(-1, Math.min(1, distBefore - distAfter));
-  const targetA = bots.SelfPlayA.players?.SelfPlayB?.entity;
-  if (action?.[4] === 1 && targetA && bots.SelfPlayA.entity && bots.SelfPlayA.entity.position.distanceTo(targetA.position) <= 3.0) reward += 0.2;
+  // Reward: only opponent damage, self damage, win/loss, and time pressure.
+  // No distance shaping or proximity-attack bonus.
+  let reward = damageToOpp - 0.6 * damageToSelf - 0.01;
   let done = false;
   const aDied = beforeA <= 0 || lastHealth.SelfPlayA <= 0 || (beforeA < 15 && lastHealth.SelfPlayA > beforeA + 5);
   const bDied = beforeB <= 0 || lastHealth.SelfPlayB <= 0 || (beforeB < 15 && lastHealth.SelfPlayB > beforeB + 5);
   if (aDied) { reward -= 5; done = true; }
   if (bDied) { reward += 10; done = true; }
-  if (stepCount >= maxSteps) done = true;
+  if (stepCount >= maxSteps) {
+    if (!aDied && !bDied) reward -= 1;
+    done = true;
+  }
   return { obs: obsFor('SelfPlayA'), reward, done, info: { selfHealth: lastHealth.SelfPlayA, oppHealth: lastHealth.SelfPlayB, step: stepCount, aDied, bDied } };
 }
 
