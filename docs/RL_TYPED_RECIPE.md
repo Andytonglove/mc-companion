@@ -491,6 +491,13 @@ MPLCONFIGDIR=$PWD/runs/mpl-cache \
 曲线文件：`rl/runs/typed-pvp-scratch-50k/curve.json`、`curve.png`。  
 50k 训练因耗时停在 25k，未宣称 50k 结果。
 
+## 9.22 从阶段 0 BC 接 PPO（2026-11-02）
+
+- 起点：passive 木桩 BC，20/20；
+- PPO 2k，lr=3e-5、n_epochs=1、target_kl=0.01；
+- 独立种子 162201–162210：**0/10**；
+- 结论：即使 BC 已在最简单木桩上 20/20，自由 PPO 仍会把它破坏成不接战。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
