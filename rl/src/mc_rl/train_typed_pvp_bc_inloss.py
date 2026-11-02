@@ -86,16 +86,16 @@ class BCPPO(RecurrentPPO):
         self.logger.record('train/n_updates', self._n_updates, exclude='tensorboard')
 
 p=argparse.ArgumentParser();p.add_argument('--steps',type=int,default=2000);p.add_argument('--coef',type=float,default=1.0);a=p.parse_args()
-d=np.load('runs/typed-pvp-passive-clean-rule-demos/demonstrations.npz')
+d=np.load('runs/typed-pvp-full-clean-rule-demos/demonstrations.npz')
 env=TypedSelfPlayEnv(port=8899)
-model=BCPPO.load('runs/typed-pvp-bc-clean/rnn_bc.zip',env=env,device='cpu',learning_rate=3e-5,n_epochs=1,target_kl=0.01,clip_range=0.1,ent_coef=0.0)
+model=BCPPO.load('runs/typed-pvp-bc-full-clean/rnn_bc.zip',env=env,device='cpu',learning_rate=3e-5,n_epochs=1,target_kl=0.01,clip_range=0.1,ent_coef=0.0)
 model.bc_coef=a.coef;model.set_bc(d['observations'],d['actions'],d['episodeIds'])
 model._last_obs=None;model._last_episode_starts=np.ones((1,),dtype=np.float32)
 z=(th.zeros(1,1,64),th.zeros(1,1,64));model._last_lstm_states=RNNStates(pi=z,vf=z)
 model.learn(total_timesteps=a.steps)
 out=Path(f'runs/typed-pvp-bc-inloss-{a.steps}');out.mkdir(parents=True,exist_ok=True);model.save(out/'policy.zip')
 w=0
-for seed in range(162501,162511):
+for seed in range(163301,163311):
  e=TypedSelfPlayEnv(port=8899);o,info=e.reset(seed=seed);st=None;start=np.ones((1,),dtype=bool);done=False;n=0
  while not done and n<100:
   act,st=model.predict(o,state=st,episode_start=start,deterministic=True);start=np.zeros((1,),dtype=bool)
