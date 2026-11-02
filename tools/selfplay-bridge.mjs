@@ -37,6 +37,17 @@ async function readHealth(name) {
   } catch { return null; }
 }
 
+function healthOf(name) {
+  const h = bots[name]?.health;
+  return typeof h === 'number' ? h : lastHealth[name];
+}
+
+async function waitTicks(n) {
+  const bot = bots.SelfPlayA;
+  if (bot?.waitForTicks) { await bot.waitForTicks(n); return; }
+  await sleep(n * 50);
+}
+
 async function reset() {
   await rcon('kill @e[type=minecraft:skeleton]');
   for (const name of names) {
@@ -215,9 +226,9 @@ async function step(action, actionB = null) {
   await applyAction('SelfPlayA', action);
   if (actionB) await applyAction('SelfPlayB', actionB);
   else await scriptedB();
-  await sleep(100);
-  lastHealth.SelfPlayA = (await readHealth('SelfPlayA')) ?? lastHealth.SelfPlayA;
-  lastHealth.SelfPlayB = (await readHealth('SelfPlayB')) ?? lastHealth.SelfPlayB;
+  await waitTicks(2);
+  lastHealth.SelfPlayA = healthOf('SelfPlayA');
+  lastHealth.SelfPlayB = healthOf('SelfPlayB');
   const damageToOpp = Math.max(0, beforeB - lastHealth.SelfPlayB);
   const damageToSelf = Math.max(0, beforeA - lastHealth.SelfPlayA);
   recentDamage = { SelfPlayA: damageToSelf, SelfPlayB: damageToOpp };

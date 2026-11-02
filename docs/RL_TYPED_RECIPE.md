@@ -559,6 +559,14 @@ full 阶段，同一组种子 163301–163310：
 - 从离散 BC 接 BC-loss PPO 2k：**0/10**；
 - 结论：动作扁平化让 BC 更容易，但 PPO 仍会破坏 BC；下一步必须改用 DAgger/离线 RL，或冻结策略。
 
+## 9.28 bridge 性能优化（2026-11-03）
+
+- 去掉每步两次 RCON 血量查询，改用 mineflayer `bot.health` 缓存；
+- 固定 `sleep(100)` 改为 `bot.waitForTicks(2)`；
+- 实测单实例 **50 步 5.16s ≈ 9.68 step/s**（优化前约 3–4 step/s）；
+- 规则教师 3/3，行为/击杀判定未变；
+- 剩余瓶颈：单环境串行、reset、TCP 往返；并行需多 bridge/server。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
