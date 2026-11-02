@@ -475,6 +475,22 @@ MPLCONFIGDIR=$PWD/runs/mpl-cache \
 - 5k 曾在另一组 3/10，但方差极大；
 - 结论：当前从零 PPO 配置在 passive 木桩上也不稳定，不能作为主路线。
 
+## 9.21 PPO 5k→25k reward/胜率曲线（2026-11-02）
+
+固定种子 162101–162105，每点 5 局：
+
+| checkpoint | 胜率 | mean reward |
+|---|---|---|
+| 5k | 0/5 | -1.0 |
+| 10k | 0/5 | -1.0 |
+| 15k | 0/5 | -1.0 |
+| 20k | 0/5 | -1.0 |
+| 25k | 0/5 | -1.0 |
+
+全部 100 步超时；reward 恒为超时惩罚 -1。  
+曲线文件：`rl/runs/typed-pvp-scratch-50k/curve.json`、`curve.png`。  
+50k 训练因耗时停在 25k，未宣称 50k 结果。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
