@@ -229,10 +229,7 @@ async function step(action, actionB = null) {
   const bDied = beforeB <= 0 || lastHealth.SelfPlayB <= 0 || (beforeB < 15 && lastHealth.SelfPlayB > beforeB + 5);
   if (aDied) { reward -= 5; done = true; }
   if (bDied) { reward += 10; done = true; }
-  if (stepCount >= maxSteps) {
-    if (!aDied && !bDied) reward -= 1;
-    done = true;
-  }
+  if (stepCount >= maxSteps) done = true;
   return { obs: obsFor('SelfPlayA'), reward, done, info: { selfHealth: lastHealth.SelfPlayA, oppHealth: lastHealth.SelfPlayB, step: stepCount, aDied, bDied } };
 }
 
