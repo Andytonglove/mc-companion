@@ -21,6 +21,8 @@ for (const name of names) {
 }
 await sleep(5000);
 
+let lastPhysicsAt = Date.now();
+bots.SelfPlayA?.on?.('physicsTick', () => { lastPhysicsAt = Date.now(); });
 let lastHealth = { SelfPlayA: 20, SelfPlayB: 20 };
 let lastAttackAt = { SelfPlayA: -1e9, SelfPlayB: -1e9 };
 let lastSwingAt = { SelfPlayA: -1e9, SelfPlayB: -1e9 };
@@ -44,8 +46,12 @@ function healthOf(name) {
 
 async function waitTicks(n) {
   const bot = bots.SelfPlayA;
-  if (bot?.waitForTicks) { await bot.waitForTicks(n); return; }
-  await sleep(n * 50);
+  if (!bot?.waitForTicks) { await sleep(n * 50); return; }
+  // The server can stop ticking under load; do not wait 5s for a tick that will never come.
+  if (Date.now() - lastPhysicsAt > 500) { await sleep(n * 50); return; }
+  const p = bot.waitForTicks(n);
+  p.catch(() => {});
+  await Promise.race([p, sleep(300)]);
 }
 
 async function reset() {
