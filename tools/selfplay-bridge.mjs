@@ -241,14 +241,16 @@ async function step(action, actionB = null) {
   recentDamage = { SelfPlayA: damageToSelf, SelfPlayB: damageToOpp };
   // Reward: only opponent damage, self damage, win/loss, and time pressure.
   // No distance shaping or proximity-attack bonus.
-  let reward = REWARD_MODE === 'clean' ? -0.01 : damageToOpp - 0.6 * damageToSelf - 0.01;
+  let reward = REWARD_MODE === 'clean' ? -0.01
+    : REWARD_MODE === 'hybrid' ? 0.2 * damageToOpp - 0.01
+    : damageToOpp - 0.6 * damageToSelf - 0.01;
   let done = false;
   const aDied = beforeA <= 0 || lastHealth.SelfPlayA <= 0 || (beforeA < 15 && lastHealth.SelfPlayA > beforeA + 5);
   const bDied = beforeB <= 0 || lastHealth.SelfPlayB <= 0 || (beforeB < 15 && lastHealth.SelfPlayB > beforeB + 5);
   if (aDied) { reward -= 5; done = true; }
   if (bDied) { reward += 10; done = true; }
   if (stepCount >= maxSteps) {
-    if (REWARD_MODE === 'clean' && !aDied && !bDied) reward -= 5;
+    if (REWARD_MODE !== 'dense' && !aDied && !bDied) reward -= 5;
     done = true;
   }
   return { obs: obsFor('SelfPlayA'), reward, done, info: { selfHealth: lastHealth.SelfPlayA, oppHealth: lastHealth.SelfPlayB, step: stepCount, aDied, bDied } };
