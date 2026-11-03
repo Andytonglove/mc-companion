@@ -680,6 +680,14 @@ reward：
 - 但 `RecurrentPPO + SubprocVecEnv` 跑 512 步仍要 **242s（约 4.5 step/s）**；
 - 结论：环境并行有效，SB3 RecurrentPPO 的向量收集路径没有利用并行；训练侧需 custom collector 或单 env + reset 优化。
 
+## 9.39 自定义 recurrent collector 调研（2026-11-04）
+
+- 检查 `RecurrentPPO.collect_rollouts`：已一次 `env.step(actions)` 批量驱动所有 env，并按 env 维护 LSTM state；
+- 策略直接驱动 2 arena：200 步 **15.1s ≈ 13.3 step/s**；
+- RecurrentPPO 512 步：**4.2 fps**；
+- 改成 2048 步 / 1 epoch / batch 512：**7.35 fps**；
+- 结论：collector 不是瓶颈，**recurrent PPO 更新**才是；自定义 collector 不会解决同步更新的开销。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
