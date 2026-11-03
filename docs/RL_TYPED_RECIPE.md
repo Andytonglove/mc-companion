@@ -688,6 +688,15 @@ reward：
 - 改成 2048 步 / 1 epoch / batch 512：**7.35 fps**；
 - 结论：collector 不是瓶颈，**recurrent PPO 更新**才是；自定义 collector 不会解决同步更新的开销。
 
+## 9.40 单 env + 优化 reset：5 HP 阶段（2026-11-04）
+
+- arena0 B5，hybrid reward，40 步，从 full 20k 续训 5k；
+- reset 用 `arena:reset0`，A 20 / B 5 正确；
+- 训练曲线：512 步 reward 10.3 / len 7.6；3584 步 5.3 / len 20.2；5000 步结束；
+- 独立种子 167501–167510：**8/10**，均 36.4 步；
+- 训练 reward 后段下降，但评估仍 8/10，说明 5 HP 任务本身容易，reward 不可靠；
+- 单 env 5k 约 26 分钟，仍需优化。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
