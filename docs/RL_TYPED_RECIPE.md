@@ -606,6 +606,18 @@ full 阶段，同一组种子 163301–163310：
 
 结论：不是“reward 缓慢上升”，而是 5k 后开始学**拖时间/不结束**。已停止，不继续 50k 无效训练。
 
+## 9.33 full 短 episode（40 步）实验（2026-11-03）
+
+- `SP_MAX_STEPS=40`，full B，20 HP；
+- 从 full 20k（5/20）续训 10k；
+- 训练曲线 reward 10.8 → 12.6，ep_len 24–27；
+- 同一组种子 167101–167120：
+  - short40：**2/20**
+  - baseline full 20k：**4/20**
+- 结论：短 episode 没有改善收尾，反而更差；reward 仍可与胜率脱节。
+
+曲线：`rl/runs/typed-pvp-discrete-full-short40-10000/curve.png`。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；

@@ -28,7 +28,7 @@ let lastAttackAt = { SelfPlayA: -1e9, SelfPlayB: -1e9 };
 let lastSwingAt = { SelfPlayA: -1e9, SelfPlayB: -1e9 };
 let recentDamage = { SelfPlayA: 0, SelfPlayB: 0 };
 let attackIssued = { SelfPlayA: false, SelfPlayB: false };
-let maxSteps = 300;
+let maxSteps = Number(process.env.SP_MAX_STEPS ?? 300);
 let stepCount = 0;
 
 async function readHealth(name) {
