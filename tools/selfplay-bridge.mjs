@@ -10,10 +10,13 @@ const RCON = { host: '127.0.0.1', port: Number(process.env.SP_RCON_PORT ?? 25576
 const TCP_PORT = Number(process.env.SP_TCP_PORT ?? 8899);
 const B_MODE = process.env.SP_B_MODE ?? 'full';
 const B_START_HEALTH = Number(process.env.SP_B_HEALTH ?? 20);
+const ARENA_ID = Number(process.env.SP_ARENA_ID ?? 0);
+const ARENA_X = Number(process.env.SP_ARENA_X ?? ARENA_ID * 1000);
 const REWARD_MODE = process.env.SP_REWARD_MODE ?? 'dense';
 const rcon = (command) => rconCommand({ ...RCON, command });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const names = ['SelfPlayA', 'SelfPlayB'];
+const names = [`SelfPlayA${ARENA_ID}`, `SelfPlayB${ARENA_ID}`];
+const A = names[0], B = names[1];
 const bots = {};
 for (const name of names) {
   bots[name] = mineflayer.createBot({ host: '127.0.0.1', port: PORT, version: '1.21.6', username: name, auth: 'offline', respawn: true });
@@ -21,14 +24,15 @@ for (const name of names) {
   bots[name].on('kicked', (r) => console.error(name, 'kicked', JSON.stringify(r)));
 }
 await sleep(5000);
+try { await rcon('time set midnight'); } catch {}
 
 let lastPhysicsAt = Date.now();
-bots.SelfPlayA?.on?.('physicsTick', () => { lastPhysicsAt = Date.now(); });
-let lastHealth = { SelfPlayA: 20, SelfPlayB: 20 };
-let lastAttackAt = { SelfPlayA: -1e9, SelfPlayB: -1e9 };
-let lastSwingAt = { SelfPlayA: -1e9, SelfPlayB: -1e9 };
-let recentDamage = { SelfPlayA: 0, SelfPlayB: 0 };
-let attackIssued = { SelfPlayA: false, SelfPlayB: false };
+bots[A]?.on?.('physicsTick', () => { lastPhysicsAt = Date.now(); });
+let lastHealth = { [A]: 20, [B]: 20 };
+let lastAttackAt = { [A]: -1e9, [B]: -1e9 };
+let lastSwingAt = { [A]: -1e9, [B]: -1e9 };
+let recentDamage = { [A]: 0, [B]: 0 };
+let attackIssued = { [A]: false, [B]: false };
 let maxSteps = Number(process.env.SP_MAX_STEPS ?? 300);
 let stepCount = 0;
 
@@ -46,7 +50,7 @@ function healthOf(name) {
 }
 
 async function waitTicks(n) {
-  const bot = bots.SelfPlayA;
+  const bot = bots[A];
   if (!bot?.waitForTicks) { await sleep(n * 50); return; }
   // The server can stop ticking under load; do not wait 5s for a tick that will never come.
   if (Date.now() - lastPhysicsAt > 500) { await sleep(n * 50); return; }
@@ -56,7 +60,6 @@ async function waitTicks(n) {
 }
 
 async function reset() {
-  await rcon('kill @e[type=minecraft:skeleton]');
   for (const name of names) {
     await rcon(`gamemode survival ${name}`);
     await rcon(`clear ${name}`);
@@ -64,26 +67,24 @@ async function reset() {
     await rcon(`effect clear ${name}`);
     await rcon(`effect give ${name} minecraft:instant_health 1 10 true`);
   }
-  await rcon('tp SelfPlayA -3 80 0');
-  await rcon('tp SelfPlayB 3 80 0');
-  await rcon('time set midnight');
-  await sleep(300);
-  if (B_START_HEALTH < 20) await rcon(`damage SelfPlayB ${20 - B_START_HEALTH} minecraft:generic`);
-  await sleep(300);
+  await rcon(`tp ${A} ${ARENA_X - 3} 80 0`);
+  await rcon(`tp ${B} ${ARENA_X + 3} 80 0`);
+  if (B_START_HEALTH < 20) await rcon(`damage ${B} ${20 - B_START_HEALTH} minecraft:generic`);
+  await waitTicks(2);
   for (const name of names) {
     const target = bots[name].players?.[oppName(name)]?.entity;
     if (target && bots[name].entity) { try { await bots[name].lookAt(target.position.offset(0, 1.6, 0), true); } catch {} }
   }
-  lastHealth = { SelfPlayA: (await readHealth('SelfPlayA')) ?? 20, SelfPlayB: (await readHealth('SelfPlayB')) ?? 20 };
-  lastAttackAt = { SelfPlayA: -1e9, SelfPlayB: -1e9 };
-  lastSwingAt = { SelfPlayA: -1e9, SelfPlayB: -1e9 };
-  recentDamage = { SelfPlayA: 0, SelfPlayB: 0 };
-  attackIssued = { SelfPlayA: false, SelfPlayB: false };
+  lastHealth = { [A]: healthOf(A), [B]: healthOf(B) };
+  lastAttackAt = { [A]: -1e9, [B]: -1e9 };
+  lastSwingAt = { [A]: -1e9, [B]: -1e9 };
+  recentDamage = { [A]: 0, [B]: 0 };
+  attackIssued = { [A]: false, [B]: false };
   stepCount = 0;
-  return obsFor('SelfPlayA');
+  return obsFor(A);
 }
 
-function oppName(name) { return name === 'SelfPlayA' ? 'SelfPlayB' : 'SelfPlayA'; }
+function oppName(name) { return name === A ? B : A; }
 function angleTo(bot, target) {
   const dx = target.position.x - bot.entity.position.x;
   const dz = target.position.z - bot.entity.position.z;
@@ -197,8 +198,8 @@ async function applyAction(name, action) {
 }
 
 async function scriptedB() {
-  const bot = bots.SelfPlayB;
-  const target = bot.players?.SelfPlayA?.entity;
+  const bot = bots[B];
+  const target = bot.players?.[A]?.entity;
   if (!bot.entity || !target) return;
   bot.setControlState('forward', false);
   bot.setControlState('back', false);
@@ -216,44 +217,44 @@ async function scriptedB() {
     return;
   }
   if (dist <= 2.8) {
-    lastAttackAt.SelfPlayB = Date.now();
-    lastSwingAt.SelfPlayB = Date.now();
-    attackIssued.SelfPlayB = true;
+    lastAttackAt[B] = Date.now();
+    lastSwingAt[B] = Date.now();
+    attackIssued[B] = true;
     try { bot.attack(target); } catch {}
   }
 }
 
 async function step(action, actionB = null) {
   stepCount += 1;
-  attackIssued = { SelfPlayA: false, SelfPlayB: false };
-  const beforeA = lastHealth.SelfPlayA;
-  const beforeB = lastHealth.SelfPlayB;
-  const targetBefore = bots.SelfPlayA.players?.SelfPlayB?.entity;
-  const distBefore = targetBefore && bots.SelfPlayA.entity ? bots.SelfPlayA.entity.position.distanceTo(targetBefore.position) : 0;
-  await applyAction('SelfPlayA', action);
-  if (actionB) await applyAction('SelfPlayB', actionB);
+  attackIssued = { [A]: false, [B]: false };
+  const beforeA = lastHealth[A];
+  const beforeB = lastHealth[B];
+  const targetBefore = bots[A].players?.[B]?.entity;
+  const distBefore = targetBefore && bots[A].entity ? bots[A].entity.position.distanceTo(targetBefore.position) : 0;
+  await applyAction(A, action);
+  if (actionB) await applyAction(B, actionB);
   else await scriptedB();
   await waitTicks(2);
-  lastHealth.SelfPlayA = healthOf('SelfPlayA');
-  lastHealth.SelfPlayB = healthOf('SelfPlayB');
-  const damageToOpp = Math.max(0, beforeB - lastHealth.SelfPlayB);
-  const damageToSelf = Math.max(0, beforeA - lastHealth.SelfPlayA);
-  recentDamage = { SelfPlayA: damageToSelf, SelfPlayB: damageToOpp };
+  lastHealth[A] = healthOf(A);
+  lastHealth[B] = healthOf(B);
+  const damageToOpp = Math.max(0, beforeB - lastHealth[B]);
+  const damageToSelf = Math.max(0, beforeA - lastHealth[A]);
+  recentDamage = { [A]: damageToSelf, [B]: damageToOpp };
   // Reward: only opponent damage, self damage, win/loss, and time pressure.
   // No distance shaping or proximity-attack bonus.
   let reward = REWARD_MODE === 'clean' ? -0.01
     : REWARD_MODE === 'hybrid' ? 0.2 * damageToOpp - 0.01
     : damageToOpp - 0.6 * damageToSelf - 0.01;
   let done = false;
-  const aDied = beforeA <= 0 || lastHealth.SelfPlayA <= 0 || (beforeA < 15 && lastHealth.SelfPlayA > beforeA + 5);
-  const bDied = beforeB <= 0 || lastHealth.SelfPlayB <= 0 || (beforeB < 15 && lastHealth.SelfPlayB > beforeB + 5);
+  const aDied = beforeA <= 0 || lastHealth[A] <= 0 || (beforeA < 15 && lastHealth[A] > beforeA + 5);
+  const bDied = beforeB <= 0 || lastHealth[B] <= 0 || (beforeB < 15 && lastHealth[B] > beforeB + 5);
   if (aDied) { reward -= 5; done = true; }
   if (bDied) { reward += 10; done = true; }
   if (stepCount >= maxSteps) {
     if (REWARD_MODE !== 'dense' && !aDied && !bDied) reward -= 5;
     done = true;
   }
-  return { obs: obsFor('SelfPlayA'), reward, done, info: { selfHealth: lastHealth.SelfPlayA, oppHealth: lastHealth.SelfPlayB, step: stepCount, aDied, bDied } };
+  return { obs: obsFor(A), reward, done, info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B], step: stepCount, aDied, bDied } };
 }
 
 const server = net.createServer((socket) => {
@@ -267,7 +268,7 @@ const server = net.createServer((socket) => {
       let req;
       try { req = JSON.parse(line); } catch { socket.write(JSON.stringify({ error: 'bad json' }) + '\n'); continue; }
       try {
-        if (req.cmd === 'reset') { const obs = await reset(); socket.write(JSON.stringify({ obs, obsB: obsFor('SelfPlayB'), info: { selfHealth: lastHealth.SelfPlayA, oppHealth: lastHealth.SelfPlayB } }) + '\n'); }
+        if (req.cmd === 'reset') { const obs = await reset(); socket.write(JSON.stringify({ obs, obsB: obsFor(B), info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B] } }) + '\n'); }
         else if (req.cmd === 'step') socket.write(JSON.stringify(await step(req.action ?? [], req.actionB ?? null)) + '\n');
         else if (req.cmd === 'close') { socket.end(); }
         else socket.write(JSON.stringify({ error: 'unknown cmd' }) + '\n');

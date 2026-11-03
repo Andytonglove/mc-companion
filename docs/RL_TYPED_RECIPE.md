@@ -664,6 +664,14 @@ reward：
 - 独立种子 167401–167420：hybrid **2/20**；同组 baseline full 20k 也是 **2/20**；
 - reward shaping 没有提升胜率。
 
+## 9.37 reset 优化与双竞技场（2026-11-03）
+
+- bridge 参数化 `SP_ARENA_ID` / `SP_ARENA_X`，bot 名带 arena 后缀，位置按 arena 偏移；
+- reset 只操作本对 bot，去掉全局 `kill` / 每局 `time set` / 两次 300ms sleep，改 `waitForTicks(2)`；
+- 起 arena0(x=0, 8899) 与 arena1(x=1000, 8900)，两边都可独立 reset/step；
+- 并行 2×100 步 = **50.1s**；串行 2×100 步 = **89.4s**，约 **1.78×** 吞吐；
+- 剩余瓶颈：每 episode reset 的 RCON 命令、server tick、5 HP 短局导致 reset 频繁。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
