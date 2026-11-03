@@ -13,6 +13,7 @@ const B_START_HEALTH = Number(process.env.SP_B_HEALTH ?? 20);
 const ARENA_ID = Number(process.env.SP_ARENA_ID ?? 0);
 const ARENA_X = Number(process.env.SP_ARENA_X ?? ARENA_ID * 1000);
 const REWARD_MODE = process.env.SP_REWARD_MODE ?? 'dense';
+const RESET_FUNCTION = process.env.SP_RESET_FUNCTION ?? null;
 const rcon = (command) => rconCommand({ ...RCON, command });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const names = [`SelfPlayA${ARENA_ID}`, `SelfPlayB${ARENA_ID}`];
@@ -24,7 +25,17 @@ for (const name of names) {
   bots[name].on('kicked', (r) => console.error(name, 'kicked', JSON.stringify(r)));
 }
 await sleep(5000);
-try { await rcon('time set midnight'); } catch {}
+try {
+  await rcon('time set midnight');
+  await rcon('gamerule keepInventory true');
+  await rcon('gamerule doImmediateRespawn true');
+  for (const name of names) {
+    await rcon(`gamemode survival ${name}`);
+    await rcon(`clear ${name}`);
+    await rcon(`give ${name} minecraft:iron_sword 1`);
+    await rcon(`effect clear ${name}`);
+  }
+} catch {}
 
 let lastPhysicsAt = Date.now();
 bots[A]?.on?.('physicsTick', () => { lastPhysicsAt = Date.now(); });
@@ -60,15 +71,14 @@ async function waitTicks(n) {
 }
 
 async function reset() {
-  for (const name of names) {
-    await rcon(`gamemode survival ${name}`);
-    await rcon(`clear ${name}`);
-    await rcon(`give ${name} minecraft:iron_sword 1`);
-    await rcon(`effect clear ${name}`);
-    await rcon(`effect give ${name} minecraft:instant_health 1 10 true`);
+  if (RESET_FUNCTION) {
+    await rcon(`function ${RESET_FUNCTION}`);
+  } else {
+    await rcon(`tp ${A} ${ARENA_X - 3} 80 0`);
+    await rcon(`tp ${B} ${ARENA_X + 3} 80 0`);
+    await rcon(`effect give ${A} minecraft:instant_health 1 10 true`);
+    await rcon(`effect give ${B} minecraft:instant_health 1 10 true`);
   }
-  await rcon(`tp ${A} ${ARENA_X - 3} 80 0`);
-  await rcon(`tp ${B} ${ARENA_X + 3} 80 0`);
   if (B_START_HEALTH < 20) await rcon(`damage ${B} ${20 - B_START_HEALTH} minecraft:generic`);
   await waitTicks(2);
   for (const name of names) {

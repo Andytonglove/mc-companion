@@ -672,6 +672,14 @@ reward：
 - 并行 2×100 步 = **50.1s**；串行 2×100 步 = **89.4s**，约 **1.78×** 吞吐；
 - 剩余瓶颈：每 episode reset 的 RCON 命令、server tick、5 HP 短局导致 reset 频繁。
 
+## 9.38 datapack reset 与并行结论（2026-11-04）
+
+- 每个 arena 一个 datapack function：`arena:reset0/1`，一次 RCON 完成 tp+回血；
+- reset 延迟：**0.96s → 0.31s**（10 次实测）；
+- 2 arena 并行 400 步：**50.1s → 25.8s**（约 15.5 step/s）；
+- 但 `RecurrentPPO + SubprocVecEnv` 跑 512 步仍要 **242s（约 4.5 step/s）**；
+- 结论：环境并行有效，SB3 RecurrentPPO 的向量收集路径没有利用并行；训练侧需 custom collector 或单 env + reset 优化。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
