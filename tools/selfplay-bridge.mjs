@@ -10,6 +10,7 @@ const RCON = { host: '127.0.0.1', port: Number(process.env.SP_RCON_PORT ?? 25576
 const TCP_PORT = Number(process.env.SP_TCP_PORT ?? 8899);
 const B_MODE = process.env.SP_B_MODE ?? 'full';
 const B_START_HEALTH = Number(process.env.SP_B_HEALTH ?? 20);
+const REWARD_MODE = process.env.SP_REWARD_MODE ?? 'dense';
 const rcon = (command) => rconCommand({ ...RCON, command });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const names = ['SelfPlayA', 'SelfPlayB'];
@@ -240,13 +241,16 @@ async function step(action, actionB = null) {
   recentDamage = { SelfPlayA: damageToSelf, SelfPlayB: damageToOpp };
   // Reward: only opponent damage, self damage, win/loss, and time pressure.
   // No distance shaping or proximity-attack bonus.
-  let reward = damageToOpp - 0.6 * damageToSelf - 0.01;
+  let reward = REWARD_MODE === 'clean' ? -0.01 : damageToOpp - 0.6 * damageToSelf - 0.01;
   let done = false;
   const aDied = beforeA <= 0 || lastHealth.SelfPlayA <= 0 || (beforeA < 15 && lastHealth.SelfPlayA > beforeA + 5);
   const bDied = beforeB <= 0 || lastHealth.SelfPlayB <= 0 || (beforeB < 15 && lastHealth.SelfPlayB > beforeB + 5);
   if (aDied) { reward -= 5; done = true; }
   if (bDied) { reward += 10; done = true; }
-  if (stepCount >= maxSteps) done = true;
+  if (stepCount >= maxSteps) {
+    if (REWARD_MODE === 'clean' && !aDied && !bDied) reward -= 5;
+    done = true;
+  }
   return { obs: obsFor('SelfPlayA'), reward, done, info: { selfHealth: lastHealth.SelfPlayA, oppHealth: lastHealth.SelfPlayB, step: stepCount, aDied, bDied } };
 }
 
