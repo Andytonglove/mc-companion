@@ -26,8 +26,9 @@ for chunk in range(10):
     d,t,w,s=evaluate(range(167811,167816))
     evals.append([int(model.num_timesteps),round(d,1),round(t,1),w,round(s,1)])
     (out/'curve.json').write_text(json.dumps({'curve':curve,'evals':evals}))
-    print('chunk',chunk+1,'dmg',round(d,1),'taken',round(t,1),'wins',w,'/5',flush=True)
-    if d>best[0]: best=(d,int(model.num_timesteps));model.save(out/'best_policy.zip')
+    print('chunk',chunk+1,'dmg',round(d,1),'taken',round(t,1),'score',round(d-0.8*t,1),'wins',w,'/5',flush=True)
+    score=d-0.8*t
+    if score>best[0]: best=(score,int(model.num_timesteps));model.save(out/'best_policy.zip')
 model.save(out/'final_policy.zip')
 for name,path in [('best','best_policy.zip'),('final','final_policy.zip')]:
     model=RecurrentPPO.load(str(out/path),device='cpu');d,t,w,s=evaluate(range(167801,167811));evals.append([name,round(d,1),round(t,1),w,round(s,1)]);model.save(out/path)

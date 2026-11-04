@@ -252,7 +252,7 @@ async function step(action, actionB = null) {
   recentDamage = { [A]: damageToSelf, [B]: damageToOpp };
   // Reward: only opponent damage, self damage, win/loss, and time pressure.
   // No distance shaping or proximity-attack bonus.
-  let reward = REWARD_MODE === 'damage' ? damageToOpp - 0.6 * damageToSelf
+  let reward = REWARD_MODE === 'damage' ? damageToOpp - 0.8 * damageToSelf
     : REWARD_MODE === 'clean' ? -0.01
     : REWARD_MODE === 'terminal' ? 0.1 * damageToOpp - 0.02 * damageToSelf - 0.005
     : REWARD_MODE === 'hybrid' ? 0.2 * damageToOpp - 0.01

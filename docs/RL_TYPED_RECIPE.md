@@ -830,6 +830,18 @@ reward：
 - 重启服务器后独立 10 种子为 0/10，但 h15 基线也仅 1/10，判定为环境退化，**该 10 种子结果无效**；
 - 暂不能把 5/5 当作最终结论，需重启稳定 server 后复测。
 
+## 9.49 最终推荐 objective：damage differential（2026-11-04）
+
+```text
+r = +1.0 × 对目标伤害 − 0.8 × 自身受伤
+```
+
+- 无击杀、死亡、超时项；
+- checkpoint 按固定种子的 `damage_dealt − 0.8 × damage_taken` 选择；
+- 胜率只作辅助指标；
+- 训练脚本：`rl/src/mc_rl/train_damage_objective.py`；
+- bridge 模式：`SP_REWARD_MODE=damage`。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
