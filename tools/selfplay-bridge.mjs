@@ -252,18 +252,19 @@ async function step(action, actionB = null) {
   recentDamage = { [A]: damageToSelf, [B]: damageToOpp };
   // Reward: only opponent damage, self damage, win/loss, and time pressure.
   // No distance shaping or proximity-attack bonus.
-  let reward = REWARD_MODE === 'clean' ? -0.01
+  let reward = REWARD_MODE === 'damage' ? damageToOpp - 0.6 * damageToSelf
+    : REWARD_MODE === 'clean' ? -0.01
     : REWARD_MODE === 'terminal' ? 0.1 * damageToOpp - 0.02 * damageToSelf - 0.005
     : REWARD_MODE === 'hybrid' ? 0.2 * damageToOpp - 0.01
     : damageToOpp - 0.6 * damageToSelf - 0.01;
   let done = false;
   const aDied = beforeA <= 0 || lastHealth[A] <= 0 || (beforeA < 15 && lastHealth[A] > beforeA + 5);
   const bDied = beforeB <= 0 || lastHealth[B] <= 0 || (beforeB < 15 && lastHealth[B] > beforeB + 5);
-  if (aDied) { reward -= REWARD_MODE === 'terminal' ? 10 : 5; done = true; }
-  if (bDied) { reward += 10; done = true; }
+  if (aDied) { if (REWARD_MODE !== 'damage') reward -= REWARD_MODE === 'terminal' ? 10 : 5; done = true; }
+  if (bDied) { if (REWARD_MODE !== 'damage') reward += 10; done = true; }
   if (stepCount >= maxSteps) {
     if (REWARD_MODE === 'terminal' && !aDied && !bDied) reward -= 10;
-    else if (REWARD_MODE !== 'dense' && !aDied && !bDied) reward -= 5;
+    else if (REWARD_MODE === 'hybrid' && !aDied && !bDied) reward -= 5;
     done = true;
   }
   const distNow = bots[A]?.entity && bots[B]?.entity ? bots[A].entity.position.distanceTo(bots[B].entity.position) : null;
