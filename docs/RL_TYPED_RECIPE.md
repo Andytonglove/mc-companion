@@ -930,6 +930,14 @@ r_t = (对 B 伤害 - 1.0 × 自身受伤) / 120
 - 4 arena raw 吞吐约 16 step/s；
 - 训练脚本 `train_pool_potential.py` 已写，但首次训练在训练后评估阶段卡住（worker 仍占用 8899，评估又连同一端口），无有效训练结果；已修 `venv.close()`，待重跑。
 
+## 9.54 阶段 A 4 arena 持续运行失败（2026-11-05）
+
+- 重启后 4 arena 初始 reset 正常；
+- 4 env 训练到约 25.6k timesteps（约 15 分钟）后，4 个 arena 的 A/B 全部 keepalive timeout；
+- 训练和逐对手评估都继续跑在掉线 bot 上，结果无效；
+- 8 arena 会立即 RCON timeout；4 arena 也无法持续稳定；
+- 结论：真实 MC 单 server 的稳定并行上限低于 4，阶段 A 需降到 2 arena，或每 N 分钟重启 server/bridge；否则模型结果不可信。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
