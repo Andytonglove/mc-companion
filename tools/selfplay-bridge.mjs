@@ -264,7 +264,8 @@ async function step(action, actionB = null) {
     if (REWARD_MODE !== 'dense' && !aDied && !bDied) reward -= 5;
     done = true;
   }
-  return { obs: obsFor(A), reward, done, info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B], step: stepCount, aDied, bDied } };
+  const distNow = bots[A]?.entity && bots[B]?.entity ? bots[A].entity.position.distanceTo(bots[B].entity.position) : null;
+  return { obs: obsFor(A), reward, done, info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B], step: stepCount, aDied, bDied, distance: distNow } };
 }
 
 const server = net.createServer((socket) => {
