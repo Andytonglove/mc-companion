@@ -252,7 +252,7 @@ async function step(action, actionB = null) {
   recentDamage = { [A]: damageToSelf, [B]: damageToOpp };
   // Reward: only opponent damage, self damage, win/loss, and time pressure.
   // No distance shaping or proximity-attack bonus.
-  let reward = REWARD_MODE === 'damage' ? damageToOpp - 0.8 * damageToSelf
+  let reward = REWARD_MODE === 'damage' ? damageToOpp - 1.0 * damageToSelf
     : REWARD_MODE === 'clean' ? -0.01
     : REWARD_MODE === 'terminal' ? 0.1 * damageToOpp - 0.02 * damageToSelf - 0.005
     : REWARD_MODE === 'hybrid' ? 0.2 * damageToOpp - 0.01
@@ -268,7 +268,7 @@ async function step(action, actionB = null) {
     done = true;
   }
   const distNow = bots[A]?.entity && bots[B]?.entity ? bots[A].entity.position.distanceTo(bots[B].entity.position) : null;
-  return { obs: obsFor(A), reward, done, info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B], step: stepCount, aDied, bDied, distance: distNow } };
+  return { obs: obsFor(A), reward, done, info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B], step: stepCount, aDied, bDied, distance: distNow, dmgOpp: damageToOpp, dmgSelf: damageToSelf, reward } };
 }
 
 const server = net.createServer((socket) => {

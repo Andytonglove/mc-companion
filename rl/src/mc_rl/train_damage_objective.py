@@ -4,7 +4,7 @@ from pathlib import Path
 from sb3_contrib import RecurrentPPO
 from mc_rl.typed_envs import TypedSelfPlayEnv
 from mc_rl.discrete_actions import DiscreteCombatEnv
-out=Path('runs/typed-pvp-damage-20-5000');out.mkdir(parents=True,exist_ok=True)
+out=Path('runs/typed-pvp-damage1-20-5000');out.mkdir(parents=True,exist_ok=True)
 env=DiscreteCombatEnv(TypedSelfPlayEnv(port=8899))
 model=RecurrentPPO.load('runs/typed-pvp-health-15-5000/policy.zip',env=env,device='cpu');model.learning_rate=1e-4
 def evaluate(seeds):
@@ -26,8 +26,8 @@ for chunk in range(10):
     d,t,w,s=evaluate(range(167811,167816))
     evals.append([int(model.num_timesteps),round(d,1),round(t,1),w,round(s,1)])
     (out/'curve.json').write_text(json.dumps({'curve':curve,'evals':evals}))
-    print('chunk',chunk+1,'dmg',round(d,1),'taken',round(t,1),'score',round(d-0.8*t,1),'wins',w,'/5',flush=True)
-    score=d-0.8*t
+    print('chunk',chunk+1,'dmg',round(d,1),'taken',round(t,1),'rate',round((d-1.0*t)/max(s,1.0),2),'wins',w,'/5',flush=True)
+    score=(d-1.0*t)/max(s,1.0)
     if score>best[0]: best=(score,int(model.num_timesteps));model.save(out/'best_policy.zip')
 model.save(out/'final_policy.zip')
 for name,path in [('best','best_policy.zip'),('final','final_policy.zip')]:
