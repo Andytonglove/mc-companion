@@ -48,7 +48,8 @@ let lastAttackAt = { [A]: -1e9, [B]: -1e9 };
 let lastSwingAt = { [A]: -1e9, [B]: -1e9 };
 let recentDamage = { [A]: 0, [B]: 0 };
 let attackIssued = { [A]: false, [B]: false };
-let maxSteps = Number(process.env.SP_MAX_STEPS ?? 300);
+const BASE_MAX_STEPS = Number(process.env.SP_MAX_STEPS ?? 300);
+let maxSteps = BASE_MAX_STEPS;
 let stepCount = 0;
 
 async function readHealth(name) {
@@ -74,7 +75,8 @@ async function waitTicks(n) {
   await Promise.race([p, sleep(300)]);
 }
 
-async function reset(opponentId = undefined) {
+async function reset(opponentId = undefined, stepsOverride = undefined) {
+  maxSteps = Number.isFinite(Number(stepsOverride)) ? Number(stepsOverride) : BASE_MAX_STEPS;
   if (opponentId !== undefined && OPPONENTS.length) currentOpponent = OPPONENTS[Number(opponentId) % OPPONENTS.length];
   if (RESET_FUNCTION) {
     await rcon(`function ${RESET_FUNCTION}`);
@@ -300,7 +302,7 @@ const server = net.createServer((socket) => {
       let req;
       try { req = JSON.parse(line); } catch { socket.write(JSON.stringify({ error: 'bad json' }) + '\n'); continue; }
       try {
-        if (req.cmd === 'reset') { const obs = await reset(req.opponent); socket.write(JSON.stringify({ obs, obsB: obsFor(B), info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B] } }) + '\n'); }
+        if (req.cmd === 'reset') { const obs = await reset(req.opponent, req.max_steps); socket.write(JSON.stringify({ obs, obsB: obsFor(B), info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B] } }) + '\n'); }
         else if (req.cmd === 'step') socket.write(JSON.stringify(await step(req.action ?? [], req.actionB ?? null)) + '\n');
         else if (req.cmd === 'close') { socket.end(); }
         else socket.write(JSON.stringify({ error: 'unknown cmd' }) + '\n');

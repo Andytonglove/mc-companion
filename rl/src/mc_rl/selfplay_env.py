@@ -42,6 +42,8 @@ class SelfPlayEnv(gym.Env):
         req = {"cmd": "reset"}
         if options and options.get("opponent") is not None:
             req["opponent"] = int(options["opponent"])
+        if options and options.get("max_steps") is not None:
+            req["max_steps"] = int(options["max_steps"])
         response = self._request(req)
         self._last_obs = np.asarray(response["obs"], dtype=np.float32)
         self._obs_b = np.asarray(response.get("obsB", np.zeros(24)), dtype=np.float32)
