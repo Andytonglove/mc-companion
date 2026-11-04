@@ -919,6 +919,17 @@ r_t = (对 B 伤害 - 1.0 × 自身受伤) / 120
 - 归一化后选模指标不再被 episode 长度完全带偏，但策略仍在 7k 后退化；
 - 仍不能作为 20 HP 稳定方案。
 
+## 9.53 阶段 A：potential reward + 对手池 + 多 arena（2026-11-04）
+
+- bridge 新增 `SP_REWARD_MODE=potential`：
+  `r_t = 0.99*Φ(s_t+1) - Φ(s_t)`，`Φ=(B_hp-A_hp)/40`，死亡/击杀只 ±0.2；
+- bridge 新增 `SP_OPPONENT_POOL`，默认 6 种：full20/full15/full10/walk20/passive20/aggressive20；
+- Python `reset(options={'opponent': id})` 已支持；
+- `max-players` 提到 20；
+- **8 arena 压垮 server**：arena2 reset 出现 RCON timeout；回退到 **4 arena** 后 4 个 reset 均正常；
+- 4 arena raw 吞吐约 16 step/s；
+- 训练脚本 `train_pool_potential.py` 已写，但首次训练在训练后评估阶段卡住（worker 仍占用 8899，评估又连同一端口），无有效训练结果；已修 `venv.close()`，待重跑。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；

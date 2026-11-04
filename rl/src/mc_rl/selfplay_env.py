@@ -39,7 +39,10 @@ class SelfPlayEnv(gym.Env):
 
     def reset(self, *, seed: int | None = None, options: dict | None = None):
         super().reset(seed=seed)
-        response = self._request({"cmd": "reset"})
+        req = {"cmd": "reset"}
+        if options and options.get("opponent") is not None:
+            req["opponent"] = int(options["opponent"])
+        response = self._request(req)
         self._last_obs = np.asarray(response["obs"], dtype=np.float32)
         self._obs_b = np.asarray(response.get("obsB", np.zeros(24)), dtype=np.float32)
         self._done = False

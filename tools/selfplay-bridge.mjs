@@ -10,6 +10,10 @@ const RCON = { host: '127.0.0.1', port: Number(process.env.SP_RCON_PORT ?? 25576
 const TCP_PORT = Number(process.env.SP_TCP_PORT ?? 8899);
 const B_MODE = process.env.SP_B_MODE ?? 'full';
 const B_START_HEALTH = Number(process.env.SP_B_HEALTH ?? 20);
+const DEFAULT_OPPONENTS = [{ name: 'full20', mode: 'full', health: 20 }, { name: 'full15', mode: 'full', health: 15 }, { name: 'full10', mode: 'full', health: 10 }, { name: 'walk20', mode: 'walk', health: 20 }, { name: 'passive20', mode: 'passive', health: 20 }, { name: 'aggressive20', mode: 'full', health: 20, strafe: true, attackRange: 3.2 }];
+let OPPONENTS = DEFAULT_OPPONENTS;
+if (process.env.SP_OPPONENT_POOL) { try { OPPONENTS = JSON.parse(process.env.SP_OPPONENT_POOL); } catch (e) { console.error('bad SP_OPPONENT_POOL', e.message); } }
+let currentOpponent = { name: 'default', mode: B_MODE, health: B_START_HEALTH, strafe: false, attackRange: 2.8 };
 const ARENA_ID = Number(process.env.SP_ARENA_ID ?? 0);
 const ARENA_X = Number(process.env.SP_ARENA_X ?? ARENA_ID * 1000);
 const REWARD_MODE = process.env.SP_REWARD_MODE ?? 'dense';
@@ -70,7 +74,8 @@ async function waitTicks(n) {
   await Promise.race([p, sleep(300)]);
 }
 
-async function reset() {
+async function reset(opponentId = undefined) {
+  if (opponentId !== undefined && OPPONENTS.length) currentOpponent = OPPONENTS[Number(opponentId) % OPPONENTS.length];
   if (RESET_FUNCTION) {
     await rcon(`function ${RESET_FUNCTION}`);
   } else {
@@ -79,7 +84,7 @@ async function reset() {
     await rcon(`effect give ${A} minecraft:instant_health 1 10 true`);
     await rcon(`effect give ${B} minecraft:instant_health 1 10 true`);
   }
-  if (B_START_HEALTH < 20) await rcon(`damage ${B} ${20 - B_START_HEALTH} minecraft:generic`);
+  if (currentOpponent.health < 20) await rcon(`damage ${B} ${20 - currentOpponent.health} minecraft:generic`);
   await waitTicks(2);
   for (const name of names) {
     const target = bots[name].players?.[oppName(name)]?.entity;
@@ -217,16 +222,19 @@ async function scriptedB() {
   bot.setControlState('right', false);
   bot.setControlState('jump', false);
   bot.setControlState('sprint', false);
-  if (B_MODE === 'passive') return;
+  if (currentOpponent.mode === 'passive') return;
   const dist = bot.entity.position.distanceTo(target.position);
   try { await bot.lookAt(target.position.offset(0, 1.6, 0), true); } catch {}
   bot.setControlState('forward', dist > 1.8);
   bot.setControlState('sprint', dist > 2.2);
-  if (B_MODE === 'walk') {
+  if (currentOpponent.mode === 'walk') {
     if (dist <= 1.8) bot.setControlState('left', true);
     return;
   }
-  if (dist <= 2.8) {
+  if (currentOpponent.strafe) {
+    bot.setControlState(stepCount % 20 < 10 ? 'left' : 'right', true);
+  }
+  if (dist <= (currentOpponent.attackRange ?? 2.8)) {
     lastAttackAt[B] = Date.now();
     lastSwingAt[B] = Date.now();
     attackIssued[B] = true;
@@ -252,17 +260,26 @@ async function step(action, actionB = null) {
   recentDamage = { [A]: damageToSelf, [B]: damageToOpp };
   // Reward: only opponent damage, self damage, win/loss, and time pressure.
   // No distance shaping or proximity-attack bonus.
-  let reward = REWARD_MODE === 'damage_norm' ? (damageToOpp - 1.0 * damageToSelf) / maxSteps
+  const aDied = beforeA <= 0 || lastHealth[A] <= 0 || (beforeA < 15 && lastHealth[A] > beforeA + 5);
+  const bDied = beforeB <= 0 || lastHealth[B] <= 0 || (beforeB < 15 && lastHealth[B] > beforeB + 5);
+  let reward;
+  if (REWARD_MODE === 'potential') {
+    const afterBForPhi = bDied ? 0 : lastHealth[B];
+    const afterAForPhi = aDied ? 0 : lastHealth[A];
+    const phiBefore = (beforeB - beforeA) / 40;
+    const phiAfter = (afterBForPhi - afterAForPhi) / 40;
+    reward = 0.99 * phiAfter - phiBefore;
+    if (aDied) reward -= 0.2;
+    if (bDied) reward += 0.2;
+  } else reward = REWARD_MODE === 'damage_norm' ? (damageToOpp - 1.0 * damageToSelf) / maxSteps
     : REWARD_MODE === 'damage' ? damageToOpp - 1.0 * damageToSelf
     : REWARD_MODE === 'clean' ? -0.01
     : REWARD_MODE === 'terminal' ? 0.1 * damageToOpp - 0.02 * damageToSelf - 0.005
     : REWARD_MODE === 'hybrid' ? 0.2 * damageToOpp - 0.01
     : damageToOpp - 0.6 * damageToSelf - 0.01;
   let done = false;
-  const aDied = beforeA <= 0 || lastHealth[A] <= 0 || (beforeA < 15 && lastHealth[A] > beforeA + 5);
-  const bDied = beforeB <= 0 || lastHealth[B] <= 0 || (beforeB < 15 && lastHealth[B] > beforeB + 5);
-  if (aDied) { if (REWARD_MODE !== 'damage' && REWARD_MODE !== 'damage_norm') reward -= REWARD_MODE === 'terminal' ? 10 : 5; done = true; }
-  if (bDied) { if (REWARD_MODE !== 'damage' && REWARD_MODE !== 'damage_norm') reward += 10; done = true; }
+  if (aDied) { if (REWARD_MODE !== 'damage' && REWARD_MODE !== 'damage_norm' && REWARD_MODE !== 'potential') reward -= REWARD_MODE === 'terminal' ? 10 : 5; done = true; }
+  if (bDied) { if (REWARD_MODE !== 'damage' && REWARD_MODE !== 'damage_norm' && REWARD_MODE !== 'potential') reward += 10; done = true; }
   if (stepCount >= maxSteps) {
     if (REWARD_MODE === 'terminal' && !aDied && !bDied) reward -= 10;
     else if (REWARD_MODE === 'hybrid' && !aDied && !bDied) reward -= 5;
@@ -283,7 +300,7 @@ const server = net.createServer((socket) => {
       let req;
       try { req = JSON.parse(line); } catch { socket.write(JSON.stringify({ error: 'bad json' }) + '\n'); continue; }
       try {
-        if (req.cmd === 'reset') { const obs = await reset(); socket.write(JSON.stringify({ obs, obsB: obsFor(B), info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B] } }) + '\n'); }
+        if (req.cmd === 'reset') { const obs = await reset(req.opponent); socket.write(JSON.stringify({ obs, obsB: obsFor(B), info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B] } }) + '\n'); }
         else if (req.cmd === 'step') socket.write(JSON.stringify(await step(req.action ?? [], req.actionB ?? null)) + '\n');
         else if (req.cmd === 'close') { socket.end(); }
         else socket.write(JSON.stringify({ error: 'unknown cmd' }) + '\n');
