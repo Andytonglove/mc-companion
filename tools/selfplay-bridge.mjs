@@ -37,6 +37,7 @@ try {
     await rcon(`gamemode survival ${name}`);
     await rcon(`clear ${name}`);
     await rcon(`give ${name} minecraft:iron_sword 1`);
+    await rcon(`item replace entity ${name} weapon.offhand with minecraft:shield 1`);
     await rcon(`effect clear ${name}`);
   }
 } catch {}
@@ -171,7 +172,7 @@ function obsFor(name) {
     result[33] = p.onGround ? 1 : 0;
     result[34] = bot.controlState?.sprint ? 1 : 0;
     result[35] = String(bot.heldItem?.name ?? '').includes('sword') ? 1 : 0;
-    result[36] = 0; // no shield in snn
+    result[36] = (bot.usingHeldItem && (bot.inventory?.slots?.[45]?.name ?? '').includes('shield')) ? 1 : 0;
     result[37] = 0; // no armor in snn
     result[38] = (otherEntity.height ?? 1.8) / 2;
     result[39] = Math.abs(yawErr) < 0.35 ? 1 : 0;
@@ -199,7 +200,7 @@ async function applyAction(name, action) {
   bot.setControlState('jump', jump === 1);
   bot.setControlState('sprint', sprint === 1);
   // No shield/use item in the current PvP loadout; keep indices aligned.
-  if (shield === 1) { try { bot.activateItem(); } catch {} }
+  if (shield === 1) { try { bot.activateItem(true); } catch {} }
   else { try { bot.deactivateItem(); } catch {} }
   if (use === 1) { try { bot.activateItem(); } catch {} }
   else if (use === 2) { try { bot.deactivateItem(); } catch {} }
@@ -288,7 +289,18 @@ async function step(action, actionB = null) {
     done = true;
   }
   const distNow = bots[A]?.entity && bots[B]?.entity ? bots[A].entity.position.distanceTo(bots[B].entity.position) : null;
-  return { obs: obsFor(A), reward, done, info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B], step: stepCount, aDied, bDied, distance: distNow, dmgOpp: damageToOpp, dmgSelf: damageToSelf, reward } };
+  const aEnt = bots[A]?.entity, bEnt = bots[B]?.entity;
+  return { obs: obsFor(A), reward, done, info: {
+    selfHealth: lastHealth[A], oppHealth: lastHealth[B], step: stepCount, aDied, bDied,
+    distance: distNow, distBefore, dmgOpp: damageToOpp, dmgSelf: damageToSelf, reward,
+    aHurtTime: aEnt?.hurtTime ?? null, bHurtTime: bEnt?.hurtTime ?? null,
+    aOnGround: aEnt?.onGround ?? null, bOnGround: bEnt?.onGround ?? null,
+    aAttack: Boolean(attackIssued[A]), bAttack: Boolean(attackIssued[B]),
+    aPos: aEnt ? [aEnt.position.x, aEnt.position.y, aEnt.position.z] : null,
+    bPos: bEnt ? [bEnt.position.x, bEnt.position.y, bEnt.position.z] : null,
+    aHeld: bots[A]?.heldItem?.name ?? null, bHeld: bots[B]?.heldItem?.name ?? null, aUsing: Boolean(bots[A]?.usingHeldItem), bUsing: Boolean(bots[B]?.usingHeldItem),
+    aOffhand: bots[A]?.inventory?.slots?.[45]?.name ?? null, bOffhand: bots[B]?.inventory?.slots?.[45]?.name ?? null,
+  } };
 }
 
 const server = net.createServer((socket) => {
