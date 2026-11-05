@@ -206,6 +206,35 @@ MC 更接近**分布式实时系统**，不是 GPU 向量化环境。
 
 ## 9. 当前已具备
 
+Phase 1–3 已实测：
+
+| arena | shard | bots | RPPO 采样/更新 |
+|---:|---:|---:|---|
+| 4 | 1 | 8 | 1024 步通过 |
+| 8 | 2 | 16 | 1024 步通过 |
+| **16** | **4** | **32** | **1024 步通过，90.7 steps/s** |
+
+16 arena 实测：
+
+```text
+4 server shard
+32 bots
+0 timeout
+RPPO 16 路采集 + 更新
+1024 steps / 11.29s = 90.7 steps/s
+```
+
+复现：
+
+```bash
+# 先停掉全部 server
+node tools/setup-shards.mjs
+# 然后分别启动 4 个 server 与 4 个 arena pool
+```
+
+注意：当前 `train_multiarena_rppo` 仍是 **A 策略 + 脚本 B** 的 16 路 RPPO，尚未接入 A/B 双策略 self-play。
+
+
 - 4 arena 采集器：`tools/start-arena-pool.mjs`、`tournament.py`；
 - 数据格式：`obsA/B, actA/B, rewA/B, done, policy`；
 - 实测 32.1 steps/s；

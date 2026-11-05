@@ -6,7 +6,8 @@ import mineflayer from '../executor/node_modules/mineflayer/index.js';
 import { rconCommand, readRconPasswordFromProperties } from './rcon.mjs';
 
 const PORT = Number(process.env.SP_SERVER_PORT ?? 25567);
-const RCON = { host: '127.0.0.1', port: Number(process.env.SP_RCON_PORT ?? 25576), password: readRconPasswordFromProperties('.server-rl/server.properties') };
+const RCON_PASSWORD_PATH = process.env.SP_RCON_PASSWORD_PATH ?? '.server-rl2/server.properties';
+const RCON = { host: '127.0.0.1', port: Number(process.env.SP_RCON_PORT ?? 25576), password: readRconPasswordFromProperties(RCON_PASSWORD_PATH) };
 const TCP_PORT = Number(process.env.SP_TCP_PORT ?? 8899);
 const B_MODE = process.env.SP_B_MODE ?? 'full';
 const B_REACTION_MS = Number(process.env.SP_B_REACTION_MS ?? 350);
