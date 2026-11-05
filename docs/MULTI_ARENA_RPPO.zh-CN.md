@@ -274,6 +274,28 @@ steps 240
 
 ## 10. 共享策略 + side token（20k 结果）
 
+### zero-sum 复测
+
+把 A/B transition 的 reward 改成：
+
+```text
+A: rA - rB
+B: rB - rA
+```
+
+20,480 步，32 虚拟 env：
+
+```text
+93.16 steps/s
+eval 10 局：A 0 胜 / B 0 胜 / 10 draw
+ep_len 85.6
+```
+
+zero-sum 去掉了协作激励，但**镜像共享策略仍然收敛到平局**。
+
+### 早期协作奖励结果
+
+
 实现：
 
 - 一个 RPPO 同时控制 A/B；
