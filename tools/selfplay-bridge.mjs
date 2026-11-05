@@ -10,7 +10,7 @@ const RCON = { host: '127.0.0.1', port: Number(process.env.SP_RCON_PORT ?? 25576
 const TCP_PORT = Number(process.env.SP_TCP_PORT ?? 8899);
 const B_MODE = process.env.SP_B_MODE ?? 'full';
 const B_START_HEALTH = Number(process.env.SP_B_HEALTH ?? 20);
-const DEFAULT_OPPONENTS = [{ name: 'full20', mode: 'full', health: 20 }, { name: 'full15', mode: 'full', health: 15 }, { name: 'full10', mode: 'full', health: 10 }, { name: 'walk20', mode: 'walk', health: 20 }, { name: 'passive20', mode: 'passive', health: 20 }, { name: 'aggressive20', mode: 'full', health: 20, strafe: true, attackRange: 3.2 }];
+const DEFAULT_OPPONENTS = [{ name: 'full20', mode: 'full', health: 20 }, { name: 'full15', mode: 'full', health: 15 }, { name: 'full10', mode: 'full', health: 10 }, { name: 'walk20', mode: 'walk', health: 20 }, { name: 'passive20', mode: 'passive', health: 20 }, { name: 'aggressive20', mode: 'full', health: 20, strafe: true, attackRange: 3.2 }, { name: 'full20slow', mode: 'full', health: 20, attackInterval: 10 }];
 let OPPONENTS = DEFAULT_OPPONENTS;
 if (process.env.SP_OPPONENT_POOL) { try { OPPONENTS = JSON.parse(process.env.SP_OPPONENT_POOL); } catch (e) { console.error('bad SP_OPPONENT_POOL', e.message); } }
 let currentOpponent = { name: 'default', mode: B_MODE, health: B_START_HEALTH, strafe: false, attackRange: 2.8 };
@@ -236,7 +236,7 @@ async function scriptedB() {
   if (currentOpponent.strafe) {
     bot.setControlState(stepCount % 20 < 10 ? 'left' : 'right', true);
   }
-  if (dist <= (currentOpponent.attackRange ?? 2.8)) {
+  if (dist <= (currentOpponent.attackRange ?? 2.8) && stepCount % (currentOpponent.attackInterval ?? 1) === 0) {
     lastAttackAt[B] = Date.now();
     lastSwingAt[B] = Date.now();
     attackIssued[B] = true;
