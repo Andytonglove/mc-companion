@@ -1243,6 +1243,53 @@ MaskablePPO + Knight reward + tuned B，6k 步。
 - 攻击次数很多但命中/伤害很低（full20 4.14，passive 0）；
 - 现在瓶颈从 combat 分支转移到 **movement/positioning**。
 
+## 9.66 BC/DAgger 解决 full20（2026-11-05）
+
+### 教师基准
+
+`teacher40`（kite 规则，40 维 bridge obs）对 tuned full20：
+
+```text
+10/10
+dealt 18.0
+taken 3.6
+steps 29.9
+attack 14% / shield 86%
+```
+
+### BC
+
+- 教师数据：30 局 full20 + 10 局 full15 + 10 局 full10；
+- PPO-shaped MLP，多分类 CE；
+- 验证集准确率 98.8%；
+- full20 独立 10 种子：**5/10**，dealt 12.33 / taken 12.0。
+
+### DAgger
+
+- 第 1 轮：BC 策略跑 15 局，教师给访问状态打标签，重训；
+  - full20：0/10，dealt 4.2 / taken 15.3（退化）
+- 第 2 轮：继续聚合 15 局，重训；
+  - full20：**10/10**，dealt 19.2 / taken 11.4，steps 161.7
+  - full15：5/5
+  - full10：5/5
+
+held-out 179900–179909：
+
+```text
+full20 10/10
+dealt 19.3
+taken 12.7
+steps 156.3
+```
+
+### 结论
+
+- BC 单独有分布漂移：训练准确率高但 full20 只有 5/10；
+- DAgger 第 2 轮修正后达到 **20/20 独立种子**（10 评估 + 10 held-out）；
+- 这是当前第一个在 tuned full20 上稳定全胜的策略；
+- 仍是规则教师的模仿策略，不是纯 PPO 从零学会；
+- 模型备份：`rl/artifacts/bc-selfplay/full20-dagger-policy.zip`（gitignore，需单独保留）。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
