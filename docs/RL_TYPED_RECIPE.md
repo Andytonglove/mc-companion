@@ -1366,6 +1366,34 @@ DAgger hard full20: 10/10, 18.1/11.43, 24.6
 - 交替 self-play 出现明显不对称/漂移；
 - 当前最佳仍是 DAgger 模型。
 
+## 9.69 from-scratch raw self-play（2026-11-05）
+
+- A/B 都随机初始化；
+- raw 9 头动作；
+- Knight reward；
+- 交替 PPO，每边 4×512=2048 步；
+- 不用 DAgger、不用脚本 B。
+
+结果（P0 vs P1，10 种子）：
+
+```text
+胜率     1/10
+dealt    4.50
+taken    2.10
+steps    238.3
+```
+
+动作分布（heads: forward/strafe/yaw/pitch/attack/shield/jump/sprint/use）：
+
+```text
+2383 / 2357 / 5394 / 0 / 2383 / 434 / 2383 / 125 / 0
+```
+
+- 动作分散，没有形成有效攻击/防守；
+- 大量超时；
+- 2048 步/边远不足以从零学会 raw 9 头 PvP；
+- Knight Battle 的 MA-POCA self-play 很可能训练了远多于 2k 步，且场景/动作更小。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
