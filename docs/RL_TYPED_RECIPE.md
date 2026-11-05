@@ -1290,6 +1290,42 @@ steps 156.3
 - 仍是规则教师的模仿策略，不是纯 PPO 从零学会；
 - 模型备份：`rl/artifacts/bc-selfplay/full20-dagger-policy.zip`（gitignore，需单独保留）。
 
+## 9.67 hard B 验证 + PPO 微调（2026-11-05）
+
+原始 hard B：
+
+```text
+reaction 0ms
+attack cooldown 0ms
+aim noise 0
+sprint true
+```
+
+DAgger 策略：
+
+| 对手 | 胜率 | dealt | taken | steps |
+|---|---:|---:|---:|---:|
+| full20 | 10/10 | 18.1 | 11.43 | 24.6 |
+| full15 | 5/5 | 12.6 | 8.96 | 19.6 |
+| full10 | 5/5 | 6.8 | 6.56 | 14.0 |
+
+teacher 同样 10/10、5/5、5/5。
+
+PPO 微调（从 DAgger 初始化，5e-5，2k 步，Knight reward）：
+
+| 对手 | 胜率 | dealt | taken | steps |
+|---|---:|---:|---:|---:|
+| full20 | 10/10 | 19.15 | 16.71 | 138.5 |
+| full15 | 5/5 | 14.4 | 12.24 | 104.8 |
+| full10 | 5/5 | 9.4 | 8.8 | 71.4 |
+
+结论：
+
+- DAgger 策略对原始 hard B 仍 10/10，跨 full15/full10 也全胜；
+- PPO 微调没有提升，反而 taken 和 steps 明显变差；
+- 保留 DAgger 作为当前最佳策略，不做 PPO 部署；
+- 模型备份：`rl/artifacts/bc-selfplay/full20-dagger-policy.zip`。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
