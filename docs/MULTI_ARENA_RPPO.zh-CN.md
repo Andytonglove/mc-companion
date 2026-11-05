@@ -272,7 +272,33 @@ steps 240
 - 但仍是从零随机初始化，1024 步不足以学会终结；
 - 下一步应把双策略扩展到 16 arena，并配合 DAgger 先验/更长训练。
 
-## 10. 当前已具备
+## 10. 共享策略 + side token（20k 结果）
+
+实现：
+
+- 一个 RPPO 同时控制 A/B；
+- observation 追加 side token（A=1，B=0）；
+- 32 路 virtual env（16 arena ×2 side）；
+- 20,480 步，82.8 steps/s。
+
+结果：
+
+```text
+self-play eval:
+episodes 10
+A wins   0
+B wins   0
+draws    10
+ep_len   192.8
+```
+
+原因：
+
+- A/B 的 transition 都进入同一 PPO，奖励按各自 side 返回；
+- 策略可以同时最大化 A/B 收益，于是学会“不打架/拖延”的均衡；
+- 共享策略需要 **zero-sum reward**（A 的 reward = rA - rB，B 的 reward = rB - rA），否则不是对抗目标。
+
+## 11. 当前已具备
 
 Phase 1–3 已实测：
 
