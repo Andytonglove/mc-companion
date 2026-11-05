@@ -1020,6 +1020,28 @@ shield: 0
 - slow 课程让伤害能力崩塌，没有学会防守；
 - 单纯降低对手攻击频率不是有效课程。
 
+## 9.59 装备审计：训练 bot 没有盾（2026-11-05）
+
+证据：
+
+- `selfplay-bridge.mjs` 启动装备只有：
+  - `gamemode survival`
+  - `clear`
+  - `give minecraft:iron_sword 1`
+  - `effect clear`
+- 没有 `minecraft:shield`，没有 offhand 装备；
+- bridge 自己的注释：
+  - `No shield/use item in the current PvP loadout; keep indices aligned.`
+- `DiscreteCombatEnv` 的 action 12 → `shield=1` → `bot.activateItem()`；没有盾时该动作是 no-op；
+- `env.py` 的 `DEFAULT_COMBAT_LOADOUT` 虽然写 `shield: true`，但 selfplay bridge 没有使用这个 loadout。
+
+结论：
+
+- A/B 双方都只有铁剑；
+- 之前“策略 100% 选 action 11、shield 0 次，说明策略不探索防守”的判断**不成立**；
+- shield 0 次是因为没有盾，不是策略偏好；
+- slow 课程“没学会防守”的解释也需要撤回，至少不能归因于策略拒绝 shield。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
