@@ -1,0 +1,212 @@
+# 16 Arena 并行 + Recurrent PPO 目标架构
+
+## 1. 先给结论
+
+当前单 MC server：
+
+```text
+1 arena / 2 bots    ~16 steps/s
+3 arena / 6 bots    27.5 steps/s
+4 arena / 8 bots    32–35 steps/s
+8 arena / 16 bots   已过载
+```
+
+因此 **16 arena / 32 bots 不能靠单 server 直接扩展**。
+
+要支持 16 arena，推荐：
+
+```text
+4 个 MC server 分片
+每个 shard 4 arena / 8 bots
+中央 Python RPPO trainer
+```
+
+或资源更紧时：
+
+```text
+8 个 shard × 2 arena
+```
+
+## 2. 目标架构
+
+```text
+Shard 0: MC server 0  (25568/25577)  arena 0..3  → bridges 8899..8902
+Shard 1: MC server 1  (25578/25587)  arena 4..7  → bridges 8903..8906
+Shard 2: MC server 2  (25588/25597)  arena 8..11 → bridges 8907..8910
+Shard 3: MC server 3  (25598/25607)  arena 12..15→ bridges 8911..8914
+                         │
+                         ▼
+                ArenaWorker / VecEnv (16 arenas)
+                         │
+                 轨迹 + LSTM state + episode_start
+                         ▼
+                Central RPPO trainer (GPU/CPU)
+                         │
+                   broadcast weights
+```
+
+每个 arena 2 bots，总计 32 bots。
+
+## 3. RPPO 的关键约束
+
+### 3.1 按 arena 维护 LSTM state
+
+每个 arena 是独立 episode：
+
+```text
+obsA/B
+actionA/B
+rewardA/B
+done/truncated
+episode_start
+policy_version
+```
+
+RPPO 的 hidden state 必须按 arena 保存，episode reset 时清零。  
+不能把 16 个 arena 的时间步随意 flatten 成一个序列。
+
+### 3.2 按 rollout 固定策略
+
+一次 rollout 内：
+
+```text
+policy version 固定
+对手固定
+arena 不轮换 policy
+```
+
+PPO 的 ratio 依赖 on-policy 数据。  
+winner-stays/challenger 轮换只能在 rollout 之间发生。
+
+### 3.3 两条 policy 不能混 batch
+
+A/B 是不同策略：
+
+```text
+A 的 transition 只对应 π_A
+B 的 transition 只对应 π_B
+```
+
+两种做法：
+
+1. **共享策略 + side token**（推荐，接近 MA-POCA）
+2. A/B 两个模型，各自 PPO 更新，交替同步
+
+不要把一个 PPO batch 同时更新两个独立策略。
+
+### 3.4 RPPO 更新成本
+
+之前实测：
+
+```text
+2 arena 环境：15.5 step/s
+RecurrentPPO 512 步：242s，4.2 fps
+2048 步 / 1 epoch：7.35 fps
+```
+
+collector 不是瓶颈；**recurrent update** 是瓶颈。
+
+16 arena 的采样会更宽，但不能把 `n_steps` 无限拉长：
+
+```text
+n_steps 256–512 / arena
+BPTT 64–128
+batch 以 sequence 为单位
+```
+
+否则 BPTT 显存/时间会爆炸。
+
+## 4. 推荐训练循环
+
+```text
+for iteration:
+  1. broadcast current weights
+  2. 16 arenas × 256 steps = 4096 transitions
+  3. 按 arena 组 sequence，保留 episode_start/done
+  4. 共享策略：A/B 都进同一 PPO buffer（带 side token）
+     或两个模型：分别更新
+  5. PPO update（GPU，sequence minibatch）
+  6. 评估 / 更新 league / 轮换 challenger
+```
+
+## 5. 16 arena 资源估计
+
+```text
+4 × MC server：每个约 1.5–2GB RAM
+32 × mineflayer bots：CPU 很重
+Python trainer：1 GPU 或强 CPU
+```
+
+风险不在显存，而在：
+
+```text
+Java server tick
+32 个 bot 客户端
+Mineflayer 实体/物理处理
+loopback 网络
+```
+
+## 6. 和 IsaacSim 的区别
+
+IsaacSim：
+
+```text
+GPU 并行物理
+无真实网络 bot
+上千 env 可同进程
+```
+
+MC：
+
+```text
+真实 Java server tick
+每个 bot 是独立客户端
+网络 + 实体同步
+2 tick/step
+```
+
+所以不能按 IsaacSim 的 `num_envs=4000` 类比 MC。  
+MC 更接近**分布式实时系统**，不是 GPU 向量化环境。
+
+## 7. 三条路线
+
+### 路线 A：多 server 分片（最现实）
+
+```text
+4 shard × 4 arena
+中央 RPPO
+```
+
+优点：保留真实 MC。  
+缺点：32 bots 成本高，运维复杂。
+
+### 路线 B：server-side fake player / mod
+
+用 Fabric/Carpet 类 fake player 在服务端控制 bot，减少 32 个 mineflayer 客户端。  
+优点：单 server 可承载更多 arena。  
+缺点：需要写 mod，工作量大。
+
+### 路线 C：轻量 sim + MC 验证
+
+```text
+自建 headless combat sim / GPU sim
+用 MC 做最终验证和 sim-to-real
+```
+
+优点：能真正接近 IsaacSim 的并行规模。  
+缺点：sim-to-real gap。
+
+## 8. 建议的落地顺序
+
+1. 先把 **4 arena / 8 bots** 的 RPPO 训练循环跑通；
+2. 再做 **2 shard × 4 arena**（8 arena）验证分布式；
+3. 最后扩到 **4 shard × 4 arena**（16 arena）；
+4. 若瓶颈是 bot 客户端，再考虑 fake player / mod；
+5. 若瓶颈是 MC tick，转路线 C。
+
+## 9. 当前已具备
+
+- 4 arena 采集器：`tools/start-arena-pool.mjs`、`tournament.py`；
+- 数据格式：`obsA/B, actA/B, rewA/B, done, policy`；
+- 实测 32.1 steps/s；
+- 未实现 16 arena 分片、中央 RPPO trainer、自动重连。
