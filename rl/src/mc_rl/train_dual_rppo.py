@@ -24,7 +24,7 @@ def make_model(out,seed,n=4):
 def main():
     p=argparse.ArgumentParser();p.add_argument('--ports',default='8899,8900,8901,8902');p.add_argument('--steps',type=int,default=512);p.add_argument('--rounds',type=int,default=2);p.add_argument('--out',default='runs/dual-rppo')
     a=p.parse_args();ports=[int(x) for x in a.ports.split(',')];out=Path(a.out);out.mkdir(parents=True,exist_ok=True)
-    pa=make_model(out/'pA.zip',1);pb=make_model(out/'pB.zip',2)
+    pa=make_model(out/'pA.zip',1,n=len(ports));pb=make_model(out/'pB.zip',2,n=len(ports))
     def venv(role,opp):
         return VecMonitor(SubprocVecEnv([lambda p=p: RPPORoleEnv(role,p,opp) for p in ports],start_method='fork'))
     curve=[];t0=time.perf_counter()

@@ -204,7 +204,7 @@ MC 更接近**分布式实时系统**，不是 GPU 向量化环境。
 4. 若瓶颈是 bot 客户端，再考虑 fake player / mod；
 5. 若瓶颈是 MC tick，转路线 C。
 
-## 9. 双策略 RPPO（4 arena 验证）
+## 9. 双策略 RPPO（4/16 arena 验证）
 
 `multiarena_selfplay.py` + `train_dual_rppo.py`：
 
@@ -213,7 +213,19 @@ MC 更接近**分布式实时系统**，不是 GPU 向量化环境。
 - 交替训练，对手为冻结的另一边；
 - LSTM state 按 env 维护，episode reset 清空。
 
-本次 4 arena 结果：
+16 arena 结果（1 轮，A/B 各 1024 步）：
+
+```text
+eval P0 vs P1, 8 seeds:
+wins 0/8
+dealt 0.00
+taken 0.00
+steps 240
+```
+
+接口、16 路 LSTM state、4 shard 均通过；仍是冷启动无终结。
+
+4 arena 结果：
 
 ```text
 A/B 各 2 轮 × 512 步 = 1024 步
