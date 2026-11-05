@@ -6,7 +6,7 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv
 from mc_rl.selfplay_pair import RawRoleEnv
 
-OUT=Path('runs/typed-pvp-selfplay-raw-scratch');OUT.mkdir(parents=True,exist_ok=True)
+OUT=Path('runs/typed-pvp-selfplay-raw-scratch-5k');OUT.mkdir(parents=True,exist_ok=True)
 PORT=8899;H=240
 
 def env(role,opp=None):
@@ -15,7 +15,7 @@ p0=PPO('MlpPolicy',env('A'),learning_rate=3e-4,n_steps=256,batch_size=128,n_epoc
 p1=PPO('MlpPolicy',env('B'),learning_rate=3e-4,n_steps=256,batch_size=128,n_epochs=10,gamma=0.99,gae_lambda=0.95,ent_coef=0.05,device='cpu',seed=102)
 p0.save(OUT/'p0.zip');p1.save(OUT/'p1.zip')
 curve=[]
-for rnd in range(4):
+for rnd in range(10):
     ea=env('A',str(OUT/'p1.zip'));p0.set_env(ea);p0.learn(total_timesteps=512,reset_num_timesteps=False);p0.save(OUT/'p0.zip');ea.close()
     eb=env('B',str(OUT/'p0.zip'));p1.set_env(eb);p1.learn(total_timesteps=512,reset_num_timesteps=False);p1.save(OUT/'p1.zip');eb.close()
     curve.append({'round':rnd+1,'p0':int(p0.num_timesteps),'p1':int(p1.num_timesteps)});print(curve[-1],flush=True);(OUT/'curve.json').write_text(json.dumps(curve))
