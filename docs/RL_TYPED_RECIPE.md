@@ -1143,6 +1143,52 @@ sprint false
 - 因子化 wrapper 本身正常（smoke test 已验证），问题是**新策略冷启动没有探索到 combat 分支**；
 - 5k 步不足，且 potential reward 对“横移不挨打”也有零奖励，策略陷入不动/横移局部最优。
 
+## 9.63 Knight reward + self-play（2026-11-05）
+
+实现：
+
+- bridge 新增 `SP_REWARD_MODE=knight`：
+  - 命中 +0.3
+  - 自身受伤 -0.2
+  - 击杀 `+3 - step/maxSteps`
+  - 死亡 `-(3 - step/maxSteps)`
+  - 每步 `-1/maxSteps`
+  - 盾挡成功 +0.02
+- 新增 A/B 双模型 self-play：
+  - `FactorizedRoleEnv` 同时返回 obsA/obsB、rewardA/rewardB；
+  - 交替训练 P0（A）和 P1（B），每轮 512 步，对手为冻结 checkpoint；
+  - PPO + factorized `[6,3,2]`，2 arena。
+
+结果（4 轮，P0/P1 各 2048 步）：
+
+```text
+eval P0 vs frozen P1, 10 seeds:
+wins 0/10
+dealt 0.00
+taken 0.00
+steps 240
+```
+
+动作分布：
+
+```text
+combat: none 720 / attack 0 / shield 0
+move:   forward 720
+```
+
+reward audit：
+
+```text
+脚本 A action=sprint_attack vs passive
+命中步 +0.25
+空挥步 -0.05
+```
+
+所以 Knight reward 接线正确，但 2k 步 self-play 仍没有探索到攻击：
+- 不是一个“reward 符号错误”；
+- 是冷启动 + 训练量不足；
+- Knight Battle 的 MA-POCA/self-play 很可能训练了远多于 2k 步，且其场景/动作空间更小。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；

@@ -263,6 +263,17 @@ async function scriptedB() {
   }
 }
 
+function knightReward(dealt, taken, died, oppDied, shieldBlock) {
+  const timeRatio = stepCount / Math.max(1, maxSteps);
+  let r = -1 / Math.max(1, maxSteps);
+  if (dealt > 0) r += 0.3;
+  if (taken > 0) r -= 0.2;
+  if (shieldBlock) r += 0.02;
+  if (oppDied) r += 3 - timeRatio;
+  if (died) r -= 3 - timeRatio;
+  return r;
+}
+
 async function step(action, actionB = null) {
   stepCount += 1;
   attackIssued = { [A]: false, [B]: false };
@@ -283,8 +294,12 @@ async function step(action, actionB = null) {
   // No distance shaping or proximity-attack bonus.
   const aDied = beforeA <= 0 || lastHealth[A] <= 0 || (beforeA < 15 && lastHealth[A] > beforeA + 5);
   const bDied = beforeB <= 0 || lastHealth[B] <= 0 || (beforeB < 15 && lastHealth[B] > beforeB + 5);
+  const aShieldBlock = Boolean(bots[A]?.usingHeldItem && (bots[A]?.inventory?.slots?.[45]?.name ?? '').includes('shield')) && attackIssued[B] && damageToSelf === 0;
+  const bShieldBlock = Boolean(bots[B]?.usingHeldItem && (bots[B]?.inventory?.slots?.[45]?.name ?? '').includes('shield')) && attackIssued[A] && damageToOpp === 0;
   let reward;
-  if (REWARD_MODE === 'potential') {
+  if (REWARD_MODE === 'knight') {
+    reward = knightReward(damageToOpp, damageToSelf, aDied, bDied, aShieldBlock);
+  } else if (REWARD_MODE === 'potential') {
     const afterBForPhi = bDied ? 0 : lastHealth[B];
     const afterAForPhi = aDied ? 0 : lastHealth[A];
     const phiBefore = (beforeB - beforeA) / 40;
@@ -299,8 +314,8 @@ async function step(action, actionB = null) {
     : REWARD_MODE === 'hybrid' ? 0.2 * damageToOpp - 0.01
     : damageToOpp - 0.6 * damageToSelf - 0.01;
   let done = false;
-  if (aDied) { if (REWARD_MODE !== 'damage' && REWARD_MODE !== 'damage_norm' && REWARD_MODE !== 'potential') reward -= REWARD_MODE === 'terminal' ? 10 : 5; done = true; }
-  if (bDied) { if (REWARD_MODE !== 'damage' && REWARD_MODE !== 'damage_norm' && REWARD_MODE !== 'potential') reward += 10; done = true; }
+  if (aDied) { if (REWARD_MODE !== 'damage' && REWARD_MODE !== 'damage_norm' && REWARD_MODE !== 'potential' && REWARD_MODE !== 'knight') reward -= REWARD_MODE === 'terminal' ? 10 : 5; done = true; }
+  if (bDied) { if (REWARD_MODE !== 'damage' && REWARD_MODE !== 'damage_norm' && REWARD_MODE !== 'potential' && REWARD_MODE !== 'knight') reward += 10; done = true; }
   if (stepCount >= maxSteps) {
     if (REWARD_MODE === 'terminal' && !aDied && !bDied) reward -= 10;
     else if (REWARD_MODE === 'hybrid' && !aDied && !bDied) reward -= 5;
@@ -308,9 +323,17 @@ async function step(action, actionB = null) {
   }
   const distNow = bots[A]?.entity && bots[B]?.entity ? bots[A].entity.position.distanceTo(bots[B].entity.position) : null;
   const aEnt = bots[A]?.entity, bEnt = bots[B]?.entity;
-  return { obs: obsFor(A), reward, done, info: {
+  let rewardB = 0;
+  if (REWARD_MODE === 'knight') rewardB = knightReward(damageToSelf, damageToOpp, bDied, aDied, bShieldBlock);
+  else if (REWARD_MODE === 'potential') {
+    const phiB = (beforeA - beforeB) / 40, phiB2 = ((aDied ? 0 : lastHealth[A]) - (bDied ? 0 : lastHealth[B])) / 40;
+    rewardB = 0.99 * phiB2 - phiB;
+    if (bDied) rewardB += 0.2;
+    if (aDied) rewardB -= 0.2;
+  }
+  return { obs: obsFor(A), obsB: obsFor(B), reward, rewardB, done, info: {
     selfHealth: lastHealth[A], oppHealth: lastHealth[B], step: stepCount, aDied, bDied,
-    distance: distNow, distBefore, dmgOpp: damageToOpp, dmgSelf: damageToSelf, reward,
+    distance: distNow, distBefore, dmgOpp: damageToOpp, dmgSelf: damageToSelf, reward, rewardB,
     aHurtTime: aEnt?.hurtTime ?? null, bHurtTime: bEnt?.hurtTime ?? null,
     aOnGround: aEnt?.onGround ?? null, bOnGround: bEnt?.onGround ?? null,
     aAttack: Boolean(attackIssued[A]), bAttack: Boolean(attackIssued[B]),
@@ -333,7 +356,7 @@ const server = net.createServer((socket) => {
       try { req = JSON.parse(line); } catch { socket.write(JSON.stringify({ error: 'bad json' }) + '\n'); continue; }
       try {
         if (req.cmd === 'reset') { const obs = await reset(req.opponent, req.max_steps); socket.write(JSON.stringify({ obs, obsB: obsFor(B), info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B] } }) + '\n'); }
-        else if (req.cmd === 'step') socket.write(JSON.stringify(await step(req.action ?? [], req.actionB ?? null)) + '\n');
+        else if (req.cmd === 'step') { const r = await step(req.action ?? [], req.actionB ?? null); socket.write(JSON.stringify({ obs: r.obs, obsB: r.obsB, reward: r.reward, rewardB: r.rewardB, done: r.done, info: r.info }) + '\n'); }
         else if (req.cmd === 'close') { socket.end(); }
         else socket.write(JSON.stringify({ error: 'unknown cmd' }) + '\n');
       } catch (e) { socket.write(JSON.stringify({ error: String(e?.message ?? e) }) + '\n'); }
