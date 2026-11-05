@@ -1420,6 +1420,38 @@ attack 1787 / shield 1922 / jump 2226 / sprint 611 / use 2102
 - 若继续 from-scratch，需要至少数万步/边，当前实时 MC 成本很高；
 - DAgger 仍是唯一稳定 full20 策略。
 
+## 9.71 多 arena 并行擂台采集（2026-11-05）
+
+新增：
+
+- `tools/start-arena-pool.mjs`：启动 N 个 arena bridge；
+- `rl/src/mc_rl/tournament.py`：并行擂台 + winner-stays 轮换；
+- `rl/src/mc_rl/run_tournament.py`：CLI 采集；
+- `docs/ARENA_POOL.zh-CN.md`：运行说明。
+
+实测：
+
+| arena | bots | steps/s |
+|---:|---:|---:|
+| 1 | 2 | ~16 |
+| 3 | 6 | 27.5 |
+| 4 | 8 | 32–35 |
+
+3000 步 / 4 arena：32.1 steps/s、30 matches、0 errors、0 bot timeouts。
+
+数据同时保存 A/B 的：
+
+```text
+obs, action, reward, done, policy name
+```
+
+局限：
+
+- 只验证 arena 0–3；
+- 2 bots/arena；
+- 未实现 bot 超时自动重连；
+- 数据尚未接入训练。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
