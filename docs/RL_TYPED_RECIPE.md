@@ -1326,6 +1326,46 @@ PPO 微调（从 DAgger 初始化，5e-5，2k 步，Knight reward）：
 - 保留 DAgger 作为当前最佳策略，不做 PPO 部署；
 - 模型备份：`rl/artifacts/bc-selfplay/full20-dagger-policy.zip`。
 
+## 9.68 DAgger 初始化后的 PPO self-play（2026-11-05）
+
+A/B 都从 DAgger 初始化：
+
+- raw 9 头动作；
+- 交替 PPO，每边 2×512 步；
+- Knight reward；
+- self-play（对手是冻结的另一边）。
+
+self-play 互测：
+
+```text
+P0 vs P1: 1/10, dealt 5.4, taken 13.2
+P1 vs P0: 7/10, dealt 15.2, taken 12.0
+```
+
+说明 side/policy 不对称，self-play 没有形成对称强策略。
+
+对脚本 B：
+
+| 模型 | 对手 | 胜率 | dealt | taken | steps |
+|---|---|---|---:|---:|---:|
+| P0 | tuned full20 | 10/10 | 18.4 | 5.4 | 30.2 |
+| P1 | tuned full20 | 10/10 | 18.2 | 7.2 | 29.0 |
+| P0 | hard full20 | 10/10 | 18.26 | 12.47 | 26.1 |
+| P1 | hard full20 | 10/10 | 17.8 | 13.39 | 25.8 |
+
+对照：
+
+```text
+DAgger hard full20: 10/10, 18.1/11.43, 24.6
+```
+
+结论：
+
+- self-play 没有突破 DAgger 上限；
+- tuned B 上 P0 taken 5.4 是特定对手收益，hard B 上退化到 12.47；
+- 交替 self-play 出现明显不对称/漂移；
+- 当前最佳仍是 DAgger 模型。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；

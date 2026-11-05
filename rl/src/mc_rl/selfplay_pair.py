@@ -87,3 +87,26 @@ class FactorizedRoleEnv(gym.Env):
         r=rA if self.role=='A' else rB
         return self._obs(),float(r),self._done,False,info
     def close(self): self.client.close()
+
+class RawRoleEnv(gym.Env):
+    """Role env with the original 9-head action space (for DAgger-initialized PPO)."""
+    def __init__(self, role: str, port=8899, opponent_path: str|None=None):
+        from mc_rl.env import ACTION_NVEC_COMBAT
+        self.role=role.upper(); self.client=PairClient(port=port)
+        self.opponent=PPO.load(opponent_path,device='cpu') if opponent_path else None
+        self.observation_space=spaces.Box(-np.inf,np.inf,(40,),dtype=np.float32)
+        self.action_space=spaces.MultiDiscrete(ACTION_NVEC_COMBAT)
+        self._obsA=np.zeros(40,dtype=np.float32);self._obsB=np.zeros(40,dtype=np.float32);self._done=False
+    def _obs(self): return self._obsB if self.role=='B' else self._obsA
+    def reset(self,*,seed=None,options=None):
+        super().reset(seed=seed)
+        self._obsA,self._obsB,info=self.client.reset(seed=seed,options=options)
+        self._done=False;return self._obs(),info
+    def step(self,action):
+        if self._done: raise RuntimeError('step after done; reset')
+        opp,_=self.opponent.predict(self._obsA if self.role=='B' else self._obsB,deterministic=True)
+        if self.role=='A': aA,aB=action,opp
+        else: aA,aB=opp,action
+        self._obsA,self._obsB,rA,rB,done,info=self.client.step(aA,aB)
+        self._done=bool(done);return self._obs(),float(rA if self.role=='A' else rB),self._done,False,info
+    def close(self): self.client.close()
