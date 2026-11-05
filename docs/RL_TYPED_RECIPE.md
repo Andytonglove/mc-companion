@@ -1215,6 +1215,34 @@ reward audit：
 - 1024 步强制不足以让 attack 成为稳定策略；
 - 仅“强制选攻击”不够，还需要更长 bootstrap 或攻击先验/教师。
 
+## 9.65 分阶段攻击 mask（2026-11-05）
+
+实现：
+
+```text
+阶段1 0–2000：近距离只允许 attack；远距离只允许 move/none
+阶段2 2000–4000：近距离允许 attack/shield，禁止 none
+阶段3 4000+：全部放开
+```
+
+MaskablePPO + Knight reward + tuned B，6k 步。
+
+结果：
+
+| 对手 | 胜率 | dealt | taken | combat(none/attack/shield) | moves |
+|---|---:|---:|---:|---|---|
+| full20 | 0/10 | 4.14 | 18.00 | 0/544/0 | right 542 |
+| full15 | 0/5 | 3.18 | 18.00 | 0/259/0 | right 259 |
+| full10 | 0/5 | 3.88 | 18.00 | 0/274/0 | right 273 |
+| passive20 | 0/5 | 0.00 | 0 | 0/1200/0 | right 1200 |
+
+结论：
+
+- 分阶段 mask **成功让策略稳定选择 attack**；
+- 但移动坍缩为一直向右，既没有接近也没有 aim/距离控制；
+- 攻击次数很多但命中/伤害很低（full20 4.14，passive 0）；
+- 现在瓶颈从 combat 分支转移到 **movement/positioning**。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
