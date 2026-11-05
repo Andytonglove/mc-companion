@@ -204,7 +204,28 @@ MC 更接近**分布式实时系统**，不是 GPU 向量化环境。
 4. 若瓶颈是 bot 客户端，再考虑 fake player / mod；
 5. 若瓶颈是 MC tick，转路线 C。
 
-## 9. 双策略 RPPO（4/16 arena 验证）
+## 9. 双策略 RPPO（16 arena 长训结果）
+
+关键修复：raw 9 头 RPPO 的 yaw/pitch 不再由策略负责，改由自动瞄准覆盖；策略仍控制移动/攻击/盾/跳跃/冲刺。否则从零训练会出现 `pitch=0` 永远打不中。
+
+16 arena / 4 shard / 32 bots：
+
+```text
+10 轮 × 512 步
+A/B 各 10,240 步
+```
+
+评估：
+
+```text
+8 seeds: 7/8, dealt 16.35, taken 15.75, 35.0 steps
+held-out 20 seeds (183100-183119):
+18/20, dealt 16.9, taken 14.17, 32.8 steps
+```
+
+这是从零 RPPO self-play 第一次形成有效战斗。
+
+## 4/16 arena 早期验证
 
 `multiarena_selfplay.py` + `train_dual_rppo.py`：
 
