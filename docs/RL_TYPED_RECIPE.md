@@ -1189,6 +1189,32 @@ reward audit：
 - 是冷启动 + 训练量不足；
 - Knight Battle 的 MA-POCA/self-play 很可能训练了远多于 2k 步，且其场景/动作空间更小。
 
+## 9.64 attack bootstrap：MaskablePPO 强制 combat=attack（2026-11-05）
+
+实现：
+
+- `ForcedAttackEnv` 提供 flattened action mask（11 维）；
+- 前 1024 个 env step：
+  - `combat=none` 非法
+  - `combat=shield` 非法
+  - 只允许 `combat=attack`
+- `MaskablePPO`，保证 logprob 与实际动作一致；
+- Knight reward + tuned B，2 arena，5k 步。
+
+结果（mask 放开后评估）：
+
+| 对手 | 胜率 | dealt | taken | combat(none/attack/shield) |
+|---|---:|---:|---:|---|
+| full20 | 0/10 | 0.00 | 18.00 | 399/9/0 |
+| full15 | 0/5 | 0.00 | 18.00 | 211/0/0 |
+| full10 | 0/5 | 1.20 | 18.20 | 205/10/0 |
+| passive20 | 0/5 | 3.60 | 0 | 1193/7/0 |
+
+- 强制阶段 reward 能到 2–3（有命中）；
+- mask 放开后策略又退回 `combat=none`；
+- 1024 步强制不足以让 attack 成为稳定策略；
+- 仅“强制选攻击”不够，还需要更长 bootstrap 或攻击先验/教师。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
