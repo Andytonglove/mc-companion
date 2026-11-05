@@ -1073,6 +1073,50 @@ shield: 0
 - 即使修好动作空间，也必须同时让 A 能防守，并给 B 增加反应延迟/攻击间隔做公平性对照；
 - 训练目标应从“打满 20 血”改成“先活过 B 的 3 次有效攻击”。
 
+## 9.61 full20 分层诊断 + 因子化动作（2026-11-05）
+
+### full20 失败的原因分层
+
+1. **盾根本没装备**：已修；副手 shield + `activateItem(true)`；实测格挡 30 步 `dmgSelf=0`；
+2. **脚本 B 是超人类对手**：
+   - 每步 `lookAt`，零反应延迟；
+   - 距离 ≤2.8 每步尝试攻击；
+   - 控制实验：policy 1/10、固定 action11 1/10、裸 forward+sprint+attack 1/10；
+   - 同一 action11 打 passive20 是 5/5；
+   - A/B 命中率约 28%/31%，A 攻击次数更多但无效距离攻击更多；
+3. **训练分布有 HP 优势**：B15/B10 赢得多，B20 等血时没有防守能力；
+4. **扁平 13 动作**：shield 与移动/攻击互斥，但没有盾时这不是唯一原因；
+5. **reward 次要**：potential 不直接奖励“少挨打”，但动作/对手问题更前置。
+
+### 因子化动作
+
+新增 `FactorizedCombatEnv`：
+
+```text
+move:   none/forward/back/left/right/sprint-forward   6
+combat: none/attack/shield                            3
+jump:   no/yes                                        2
+= 36 组合
+```
+
+- 支持 shield + move；
+- 支持 attack + move；
+- 保留自动瞄准；
+- 实测 `[5,2,0]` 举盾+前进时 `aUsing=true`、副手 shield；
+- 旧 Discrete13 模型不兼容，新模型需从头/先验训练。
+
+### Knight Battle 迁移判断
+
+不能直接搬代码：Unity C#/ML-Agents + 3D 物理 vs Java MC + Node bridge + Python SB3。
+可迁移的是设计：
+
+- 因子化动作（已实现）；
+- shield 独立分支 + 移速惩罚；
+- HP 归一化、伤害/击杀比例、存活小惩罚；
+- timeout 按 HP/优势判；
+- self-play / 对手池，而不是零延迟完美脚本；
+- 小格挡奖励（+0.02）避免防守主导。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；
