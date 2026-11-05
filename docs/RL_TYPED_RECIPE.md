@@ -1117,6 +1117,32 @@ jump:   no/yes                                        2
 - self-play / 对手池，而不是零延迟完美脚本；
 - 小格挡奖励（+0.02）避免防守主导。
 
+## 9.62 tuned-B + factorized cold start（2026-11-05）
+
+B 难度固化进 selfplay bridge：
+
+```text
+reaction 350ms
+attack cooldown 1100ms
+aim noise 0.12
+sprint false
+```
+
+因子化动作从零训练 5k（2 arena，240 步，full20 50%）：
+
+| 对手 | 胜率 | dealt | taken | combat 分布(none/attack/shield) |
+|---|---:|---:|---:|---|
+| full20 | 0/10 | 0.00 | 18.00 | 451/0/0 |
+| full15 | 0/5 | 0.00 | 18.00 | 206/0/0 |
+| full10 | 0/5 | 0.00 | 18.00 | 213/0/0 |
+| walk20 | 0/5 | 0.00 | 0 | 1200/0/0 |
+| passive20 | 0/5 | 0.00 | 0 | 1200/0/0 |
+
+- 策略只选 `move=left` 和 `combat=none`；
+- 从未攻击、从未举盾；
+- 因子化 wrapper 本身正常（smoke test 已验证），问题是**新策略冷启动没有探索到 combat 分支**；
+- 5k 步不足，且 potential reward 对“横移不挨打”也有零奖励，策略陷入不动/横移局部最优。
+
 ## 10. 已知限制
 
 - 当前 5/5 只覆盖 skeleton 的 5 个固定种子；

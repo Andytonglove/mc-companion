@@ -9,6 +9,10 @@ const PORT = Number(process.env.SP_SERVER_PORT ?? 25567);
 const RCON = { host: '127.0.0.1', port: Number(process.env.SP_RCON_PORT ?? 25576), password: readRconPasswordFromProperties('.server-rl/server.properties') };
 const TCP_PORT = Number(process.env.SP_TCP_PORT ?? 8899);
 const B_MODE = process.env.SP_B_MODE ?? 'full';
+const B_REACTION_MS = Number(process.env.SP_B_REACTION_MS ?? 350);
+const B_ATTACK_COOLDOWN_MS = Number(process.env.SP_B_ATTACK_COOLDOWN_MS ?? 1100);
+const B_AIM_NOISE = Number(process.env.SP_B_AIM_NOISE ?? 0.12);
+const B_SPRINT = process.env.SP_B_SPRINT === '1' || process.env.SP_B_SPRINT === 'true';
 const B_START_HEALTH = Number(process.env.SP_B_HEALTH ?? 20);
 const DEFAULT_OPPONENTS = [{ name: 'full20', mode: 'full', health: 20 }, { name: 'full15', mode: 'full', health: 15 }, { name: 'full10', mode: 'full', health: 10 }, { name: 'walk20', mode: 'walk', health: 20 }, { name: 'passive20', mode: 'passive', health: 20 }, { name: 'aggressive20', mode: 'full', health: 20, strafe: true, attackRange: 3.2 }, { name: 'full20slow', mode: 'full', health: 20, attackInterval: 10 }];
 let OPPONENTS = DEFAULT_OPPONENTS;
@@ -48,6 +52,8 @@ let lastHealth = { [A]: 20, [B]: 20 };
 let lastAttackAt = { [A]: -1e9, [B]: -1e9 };
 let lastSwingAt = { [A]: -1e9, [B]: -1e9 };
 let recentDamage = { [A]: 0, [B]: 0 };
+let bPerceived = null;
+let bPerceiveAt = 0;
 let attackIssued = { [A]: false, [B]: false };
 const BASE_MAX_STEPS = Number(process.env.SP_MAX_STEPS ?? 300);
 let maxSteps = BASE_MAX_STEPS;
@@ -96,6 +102,8 @@ async function reset(opponentId = undefined, stepsOverride = undefined) {
   lastHealth = { [A]: healthOf(A), [B]: healthOf(B) };
   lastAttackAt = { [A]: -1e9, [B]: -1e9 };
   lastSwingAt = { [A]: -1e9, [B]: -1e9 };
+  bPerceived = null;
+  bPerceiveAt = 0;
   recentDamage = { [A]: 0, [B]: 0 };
   attackIssued = { [A]: false, [B]: false };
   stepCount = 0;
@@ -227,9 +235,17 @@ async function scriptedB() {
   bot.setControlState('sprint', false);
   if (currentOpponent.mode === 'passive') return;
   const dist = bot.entity.position.distanceTo(target.position);
-  try { await bot.lookAt(target.position.offset(0, 1.6, 0), true); } catch {}
+  const now = Date.now();
+  const reactionMs = currentOpponent.reactionMs ?? B_REACTION_MS;
+  if (!bPerceived || now - bPerceiveAt >= reactionMs) {
+    bPerceived = target.position.clone();
+    bPerceiveAt = now;
+  }
+  const noise = currentOpponent.aimNoise ?? B_AIM_NOISE;
+  const aim = bPerceived.offset((Math.random() * 2 - 1) * noise, 1.6, (Math.random() * 2 - 1) * noise);
+  try { await bot.lookAt(aim, true); } catch {}
   bot.setControlState('forward', dist > 1.8);
-  bot.setControlState('sprint', dist > 2.2);
+  bot.setControlState('sprint', (currentOpponent.sprint ?? B_SPRINT) && dist > 2.2);
   if (currentOpponent.mode === 'walk') {
     if (dist <= 1.8) bot.setControlState('left', true);
     return;
@@ -237,9 +253,11 @@ async function scriptedB() {
   if (currentOpponent.strafe) {
     bot.setControlState(stepCount % 20 < 10 ? 'left' : 'right', true);
   }
-  if (dist <= (currentOpponent.attackRange ?? 2.8) && stepCount % (currentOpponent.attackInterval ?? 1) === 0) {
-    lastAttackAt[B] = Date.now();
-    lastSwingAt[B] = Date.now();
+  const pdist = bot.entity.position.distanceTo(bPerceived);
+  const cooldown = currentOpponent.attackCooldownMs ?? B_ATTACK_COOLDOWN_MS;
+  if (pdist <= (currentOpponent.attackRange ?? 2.8) && now - lastAttackAt[B] > cooldown && stepCount % (currentOpponent.attackInterval ?? 1) === 0) {
+    lastAttackAt[B] = now;
+    lastSwingAt[B] = now;
     attackIssued[B] = true;
     try { bot.attack(target); } catch {}
   }
