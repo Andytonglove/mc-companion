@@ -597,3 +597,23 @@ rl/runs/fixed-pool-curve/curve.json
 ```
 
 注意：曲线后段 ep_rew 下降，说明固定池训练 20k 后也开始过训练；应早停/换池。
+
+
+## 21. P1 → mob 92→40 诊断（2026-11-06）
+
+新增 `rl/src/mc_rl/combat40_adapter.py`，把 92 维 combat obs 映射到 P1 的 40 维。
+
+P1 实跑结果：
+
+| 对手 | 胜率 | 备注 |
+|---|---:|---|
+| skeleton | 3/5 | 两局 100 步未终结，一局 targetHP5 |
+| zombie | 2/3 | 一局 100 步 targetHP11 |
+| creeper | 3/3 | 两局自身低血 |
+
+结论：
+
+- 92→40 适配器能让 P1 打 mob，但不是稳定方案；
+- 适配器丢失 target type、creeper fuse、投射物等关键字段；
+- 只能作为诊断，不应作为最终整合架构；
+- mob 侧已有原生 92 维 RNN 策略，动作空间同为 9 头，适合做统一 92 维的起点。
