@@ -382,7 +382,32 @@ passed false
 结论：固定 DAgger 继续训练导致候选坍缩为不交战，门控拒绝。  
 P1 仍是已接受的 challenger；新候选不得替换。
 
-## 14. 当前已具备
+## 14. 混合对手池（DAgger/P0/P1/teacher）
+
+配置：
+
+```text
+起点 P1
+16 arena
+episode 级采样对手
+20,480 步
+161.97 steps/s
+```
+
+门控：
+
+```text
+vs DAgger: 5/20
+dealt 9.15
+taken 16.28
+steps 36.4
+passed false
+```
+
+结论：混合池避免了 0 伤害坍缩，但仍明显弱于 DAgger，门控拒绝。  
+P1 仍是 accepted challenger，DAgger 仍是 anchor。
+
+## 15. 当前已具备
 
 Phase 1–3 已实测：
 
