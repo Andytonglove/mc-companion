@@ -617,3 +617,31 @@ P1 实跑结果：
 - 适配器丢失 target type、creeper fuse、投射物等关键字段；
 - 只能作为诊断，不应作为最终整合架构；
 - mob 侧已有原生 92 维 RNN 策略，动作空间同为 9 头，适合做统一 92 维的起点。
+
+
+## 22. 统一 92 维训练（第一版）
+
+实现：
+
+- `PvP92Env`: 40→92 + autoaim
+- mob: native 92
+- 8 PvP + 1 mob
+- `SubprocVecEnv`，9 env
+
+训练：
+
+```text
+8,640 步
+392.36s
+22.02 steps/s
+```
+
+评估：
+
+```text
+mob skeleton: 4/5
+PvP vs scripted: 0/5
+```
+
+结论：92 维管线跑通，但 **mob 主导，PvP 没学起来**。  
+下一步不是继续 joint PPO，而是先做 **P1→92 蒸馏**，再按域采样/加权。

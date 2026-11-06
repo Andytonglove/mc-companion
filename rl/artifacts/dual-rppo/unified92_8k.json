@@ -1,0 +1,8 @@
+{
+  "model": "runs/unified92-8k/policy.zip",
+  "training": {"steps": 8640, "seconds": 392.36, "steps_per_s": 22.02, "envs": 9, "pvp_envs": 8, "mob_envs": 1},
+  "curve": "runs/unified92-8k/curve.json",
+  "pvp_vs_scripted": {"wins": 0, "n": 5, "steps": [42,59,56,40,42]},
+  "mob_skeleton": {"wins": 4, "n": 5, "rows": [[true,87,3],[true,59,11],[false,100,4],[true,56,11],[true,35,12]]},
+  "conclusion": "92-dim pipeline works but mob dominates; PvP needs P1 distillation / separate weighting"
+}
