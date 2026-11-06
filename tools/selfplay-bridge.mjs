@@ -24,6 +24,14 @@ const ARENA_X = Number(process.env.SP_ARENA_X ?? ARENA_ID * 1000);
 const REWARD_MODE = process.env.SP_REWARD_MODE ?? 'dense';
 const RESET_FUNCTION = process.env.SP_RESET_FUNCTION ?? null;
 const rcon = (command) => rconCommand({ ...RCON, command });
+
+async function ensureLoadout(name) {
+  try {
+    await rcon(`gamemode survival ${name}`);
+    await rcon(`item replace entity ${name} weapon.mainhand with minecraft:iron_sword 1`);
+    await rcon(`item replace entity ${name} weapon.offhand with minecraft:shield 1`);
+  } catch {}
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const names = [`SelfPlayA${ARENA_ID}`, `SelfPlayB${ARENA_ID}`];
 const A = names[0], B = names[1];
@@ -42,7 +50,7 @@ try {
     await rcon(`gamemode survival ${name}`);
     await rcon(`clear ${name}`);
     await rcon(`give ${name} minecraft:iron_sword 1`);
-    await rcon(`item replace entity ${name} weapon.offhand with minecraft:shield 1`);
+    await ensureLoadout(name);
     await rcon(`effect clear ${name}`);
   }
 } catch {}
@@ -95,6 +103,7 @@ async function reset(opponentId = undefined, stepsOverride = undefined) {
     await rcon(`effect give ${B} minecraft:instant_health 1 10 true`);
   }
   if (currentOpponent.health < 20) await rcon(`damage ${B} ${20 - currentOpponent.health} minecraft:generic`);
+  for (const name of names) await ensureLoadout(name);
   await waitTicks(2);
   for (const name of names) {
     const target = bots[name].players?.[oppName(name)]?.entity;
