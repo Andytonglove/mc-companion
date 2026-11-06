@@ -320,7 +320,23 @@ ep_len   192.8
 - 策略可以同时最大化 A/B 收益，于是学会“不打架/拖延”的均衡；
 - 共享策略需要 **zero-sum reward**（A 的 reward = rA - rB，B 的 reward = rB - rA），否则不是对抗目标。
 
-## 11. 当前已具备
+## 11. 双 RPPO 跨策略评估
+
+| 对局 | 胜率 | dealt | taken | steps |
+|---|---:|---:|---:|---:|
+| P0 vs DAgger | 0/10 | 8.71 | 17.86 | 43.7 |
+| P1 vs DAgger | 3/10 | 8.79 | 16.80 | 32.6 |
+| P0 vs teacher | 10/10 | 16.46 | 12.60 | 32.2 |
+| P1 vs teacher | 8/10 | 17.33 | 14.40 | 35.1 |
+
+结论：
+
+- 双 RPPO 能赢规则教师，但**输给 DAgger**；
+- 说明它主要在 self-play/teacher 分布内强，跨策略泛化不足；
+- DAgger 仍是当前最强基准；
+- 下一步应把 DAgger 作为 league anchor，而不是只让 P0/P1 互打。
+
+## 12. 当前已具备
 
 Phase 1–3 已实测：
 
