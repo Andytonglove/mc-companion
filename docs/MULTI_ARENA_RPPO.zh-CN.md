@@ -356,7 +356,33 @@ DAgger = anchor
 P1 hard B 细节：dealt 18.30 / taken 16.88 / 27.8 步。  
 DAgger anchor 仍是 hard B 20/20、taken 11.43；因此 **DAgger 继续做 anchor，P1 只进 league 挑战者池**。
 
-## 13. 当前已具备
+## 13. P1 vs DAgger 继续训练（失败）
+
+配置：
+
+```text
+起点 P1
+对手固定 DAgger
+16 arena
+20,480 步
+75.95s / 269.65 steps/s
+```
+
+门控：
+
+```text
+candidate vs DAgger:
+wins 0/20
+dealt 0.0
+taken 0.0
+steps 240
+passed false
+```
+
+结论：固定 DAgger 继续训练导致候选坍缩为不交战，门控拒绝。  
+P1 仍是已接受的 challenger；新候选不得替换。
+
+## 14. 当前已具备
 
 Phase 1–3 已实测：
 

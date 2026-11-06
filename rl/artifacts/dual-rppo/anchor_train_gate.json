@@ -1,0 +1,6 @@
+{
+  "candidate": "runs/anchor-rppo-p1/candidate.zip",
+  "training": {"steps": 20480, "envs": 16, "seconds": 75.95, "steps_per_s": 269.65},
+  "gate_vs_DAgger": {"wins": 0, "n": 20, "dealt": 0.0, "taken": 0.0, "steps": 240.0, "passed": false},
+  "decision": "rejected; P1 remains the accepted challenger"
+}
