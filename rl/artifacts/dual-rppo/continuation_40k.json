@@ -1,0 +1,8 @@
+{
+  "init": "20k knight_attack pA/pB",
+  "continued_steps": 40960,
+  "seconds": 1184.61,
+  "final_eval_p0_vs_p1": {"wins": 4, "n": 8, "dealt": 19.44, "taken": 18.63, "steps": 141.5},
+  "final_p1_vs_p0": {"wins": 10, "n": 20, "dealt": 18.98, "taken": 18.58, "steps": 203.1},
+  "decision": "40k worse than 20k (P1 10/20 vs 14/20); keep 20k pB as best P1"
+}

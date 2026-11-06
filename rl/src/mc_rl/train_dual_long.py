@@ -35,8 +35,12 @@ class _Dummy(gym.Env):
     def reset(self,**kw): return np.zeros(40,dtype=np.float32),{}
     def step(self,a): return np.zeros(40,dtype=np.float32),0.0,True,False,{}
 
-def make_model(out,seed,n):
-    m=RecurrentPPO('MlpLstmPolicy',DummyVecEnv([lambda: _Dummy() for _ in range(n)]),learning_rate=3e-4,n_steps=64,batch_size=32,n_epochs=2,gamma=0.99,gae_lambda=0.95,ent_coef=0.05,device='cpu',seed=seed)
+def make_model(out,seed,n,init=None):
+    denv=DummyVecEnv([lambda: _Dummy() for _ in range(n)])
+    if init:
+        m=RecurrentPPO.load(init,env=denv,device='cpu')
+    else:
+        m=RecurrentPPO('MlpLstmPolicy',denv,learning_rate=3e-4,n_steps=64,batch_size=32,n_epochs=2,gamma=0.99,gae_lambda=0.95,ent_coef=0.05,device='cpu',seed=seed)
     m.save(out);return m
 
 def evaluate(pa, pB, port, seeds=8, seed0=190000):
@@ -49,9 +53,9 @@ def evaluate(pa, pB, port, seeds=8, seed0=190000):
         w+=int(bool(info.get('bDied')));ds.append(cd);ts.append(ct);ss.append(n)
     e.close();return {'wins':w,'n':seeds,'dealt':round(float(np.mean(ds)),2),'taken':round(float(np.mean(ts)),2),'steps':round(float(np.mean(ss)),1)}
 
-def run_config(name,cfg,ports,steps,rounds,eval_every,out):
+def run_config(name,cfg,ports,steps,rounds,eval_every,out,init_a=None,init_b=None):
     d=out/name;d.mkdir(parents=True,exist_ok=True)
-    pa=make_model(d/'pA.zip',1,n=len(ports));pb=make_model(d/'pB.zip',2,n=len(ports))
+    pa=make_model(d/'pA.zip',1,n=len(ports),init=init_a);pb=make_model(d/'pB.zip',2,n=len(ports),init=init_b)
     def env(role,opp):
         return VecMonitor(SubprocVecEnv([lambda p=p: ShapedRoleEnv(role,p,opp,cfg) for p in ports],start_method='fork'))
     rows=[];t0=time.perf_counter()
@@ -62,8 +66,11 @@ def run_config(name,cfg,ports,steps,rounds,eval_every,out):
         eb.close();pb.save(d/'pB.zip')
         row={'round':rnd,'pA_steps':int(pa.num_timesteps),'pB_steps':int(pb.num_timesteps)}
         if pa.ep_info_buffer:
-            row['ep_rew_mean']=round(float(np.mean([x['r'] for x in pa.ep_info_buffer])),4)
-            row['ep_len_mean']=round(float(np.mean([x['l'] for x in pa.ep_info_buffer])),2)
+            row['pA_ep_rew_mean']=round(float(np.mean([x['r'] for x in pa.ep_info_buffer])),4)
+            row['pA_ep_len_mean']=round(float(np.mean([x['l'] for x in pa.ep_info_buffer])),2)
+        if pb.ep_info_buffer:
+            row['pB_ep_rew_mean']=round(float(np.mean([x['r'] for x in pb.ep_info_buffer])),4)
+            row['pB_ep_len_mean']=round(float(np.mean([x['l'] for x in pb.ep_info_buffer])),2)
         if rnd%eval_every==0 or rnd==rounds:
             row.update(evaluate(pa,d/'pB.zip',ports[0]))
         rows.append(row);(d/'metrics.json').write_text(json.dumps({'config':name,'cfg':cfg,'rows':rows},indent=2));print(name,row,flush=True)
@@ -71,7 +78,7 @@ def run_config(name,cfg,ports,steps,rounds,eval_every,out):
     return rows
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--ports',default='8899,8900,8901,8902');p.add_argument('--steps',type=int,default=1024);p.add_argument('--rounds',type=int,default=10);p.add_argument('--eval-every',type=int,default=2);p.add_argument('--configs',default='knight,knight_attack');p.add_argument('--out',default='runs/selfplay-long')
+    p=argparse.ArgumentParser();p.add_argument('--ports',default='8899,8900,8901,8902');p.add_argument('--steps',type=int,default=1024);p.add_argument('--rounds',type=int,default=10);p.add_argument('--eval-every',type=int,default=2);p.add_argument('--configs',default='knight,knight_attack');p.add_argument('--out',default='runs/selfplay-long');p.add_argument('--init-a',default=None);p.add_argument('--init-b',default=None)
     a=p.parse_args();ports=[int(x) for x in a.ports.split(',')];out=Path(a.out);out.mkdir(parents=True,exist_ok=True)
     cfgs={
       'knight':{},
@@ -80,5 +87,5 @@ def main():
       'knight_relative':{'damage':0.3,'relative':True},
     }
     for name in [x.strip() for x in a.configs.split(',') if x.strip()]:
-        run_config(name,cfgs[name],ports,a.steps,a.rounds,a.eval_every,out)
+        run_config(name,cfgs[name],ports,a.steps,a.rounds,a.eval_every,out,a.init_a,a.init_b)
 if __name__=='__main__': main()

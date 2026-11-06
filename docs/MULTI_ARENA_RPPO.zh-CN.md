@@ -501,3 +501,31 @@ P1 = `rl/artifacts/dual-rppo/p1-knight-attack-20k.zip`。
 - reward shaping 明显优于纯 Knight；
 - 但 20k 仍不是完全对称：P0 侧更强；
 - DAgger 仍是 anchor：hard B 20/20、taken 11.43，优于新 P1 的 15/20、taken 15.98。
+
+
+## 18. 续训到 40k（未提升）
+
+从 20k `knight_attack` 的 pA/pB 继续 20 轮：
+
+```text
+pA/pB 各 40,960 步
+1184.61s
+```
+
+指标：
+
+- P1 reward 约 6.0–6.4 平台；
+- P0 reward 从 ~6.4 降到 ~5.28；
+- 最终 P0 vs P1 4/8；
+- P1 反向 10/20（20k 时为 14/20）。
+
+结论：40k 没有继续提升，反而略退化。  
+保留 `p1-knight-attack-20k.zip` 作为最佳 P1；20k 是当前最优点。
+
+续训 metrics：
+
+```text
+rl/runs/selfplay-long/continued/knight_attack/metrics.json
+```
+
+已同时记录 pA/pB 两侧 `ep_rew_mean` / `ep_len_mean`。
