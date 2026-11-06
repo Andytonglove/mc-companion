@@ -468,3 +468,36 @@ node tools/setup-shards.mjs
 - 数据格式：`obsA/B, actA/B, rewA/B, done, policy`；
 - 实测 32.1 steps/s；
 - 未实现 16 arena 分片、中央 RPPO trainer、自动重连。
+
+
+## 17. 从零长训 20k：knight vs knight_attack（2026-11-06）
+
+每轮指标已写入：
+
+```text
+rl/runs/selfplay-long/knight/metrics.json
+rl/runs/selfplay-long/knight_attack/metrics.json
+```
+
+### knight
+
+- 20k 后 P0 侧 8/8，dealt 18.75 / taken 0.32；
+- P1 侧 9/20，19.18 / 19.19；
+- 对 DAgger 0/20，单边压制，不能进 league。
+
+### knight_attack
+
+shaping：`+0.5*damage +0.1*closing -0.005`。
+
+- 20k P0 侧 7/8，dealt 19.74 / taken 10.03；
+- P1 侧 14/20，19.31 / 18.42；
+- **对 DAgger 20/20**，19.79 / 15.78；
+- **对 hard B 15/20**，18.18 / 15.98。
+
+P1 = `rl/artifacts/dual-rppo/p1-knight-attack-20k.zip`。
+
+### 结论
+
+- reward shaping 明显优于纯 Knight；
+- 但 20k 仍不是完全对称：P0 侧更强；
+- DAgger 仍是 anchor：hard B 20/20、taken 11.43，优于新 P1 的 15/20、taken 15.98。
