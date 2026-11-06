@@ -336,7 +336,27 @@ ep_len   192.8
 - DAgger 仍是当前最强基准；
 - 下一步应把 DAgger 作为 league anchor，而不是只让 P0/P1 互打。
 
-## 12. 当前已具备
+## 12. League 门控
+
+规则：
+
+```text
+DAgger = anchor
+候选先过 DAgger 20 种子（≥60%）
+再过 hard B 20 种子（≥60%）
+```
+
+结果：
+
+| 候选 | 对 DAgger | 对 hard B | 结论 |
+|---|---:|---:|---|
+| P0 | 4/20 | 未测 | 拒绝 |
+| P1 | 16/20 | 15/20 | 接受为 challenger |
+
+P1 hard B 细节：dealt 18.30 / taken 16.88 / 27.8 步。  
+DAgger anchor 仍是 hard B 20/20、taken 11.43；因此 **DAgger 继续做 anchor，P1 只进 league 挑战者池**。
+
+## 13. 当前已具备
 
 Phase 1–3 已实测：
 
