@@ -558,3 +558,42 @@ eval: 0/8, dealt 0, taken 18.8
 
 结论：kite shaping 在交替双策略里加剧了 reward 不对称；不能直接用于当前 dual self-play。  
 KiteTeacherOpp 已进入 mixed opponent pool，下一步应固定教师/用 DAgger 数据，而不是从零双策略直接上 kite reward。
+
+
+## 20. 方案 A：单策略 + 固定对手池（突破）
+
+配置：
+
+```text
+起点 P1
+对手池: DAgger / P0 / P1 / Teacher / KiteTeacher
+objective: 3*win - 3*loss + 0.2*dealt - 0.2*taken - 0.005
+16 arena
+```
+
+结果：
+
+| 测试 | 胜率 | dealt | taken | steps |
+|---|---:|---:|---:|---:|
+| DAgger 20 种子 | 19/20 | 19.71 | 8.65 | 77.2 |
+| hard B 20 种子 | 20/20 | 19.20 | 0.90 | 49.2 |
+| hard B held-out 20 | 20/20 | 19.24 | 1.15 | 52.0 |
+| DAgger held-out 20 | 19/20 | 19.43 | 10.73 | 75.7 |
+| 实服 live 5 | 5/5 | 19.42 | 1.10 | 45.0 |
+
+模型：
+
+```text
+rl/artifacts/dual-rppo/p1-fixedpool-20k.zip
+```
+
+这是目前最强 PvP 结果，已超过 DAgger 的 hard B 表现（DAgger taken 11.43）。
+
+训练曲线：
+
+```text
+rl/artifacts/dual-rppo/fixedpool_curve.json
+rl/runs/fixed-pool-curve/curve.json
+```
+
+注意：曲线后段 ep_rew 下降，说明固定池训练 20k 后也开始过训练；应早停/换池。
