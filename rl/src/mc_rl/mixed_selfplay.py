@@ -25,7 +25,8 @@ class TeacherOpp:
     def act(self,o): return teacher_action40(o)
 
 class MixedOpponentEnv(gym.Env):
-    def __init__(self,port:int,opponents,seed=0):
+    def __init__(self,port:int,opponents,seed=0,shape:bool=False):
+        self.shape=shape
         self.client=PairClient(port=port);self.opponents=opponents;self.rng=np.random.RandomState(seed)
         self.observation_space=spaces.Box(-np.inf,np.inf,(40,),dtype=np.float32)
         self.action_space=spaces.MultiDiscrete(ACTION_NVEC_COMBAT)
@@ -38,5 +39,9 @@ class MixedOpponentEnv(gym.Env):
     def step(self,action):
         aA=auto_aim(self._obsA,action);aB=self.opp.act(self._obsB)
         self._obsA,self._obsB,rA,rB,done,info=self.client.step(aA,aB)
-        return self._obsA,float(rA),bool(done),False,info
+        r=float(rA)
+        if self.shape:
+            db=float(info.get('distBefore',0) or 0); da=float(info.get('distance',0) or 0)
+            r += 0.5*float(info.get('dmgOpp',0) or 0) + 0.1*max(-1.0,min(1.0,db-da)) - 0.005
+        return self._obsA,r,bool(done),False,info
     def close(self): self.client.close()

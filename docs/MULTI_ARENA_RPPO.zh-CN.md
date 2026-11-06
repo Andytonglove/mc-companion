@@ -407,7 +407,33 @@ passed false
 结论：混合池避免了 0 伤害坍缩，但仍明显弱于 DAgger，门控拒绝。  
 P1 仍是 accepted challenger，DAgger 仍是 anchor。
 
-## 15. 当前已具备
+## 15. 奖励 shaping + 冻结前半层（失败）
+
+配置：
+
+```text
+起点 P1
+混合对手池
+Knight + 0.5*damage + 0.1*closing - 0.005
+冻结除 action_net/value_net 外的参数
+20,480 步
+161.43 steps/s
+```
+
+门控：
+
+```text
+vs DAgger: 0/20
+dealt 0.0
+taken 0.0
+steps 240
+passed false
+```
+
+结论：冻结特征 + 局部奖励 shaping 仍坍缩为不交战。  
+不能靠“冻结 + 奖励”救回 P1；需要换训练目标/架构，或直接用 league 数据做离线学习。
+
+## 16. 当前已具备
 
 Phase 1–3 已实测：
 

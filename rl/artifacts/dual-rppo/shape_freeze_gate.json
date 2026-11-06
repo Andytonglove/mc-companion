@@ -1,0 +1,6 @@
+{
+  "candidate": "runs/mixed-shape-freeze/candidate.zip",
+  "training": {"steps": 20480, "envs": 16, "seconds": 126.87, "steps_per_s": 161.43, "shape": true, "freeze": "all except action_net/value_net"},
+  "gate_vs_DAgger": {"wins": 0, "n": 20, "dealt": 0.0, "taken": 0.0, "steps": 240.0, "passed": false},
+  "decision": "rejected; freeze+shaping collapses to no-op"
+}
