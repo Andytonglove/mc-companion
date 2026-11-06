@@ -531,3 +531,30 @@ rl/runs/selfplay-long/continued/knight_attack/metrics.json
 ```
 
 已同时记录 pA/pB 两侧 `ep_rew_mean` / `ep_len_mean`。
+
+
+## 19. Kite reward 与 kite 对手（2026-11-06）
+
+已补：
+
+- `KiteTeacherOpp`：受伤/对手挥刀时后退举盾，保持 2.2–3.4 格；
+- `kite` reward：
+  ```text
+  +0.3 * damage
+  -0.8 * taken
+  +0.1  * opponent_miss
+  +0.03 * keep_distance(2.2–5.0)
+  -0.045 * too_close(<1.5)
+  -0.005 / step
+  ```
+
+从零 16 arena 双策略到 round 6 的观察：
+
+```text
+pA_ep_rew ≈ +3.4 ~ +8.5
+pB_ep_rew ≈ -10 ~ -12
+eval: 0/8, dealt 0, taken 18.8
+```
+
+结论：kite shaping 在交替双策略里加剧了 reward 不对称；不能直接用于当前 dual self-play。  
+KiteTeacherOpp 已进入 mixed opponent pool，下一步应固定教师/用 DAgger 数据，而不是从零双策略直接上 kite reward。

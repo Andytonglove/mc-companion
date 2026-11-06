@@ -23,6 +23,19 @@ class ShapedRoleEnv(RPPORoleEnv):
                 db=float(info.get('distBefore',0) or 0); da=float(info.get('distance',0) or 0)
                 sh += float(cfg['closing'])*max(-1.0,min(1.0,db-da))
             if 'time' in cfg: sh += float(cfg['time'])
+            if 'taken' in cfg:
+                taken=float(info.get('dmgSelf',0) or 0) if self.role=='A' else float(info.get('dmgOpp',0) or 0)
+                sh += float(cfg['taken'])*taken
+            if 'miss' in cfg:
+                opp_attack=bool(info.get('bAttack',False)) if self.role=='A' else bool(info.get('aAttack',False))
+                taken=float(info.get('dmgSelf',0) or 0) if self.role=='A' else float(info.get('dmgOpp',0) or 0)
+                if opp_attack and taken==0: sh += float(cfg['miss'])
+            if 'spacing' in cfg:
+                dist=info.get('distance')
+                if dist is not None:
+                    d=float(dist)
+                    if 2.2 <= d <= 5.0: sh += float(cfg['spacing'])
+                    elif d < 1.5: sh -= float(cfg['spacing'])*1.5
             if 'health' in cfg:
                 sh += float(cfg['health'])*(float(info.get('oppHealth',0) or 0)-float(info.get('selfHealth',0) or 0))
             if cfg.get('relative') and self.role=='A': sh += float(info.get('rewardB',0) or 0)*-1.0
@@ -85,6 +98,7 @@ def main():
       'knight_attack':{'damage':0.5,'closing':0.1,'time':-0.005},
       'knight_potential':{'damage':0.2,'health':0.01},
       'knight_relative':{'damage':0.3,'relative':True},
+      'kite':{'damage':0.3,'taken':-0.8,'miss':0.1,'spacing':0.03,'time':-0.005},
     }
     for name in [x.strip() for x in a.configs.split(',') if x.strip()]:
         run_config(name,cfgs[name],ports,a.steps,a.rounds,a.eval_every,out,a.init_a,a.init_b)

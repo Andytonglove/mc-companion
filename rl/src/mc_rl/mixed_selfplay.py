@@ -24,6 +24,21 @@ class TeacherOpp:
     def reset(self,seed=None): pass
     def act(self,o): return teacher_action40(o)
 
+class KiteTeacherOpp:
+    """Rule-based retreat/shield teacher: forces candidates to chase and respect spacing."""
+    def __init__(self): self.name='kite_teacher'
+    def reset(self,seed=None): pass
+    def act(self,o):
+        a=teacher_action40(o)
+        dist=float(o[2])*12.0; cooldown=float(o[12]); hurt=float(o[24])>0.005; opp_swing=float(o[28])
+        if hurt or (opp_swing < 0.25 and dist < 3.2):
+            a[4]=0; a[5]=1; a[0]=2
+        elif not (cooldown > 0.90 and dist <= 3.0):
+            a[5]=1
+            if dist < 2.2: a[0]=2
+            elif dist > 3.4: a[0]=1
+        return a
+
 class MixedOpponentEnv(gym.Env):
     def __init__(self,port:int,opponents,seed=0,shape:bool=False):
         self.shape=shape
