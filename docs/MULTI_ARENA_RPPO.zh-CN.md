@@ -645,3 +645,26 @@ PvP vs scripted: 0/5
 
 结论：92 维管线跑通，但 **mob 主导，PvP 没学起来**。  
 下一步不是继续 joint PPO，而是先做 **P1→92 蒸馏**，再按域采样/加权。
+
+
+## 23. P1 40→92 蒸馏（成功）
+
+用 P1 40 维在 PvP 采 40 局（32 胜、2,733 步），映射到 92 维，BC 到 mob 92 维 RNN。
+
+BC：
+
+```text
+loss 52.69 → 1.14（30 epochs）
+```
+
+评估：
+
+| 测试 | 结果 |
+|---|---:|
+| PvP vs scripted B | 10/10，18.83 / 5.30 / 47.9 |
+| PvP vs hard B | 20/20，19.06 / 2.12 / 52.3 |
+| mob skeleton | 1/5 |
+| mob zombie | 5/5 |
+| mob creeper | 5/5 |
+
+结论：**92 维 PvP 蒸馏成功**，但 skeleton retention 退化。下一步先 PvP PPO 微调，再做 mob/PvP 联合课程，保护 skeleton。
