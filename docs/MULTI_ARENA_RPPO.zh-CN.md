@@ -668,3 +668,33 @@ loss 52.69 → 1.14（30 epochs）
 | mob creeper | 5/5 |
 
 结论：**92 维 PvP 蒸馏成功**，但 skeleton retention 退化。下一步先 PvP PPO 微调，再做 mob/PvP 联合课程，保护 skeleton。
+
+
+## 24. 92 维联合课程 + skeleton 保留（结果）
+
+流程：
+
+```text
+p1-92-bc
+→ PvP PPO 5,120 步
+→ PvP hard B 20/20（19.36/0.07/52.0）
+→ 1 PvP + skeleton 联合 9,280 步
+→ joint PvP hard B 20/20（19.26/0.60/53.0）
+→ skeleton-only 保留 11,328 步
+```
+
+最终 retention：
+
+| 域 | 结果 |
+|---|---:|
+| PvP hard B | 20/20，19.54 / 1.78 / 51.6 |
+| skeleton | 1/6 |
+| zombie | 5/6 |
+| creeper | 6/6 |
+
+结论：
+
+- 92 维 **PvP 已稳定过 hard B**；
+- skeleton 始终无法保留；
+- 单纯联合采样 / skeleton 单独微调都不够，属于单共享策略的域冲突；
+- 下一步应做 **domain-specific head / 两 head 共享 trunk**，或大幅提高 skeleton replay + 梯度平衡，而不是继续同一 head 混训。
