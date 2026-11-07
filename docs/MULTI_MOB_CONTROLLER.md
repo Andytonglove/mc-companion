@@ -159,3 +159,38 @@ kills: 0
 ```
 
 结论：即使目标静止，teacher 仍无法补最后一刀，说明问题在攻击执行/距离/命中，而不是目标移动。先修攻击链路，不能采 BC。
+
+
+## Direction-head 1v1 验证（2026-11-08）
+
+不做 target head；92 维原生 combat obs，动作仅 9 头：
+
+```text
+forward / strafe / yaw / pitch / attack / shield / jump / sprint / use
+```
+
+yaw/pitch 即 direction head；关闭 autoaim。
+
+教师：
+
+```text
+30 局 skeleton
+25 胜
+```
+
+BC：
+
+```text
+92 维 RNN BC
+loss 1.0 → 0.5458
+```
+
+评估（独立种子，无 autoaim）：
+
+| 对手 | 结果 |
+|---|---:|
+| skeleton | 17/20 |
+| zombie | 10/10 |
+| creeper | 10/10 |
+
+结论：**direction head 可学**，1v1 不需要 target head；后续可把同一方向头扩到 1v2。

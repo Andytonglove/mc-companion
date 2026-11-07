@@ -1,0 +1,10 @@
+{
+  "model": "rl/artifacts/dual-rppo/direction-bc.zip",
+  "observation": 92,
+  "action": "9 heads only (no target head)",
+  "autoaim": false,
+  "teacher": {"episodes": 30, "wins": 25},
+  "bc_loss": {"first": 1.0, "last": 0.5458, "epochs": 30},
+  "eval": {"skeleton": [17,20], "zombie": [10,10], "creeper": [10,10]},
+  "notes": "yaw/pitch heads act as direction head; teacher direction labels; no lookAt autoaim"
+}
