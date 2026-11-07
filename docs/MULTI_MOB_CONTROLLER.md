@@ -1,0 +1,89 @@
+# Multi-mob controller（1vK）
+
+## 目的
+
+现有 `RlEpisodeController` 是单目标：一个 `mc_rl_target`、一个 UUID、一个 health。
+`multi-mob controller` 负责 1v2/1v3 的服务端 episode：
+
+```text
+reset:
+  - 清场
+  - 重置 bot / 装备
+  - spawn K 个 mm_target
+  - 记录每个目标的 tag / entity id / health
+
+step:
+  - 接收 target index + 9 头动作
+  - 只攻击选中目标
+  - RCON 读取每个目标 health
+  - per-target damage / kill
+  - 多目标 reward / done
+```
+
+## 实现
+
+```text
+tools/multi-mob-bridge.mjs
+```
+
+启动：
+
+```bash
+MM_SERVER_PORT=25567 \
+MM_RCON_PORT=25576 \
+MM_RCON_PASSWORD_PATH=.server-rl/server.properties \
+MM_TCP_PORT=8910 \
+MM_TARGETS=2 \
+MM_TARGET_TYPE=zombie \
+node tools/multi-mob-bridge.mjs
+```
+
+协议：
+
+```json
+{"cmd":"reset","options":{}}
+{"cmd":"step","target":1,"action":[1,0,3,1,1,0,0,0,0]}
+```
+
+返回：
+
+```json
+{
+  "obs": [40],
+  "entities": [...],
+  "reward": -0.005,
+  "done": false,
+  "info": {
+    "selectedTarget": 1,
+    "damageByTarget": {"0": 6},
+    "kills": [],
+    "alive": 2,
+    "targets": [{"index":0,"health":14},{"index":1,"health":20}]
+  }
+}
+```
+
+## Python env
+
+```text
+rl/src/mc_rl/multi_mob_env.py
+MultiMobEnv
+observation_space = 73
+action_space = (5,3,3,7,3,2,2,2,2,3)
+```
+
+smoke：
+
+```text
+reset -> 2 targets, 20/20 health
+obs 73
+action_masks = [1,1,1,1,1]
+step 正常
+```
+
+## 限制
+
+- 当前只做 1v2 zombie；混编未测；
+- target index 由 `MM_TARGETS` 的生成顺序固定；
+- 尚未接入 PPO 训练；
+- 尚未做 2v2 多 bot。
