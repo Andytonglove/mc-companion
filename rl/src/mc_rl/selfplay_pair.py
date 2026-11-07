@@ -38,6 +38,7 @@ class PairClient:
     def __init__(self, host='127.0.0.1', port=8899, timeout=30.0):
         self._sock = socket.create_connection((host, port), timeout=timeout)
         self._file = self._sock.makefile('rwb', buffering=0)
+        self.entities=[]; self.entities_b=[]
     def request(self, req: dict[str, Any]):
         self._file.write((json.dumps(req)+'\n').encode())
         line=self._file.readline()
@@ -51,9 +52,14 @@ class PairClient:
         if options.get('opponent') is not None: req['opponent']=int(options['opponent'])
         if options.get('max_steps') is not None: req['max_steps']=int(options['max_steps'])
         r=self.request(req)
+        self.entities=list(r.get('entities',[]) or []); self.entities_b=list(r.get('entitiesB',[]) or [])
         return np.asarray(r['obs'],dtype=np.float32), np.asarray(r.get('obsB',r['obs']),dtype=np.float32), r.get('info',{})
-    def step(self,aA,aB):
-        r=self.request({'cmd':'step','action':[int(x) for x in aA],'actionB':[int(x) for x in aB]})
+    def step(self,aA,aB,targetA=None,targetB=None):
+        req={'cmd':'step','action':[int(x) for x in aA],'actionB':[int(x) for x in aB]}
+        if targetA is not None: req['targetA']=int(targetA)
+        if targetB is not None: req['targetB']=int(targetB)
+        r=self.request(req)
+        self.entities=list(r.get('entities',[]) or []); self.entities_b=list(r.get('entitiesB',[]) or [])
         return (np.asarray(r['obs'],dtype=np.float32),np.asarray(r.get('obsB',r['obs']),dtype=np.float32),
                 float(r['reward']),float(r.get('rewardB',0.0)),bool(r['done']),r.get('info',{}))
     def close(self):

@@ -133,6 +133,36 @@ function solidAt(bot, pos) {
   return Boolean(block && block.name !== 'air' && block.boundingBox === 'block');
 }
 
+function entitiesFor(name, limit = Number(process.env.SP_ENTITY_SLOTS ?? 4)) {
+  const bot = bots[name];
+  if (!bot?.entity) return [];
+  const self = bot.entity;
+  const out = [];
+  for (const e of Object.values(bot.entities ?? {})) {
+    if (!e || e === self || !e.position) continue;
+    if (e.username && e.username === name) continue;
+    const dx = e.position.x - self.position.x;
+    const dz = e.position.z - self.position.z;
+    const dy = e.position.y - self.position.y;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 16) continue;
+    out.push({
+      id: e.id ?? null,
+      kind: e.type ?? 'unknown',
+      name: e.username ?? e.name ?? e.displayName ?? 'unknown',
+      isPlayer: Boolean(e.username) || e.type === 'player',
+      x: e.position.x, y: e.position.y, z: e.position.z,
+      dx, dy, dz, distance: dist,
+      vx: e.velocity?.x ?? 0, vy: e.velocity?.y ?? 0, vz: e.velocity?.z ?? 0,
+      height: e.height ?? 1.8,
+      yaw: e.yaw ?? 0,
+      health: typeof e.health === 'number' ? e.health : null,
+    });
+  }
+  out.sort((a, b) => a.distance - b.distance);
+  return out.slice(0, Math.max(1, limit));
+}
+
 function obsFor(name) {
   const bot = bots[name];
   const otherEntity = bot.players?.[oppName(name)]?.entity;
@@ -198,9 +228,10 @@ function obsFor(name) {
   return result;
 }
 
-async function applyAction(name, action) {
+async function applyAction(name, action, targetId = null) {
   const bot = bots[name];
-  const target = bot.players?.[oppName(name)]?.entity;
+  const byId = targetId !== null && targetId !== undefined && bot.entities?.[targetId];
+  const target = byId ?? bot.players?.[oppName(name)]?.entity;
   if (!bot.entity) return;
   const [forward = 0, strafe = 0, yawHead = 3, pitchHead = 1, attack = 0, shield = 0, jump = 0, sprint = 0, use = 0] = action;
   let yaw = bot.entity.yaw;
@@ -284,15 +315,15 @@ function knightReward(dealt, taken, died, oppDied, shieldBlock) {
   return r;
 }
 
-async function step(action, actionB = null) {
+async function step(action, actionB = null, targetA = null, targetB = null) {
   stepCount += 1;
   attackIssued = { [A]: false, [B]: false };
   const beforeA = lastHealth[A];
   const beforeB = lastHealth[B];
   const targetBefore = bots[A].players?.[B]?.entity;
   const distBefore = targetBefore && bots[A].entity ? bots[A].entity.position.distanceTo(targetBefore.position) : 0;
-  await applyAction(A, action);
-  if (actionB) await applyAction(B, actionB);
+  await applyAction(A, action, targetA);
+  if (actionB) await applyAction(B, actionB, targetB);
   else await scriptedB();
   await waitTicks(2);
   lastHealth[A] = healthOf(A);
@@ -365,8 +396,8 @@ const server = net.createServer((socket) => {
       let req;
       try { req = JSON.parse(line); } catch { socket.write(JSON.stringify({ error: 'bad json' }) + '\n'); continue; }
       try {
-        if (req.cmd === 'reset') { const obs = await reset(req.opponent, req.max_steps); socket.write(JSON.stringify({ obs, obsB: obsFor(B), info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B] } }) + '\n'); }
-        else if (req.cmd === 'step') { const r = await step(req.action ?? [], req.actionB ?? null); socket.write(JSON.stringify({ obs: r.obs, obsB: r.obsB, reward: r.reward, rewardB: r.rewardB, done: r.done, info: r.info }) + '\n'); }
+        if (req.cmd === 'reset') { const obs = await reset(req.opponent, req.max_steps); socket.write(JSON.stringify({ obs, obsB: obsFor(B), entities: entitiesFor(A), entitiesB: entitiesFor(B), info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B] } }) + '\n'); }
+        else if (req.cmd === 'step') { const r = await step(req.action ?? [], req.actionB ?? null, req.targetA ?? null, req.targetB ?? null); socket.write(JSON.stringify({ obs: r.obs, obsB: r.obsB, entities: entitiesFor(A), entitiesB: entitiesFor(B), reward: r.reward, rewardB: r.rewardB, done: r.done, info: r.info }) + '\n'); }
         else if (req.cmd === 'close') { socket.end(); }
         else socket.write(JSON.stringify({ error: 'unknown cmd' }) + '\n');
       } catch (e) { socket.write(JSON.stringify({ error: String(e?.message ?? e) }) + '\n'); }
