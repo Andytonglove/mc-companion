@@ -150,7 +150,7 @@ async function reset(options = {}) {
   await rcon(`item replace entity ${BOT_NAME} weapon.offhand with minecraft:shield 1`);
   await waitTicks(3);
   await spawnTargets(options.types);
-  return { obs: obs40(), entities: entitiesFor(), info: { targets: targets.map((t) => ({ index: t.index, type: t.type, health: t.health })), selfHealth: healthOfBot() } };
+  return { obs: obs40(), entities: entitiesFor(), info: { targets: targets.map((t) => ({ index: t.index, type: t.type, health: t.health, entityId: t.entityId })), selfHealth: healthOfBot() } };
 }
 
 async function applyAction(targetId, action) {
@@ -177,7 +177,8 @@ async function applyAction(targetId, action) {
 
 async function step(targetIndex, action) {
   stepCount++;
-  const t = targets.find((x) => x.index === Number(targetIndex));
+  const ti = Number(targetIndex);
+  const t = ti > 0 ? targets.find((x) => x.index === ti - 1) : null;
   const targetId = t?.entityId ?? null;
   const beforeSelf = healthOfBot();
   if (targetId != null) await applyAction(targetId, action);
@@ -190,7 +191,7 @@ async function step(targetIndex, action) {
   const done = alive === 0 || selfAfter <= 0 || stepCount >= MAX_STEPS;
   return {
     obs: obs40(), entities: entitiesFor(), reward, done,
-    info: { step: stepCount, selectedTarget: targetIndex, damageByTarget: damages, kills, alive, selfHealth: selfAfter, targets: targets.map((x) => ({ index: x.index, health: x.health })) },
+    info: { step: stepCount, selectedTarget: targetIndex, damageByTarget: damages, kills, alive, selfHealth: selfAfter, targets: targets.map((x) => ({ index: x.index, health: x.health, entityId: x.entityId })) },
   };
 }
 

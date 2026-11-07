@@ -111,3 +111,36 @@ target1: 20 HP
 - 2k 步远不够；
 - target head 没学会切换目标；
 - 下一步必须先做 1v2 BC/教师，再做 PPO，而不是从零 PPO。
+
+
+## target 索引约定（2026-11-07 修正）
+
+`MultiMobEnv` 的 action target 使用 1-based：
+
+```text
+0 = 无目标
+1 = target 0
+2 = target 1
+```
+
+bridge 内部映射到 0-based target 数组。此前 bridge 按 0-based 接收，导致 target=1 实际打第二个目标，已修复。
+
+## 1v2 规则教师现状
+
+`rl/src/mc_rl/multi_mob_teacher.py`：
+
+```text
+选最低血量目标
+1-based target
+靠近 + 攻击
+```
+
+实测：
+
+```text
+能打到 target0 2–3 HP
+未能击杀 target0
+target1 未打
+```
+
+结论：teacher 的追击/攻击节奏还不够，不能直接用于 BC。下一步先修 teacher（攻击距离/冷却/追击），再采集。
