@@ -159,7 +159,8 @@ function entitiesFor(name, limit = Number(process.env.SP_ENTITY_SLOTS ?? 4)) {
       health: typeof e.health === 'number' ? e.health : null,
     });
   }
-  out.sort((a, b) => a.distance - b.distance);
+  // Stable slot order: target index must not change when entities move.
+  out.sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
   return out.slice(0, Math.max(1, limit));
 }
 

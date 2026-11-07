@@ -22,3 +22,12 @@ def test_multi_entity_target_head():
     target, action9 = split_multi_action([2, 1, 0, 3, 1, 1, 0, 0, 0, 0])
     assert target == 2
     assert action9.shape == (9,)
+
+def test_entity_tracker_damage_kill():
+    from mc_rl.multi_entity import EntityTracker
+    t = EntityTracker()
+    t.update([{"id": 7, "health": 20.0}])
+    dmg, kills, gone = t.update([{"id": 7, "health": 12.0}])
+    assert dmg == {7: 8.0} and kills == [] and gone == []
+    dmg, kills, gone = t.update([])
+    assert 7 in gone

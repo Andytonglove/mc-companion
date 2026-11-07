@@ -58,3 +58,32 @@ MULTI_ACTION_NVEC = (TARGET_NVEC, *__import__('mc_rl.env', fromlist=['ACTION_NVE
 def split_multi_action(action):
     a = list(np.asarray(action).reshape(-1).astype(int))
     return int(a[0]), np.asarray(a[1:], dtype=np.int64)
+
+
+class EntityTracker:
+    """Per-entity health/damage/kill tracking for multi-target rewards."""
+    def __init__(self):
+        self.last = {}
+        self.seen = set()
+    def update(self, entities):
+        current = {}
+        damages = {}
+        kills = []
+        for e in list(entities or []):
+            eid = e.get('id')
+            if eid is None:
+                continue
+            current[eid] = e
+            h = e.get('health')
+            prev_e = self.last.get(eid)
+            prev = prev_e.get('health') if isinstance(prev_e, dict) else prev_e
+            if isinstance(h, (int, float)) and isinstance(prev, (int, float)):
+                d = max(0.0, float(prev) - float(h))
+                if d > 0:
+                    damages[eid] = d
+            if eid in self.seen and h is not None and float(h) <= 0:
+                kills.append(eid)
+            self.seen.add(eid)
+        gone = [eid for eid in self.seen if eid not in current and eid in self.last]
+        self.last = current
+        return damages, kills, gone
