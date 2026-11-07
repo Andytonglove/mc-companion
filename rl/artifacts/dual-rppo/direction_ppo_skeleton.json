@@ -1,0 +1,8 @@
+{
+  "model": "rl/runs/direction-ppo-skeleton/policy.zip",
+  "init": "direction-bc.zip",
+  "training": {"steps": 4096, "seconds": 1111.57, "steps_per_s": 3.68},
+  "eval": {"skeleton": [12,20], "zombie": [10,10]},
+  "bc_baseline_skeleton": [17,20],
+  "conclusion": "PPO degraded skeleton 17->12; keep BC; direction PvP next"
+}
