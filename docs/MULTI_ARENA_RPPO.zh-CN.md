@@ -698,3 +698,38 @@ p1-92-bc
 - skeleton 始终无法保留；
 - 单纯联合采样 / skeleton 单独微调都不够，属于单共享策略的域冲突；
 - 下一步应做 **domain-specific head / 两 head 共享 trunk**，或大幅提高 skeleton replay + 梯度平衡，而不是继续同一 head 混训。
+
+
+## 25. 170 维双域（当前可用方案）
+
+P1 40→170 蒸馏（92→92 数据 + type_vector("player")），BC loss 21.46→1.47：
+
+```text
+PvP 170 vs scripted: 10/10
+PvP 170 vs hard B:   20/20, 19.18/2.04, 49.0
+```
+
+170 维 mob 模型 `typed-rnn-bc`：
+
+```text
+skeleton 5/5
+zombie   5/5
+```
+
+Domain router：
+
+```text
+targetOther(player) → P1-170
+其他 target type    → typed-rnn-bc
+```
+
+整合评估：
+
+| 域 | 结果 |
+|---|---:|
+| PvP hard B | 20/20，19.33 / 1.73 / 50.0 |
+| skeleton | 4/5 |
+| zombie | 5/5 |
+| creeper | 5/5 |
+
+结论：**170 维双模型路由已经可用**；尚未做成单共享网络，但接口、类型编码、评估矩阵全部打通。下一步若要坚持单模型，需共享 trunk + 两 head。

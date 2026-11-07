@@ -1,0 +1,8 @@
+{
+  "router": "170-d: player -> P1-170, mob -> typed-rnn-bc",
+  "pvp_model": "rl/artifacts/dual-rppo/p1-170-bc.zip",
+  "mob_model": "rl/runs/typed-rnn-bc/rnn_bc.zip",
+  "pvp_hard_b": {"wins": 20, "n": 20, "dealt": 19.33, "taken": 1.73, "steps": 50.0, "passed": true},
+  "mob": {"skeleton": [4,5], "zombie": [5,5], "creeper": [5,5]},
+  "note": "two-policy 170-d router; not a single shared network"
+}
