@@ -733,3 +733,28 @@ targetOther(player) → P1-170
 | creeper | 5/5 |
 
 结论：**170 维双模型路由已经可用**；尚未做成单共享网络，但接口、类型编码、评估矩阵全部打通。下一步若要坚持单模型，需共享 trunk + 两 head。
+
+
+## 26. 单共享 170 维 / 单 head 对照（2026-11-07）
+
+配置：
+
+```text
+170 维 typed
+4 PvP + 1 skeleton
+single action head
+init p1-170-bc
+4,160 步
+```
+
+结果：
+
+```text
+PvP scripted: 10/10, 19.28 / 3.70 / 52.5
+skeleton:     0/5
+zombie:       0/5
+creeper:      5/5
+```
+
+结论：加入 type observation 后，单 head 仍然保不住 skeleton/zombie。  
+这是动作头/表示冲突，不是缺少类型位；下一步不要再做单 head 混合，改共享 trunk + 分域 head。
