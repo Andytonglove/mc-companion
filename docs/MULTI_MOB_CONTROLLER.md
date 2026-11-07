@@ -87,3 +87,27 @@ step 正常
 - target index 由 `MM_TARGETS` 的生成顺序固定；
 - 尚未接入 PPO 训练；
 - 尚未做 2v2 多 bot。
+
+
+## 1v2 PPO smoke（2026-11-07）
+
+```text
+MultiMobEnv + RecurrentPPO
+2,048 步
+3.37 steps/s
+```
+
+评估 5 局：
+
+```text
+0/5 胜
+target0: 2–6 HP
+target1: 20 HP
+```
+
+结论：
+
+- 训练管线通了；
+- 2k 步远不够；
+- target head 没学会切换目标；
+- 下一步必须先做 1v2 BC/教师，再做 PPO，而不是从零 PPO。

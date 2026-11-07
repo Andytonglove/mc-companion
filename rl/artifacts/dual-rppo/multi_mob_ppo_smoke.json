@@ -1,0 +1,12 @@
+{
+  "model": "rl/runs/multi-mob-ppo/policy.zip",
+  "training": {"steps": 2048, "seconds": 607.7, "steps_per_s": 3.37},
+  "eval": {"wins": 0, "n": 5, "rows": [
+    {"steps": 200, "targets": [1.96, 20.0]},
+    {"steps": 79, "targets": [5.54, 20.0]},
+    {"steps": 200, "targets": [5.94, 20.0]},
+    {"steps": 200, "targets": [1.96, 20.0]},
+    {"steps": 200, "targets": [4.83, 20.0]}
+  ]},
+  "conclusion": "pipeline works; 2k PPO only attacks target0, never switches to target1; needs BC/curriculum and more training"
+}
