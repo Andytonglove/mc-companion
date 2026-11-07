@@ -22,6 +22,7 @@ let currentOpponent = { name: 'default', mode: B_MODE, health: B_START_HEALTH, s
 const ARENA_ID = Number(process.env.SP_ARENA_ID ?? 0);
 const ARENA_X = Number(process.env.SP_ARENA_X ?? ARENA_ID * 1000);
 const REWARD_MODE = process.env.SP_REWARD_MODE ?? 'dense';
+const DIRECTION_ONLY = process.env.SP_DIRECTION_ONLY === '1' || process.env.SP_DIRECTION_ONLY === 'true';
 const RESET_FUNCTION = process.env.SP_RESET_FUNCTION ?? null;
 const rcon = (command) => rconCommand({ ...RCON, command });
 
@@ -107,7 +108,7 @@ async function reset(opponentId = undefined, stepsOverride = undefined) {
   await waitTicks(2);
   for (const name of names) {
     const target = bots[name].players?.[oppName(name)]?.entity;
-    if (target && bots[name].entity) { try { await bots[name].lookAt(target.position.offset(0, 1.6, 0), true); } catch {} }
+    if (!DIRECTION_ONLY && target && bots[name].entity) { try { await bots[name].lookAt(target.position.offset(0, 1.6, 0), true); } catch {} }
   }
   lastHealth = { [A]: healthOf(A), [B]: healthOf(B) };
   lastAttackAt = { [A]: -1e9, [B]: -1e9 };
