@@ -144,3 +144,18 @@ target1 未打
 ```
 
 结论：teacher 的追击/攻击节奏还不够，不能直接用于 BC。下一步先修 teacher（攻击距离/冷却/追击），再采集。
+
+
+## static target 模式（2026-11-07）
+
+`MM_STATIC=1` 让 1v2 目标保持 `NoAI:1b`，用于 teacher/BC 数据采集。
+
+实测：
+
+```text
+target0: 1.58 HP
+target1: 20 HP
+kills: 0
+```
+
+结论：即使目标静止，teacher 仍无法补最后一刀，说明问题在攻击执行/距离/命中，而不是目标移动。先修攻击链路，不能采 BC。

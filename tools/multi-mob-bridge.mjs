@@ -12,6 +12,7 @@ const K = Math.max(1, Number(process.env.MM_TARGETS ?? 2));
 const MAX_STEPS = Number(process.env.MM_MAX_STEPS ?? 200);
 const BOT_NAME = process.env.MM_BOT ?? 'MultiMob0';
 const TARGET_TYPE = process.env.MM_TARGET_TYPE ?? 'zombie';
+const STATIC_TARGETS = process.env.MM_STATIC === '1' || process.env.MM_STATIC === 'true';
 const rcon = (command) => rconCommand({ ...RCON, command });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -115,8 +116,10 @@ async function spawnTargets(types) {
     targets.push({ index: i, tag, entityId: ent?.id ?? null, type: types?.[i] ?? TARGET_TYPE, health, maxHealth: health });
   }
   if (targets.length !== K) throw new Error(`expected ${K} targets, got ${targets.length}`);
-  for (const t of targets) {
-    if (t.tag) await rcon(`data merge entity @e[tag=${t.tag},limit=1] {NoAI:0b}`);
+  if (!STATIC_TARGETS) {
+    for (const t of targets) {
+      if (t.tag) await rcon(`data merge entity @e[tag=${t.tag},limit=1] {NoAI:0b}`);
+    }
   }
   lastEntityId = new Map(targets.filter((t) => t.entityId != null).map((t) => [t.entityId, t.index]));
   await waitTicks(2);
