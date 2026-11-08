@@ -1,0 +1,9 @@
+{
+  "stage": 0,
+  "opponent": "cow",
+  "action_space": "forward + attack, autoaim",
+  "first_run": {"steps": 4096, "wins": 11, "n": 20},
+  "continued_run": {"init": "curriculum-stage0/policy.zip", "steps": 8192, "wins": 0, "n": 20},
+  "gate": ">=18/20",
+  "conclusion": "Stage 0 fails gate; continuation degraded to 0/20; do not advance to Stage 1"
+}
