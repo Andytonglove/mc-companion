@@ -1,0 +1,14 @@
+{
+  "stage": 2,
+  "opponent": "zombie",
+  "action": "full 9 heads",
+  "autoaim_gate_deg": 60,
+  "assist": false,
+  "spawn": [4.5, 5.5],
+  "steps": 4096,
+  "wins": 3,
+  "n": 20,
+  "gate": ">=16/20",
+  "passed": false,
+  "conclusion": "gate passed direction pressure but full policy still fails; do not advance to 2.5/3"
+}
