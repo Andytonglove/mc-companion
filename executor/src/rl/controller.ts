@@ -93,6 +93,10 @@ export const RL_ATTACK_YAW_TOLERANCE = 0.22;
 export const RL_ATTACK_PITCH_TOLERANCE = 0.5;
 export const RL_ATTACK_COOLDOWN_TICKS = 13;
 export const RL_ATTACK_ATTRIBUTION_TICKS = 40;
+// Curriculum-only: relax aim tolerances while retaining range/visibility/cooldown/weapon.
+export const RL_ATTACK_ASSIST = process.env.MC_RL_ATTACK_ASSIST === '1' || process.env.MC_RL_ATTACK_ASSIST === 'true';
+export const RL_CURRICULUM_SPAWN_MIN = Number(process.env.MC_RL_SPAWN_MIN ?? 4.5);
+export const RL_CURRICULUM_SPAWN_MAX = Number(process.env.MC_RL_SPAWN_MAX ?? 5.5);
 // The physical barrier walls are at +/-12. The old 10-block out-of-arena
 // line left a 2-block ring where a ranged mob could legally stand and shoot
 // while a melee player following it lost the episode. Align the soft limit
@@ -681,7 +685,9 @@ export class RlEpisodeController {
       // enabled just before the first observation.
       const spawn = lcgSpawn(
         seed,
-        stage === 'pursuit' || task === 'combat' ? { minRange: 4.5, maxRange: 5.5 } : undefined,
+        stage === 'pursuit' || task === 'combat'
+          ? { minRange: RL_CURRICULUM_SPAWN_MIN, maxRange: RL_CURRICULUM_SPAWN_MAX }
+          : undefined,
       );
 
       // 1) Kill only RL-tagged targets and arena items; never touch the rest of
@@ -2314,10 +2320,12 @@ export class RlEpisodeController {
     const yaw = finiteOr(bot.entity?.yaw, 0);
     const pitch = finiteOr(bot.entity?.pitch, 0);
     const yawError = wrapPi(Math.atan2(-dx, -dz) - yaw);
-    if (!(Math.abs(yawError) < RL_ATTACK_YAW_TOLERANCE)) return { ok: false, reason: 'yaw_error' };
     const H = Math.min(finiteOr(target.height, 1.8), 1.8);
     const pitchTarget = Math.atan2(dy + 0.55 * H - 1.62, Math.hypot(dx, dz));
-    if (!(Math.abs(pitchTarget - pitch) < RL_ATTACK_PITCH_TOLERANCE)) return { ok: false, reason: 'pitch_error' };
+    if (!RL_ATTACK_ASSIST) {
+      if (!(Math.abs(yawError) < RL_ATTACK_YAW_TOLERANCE)) return { ok: false, reason: 'yaw_error' };
+      if (!(Math.abs(pitchTarget - pitch) < RL_ATTACK_PITCH_TOLERANCE)) return { ok: false, reason: 'pitch_error' };
+    }
     if (!this.isVisible(selfPos, t, H, true)) return { ok: false, reason: 'not_visible' };
     if (this.tick() - episode.lastAttackTick < RL_ATTACK_COOLDOWN_TICKS) return { ok: false, reason: 'cooldown' };
     if (this.heldWeaponName() !== 'iron_sword') return { ok: false, reason: 'no_weapon' };
