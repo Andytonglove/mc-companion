@@ -1,0 +1,13 @@
+{
+  "stage": 25,
+  "opponent": "zombie",
+  "action": "full 9 heads",
+  "autoaim_gate_deg": 30,
+  "assist": false,
+  "spawn": [4.5, 5.5],
+  "first_run": {"steps": 4096, "wins": 14, "n": 20},
+  "continued_run": {"init": "curriculum-stage2p5-gate30/policy.zip", "steps": 4096, "wins": 6, "n": 20},
+  "gate": ">=16/20",
+  "passed": false,
+  "conclusion": "gate30 not passed; continuation degraded 14->6; stop before Stage3"
+}
