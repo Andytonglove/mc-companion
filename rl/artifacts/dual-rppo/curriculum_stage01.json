@@ -1,0 +1,6 @@
+{
+  "stage0": {"wins": 19, "n": 20, "gate": ">=18/20", "passed": true, "config": "cow, forward+attack, autoaim, close spawn 1.5-2.2, assist"},
+  "stage1": {"wins": 20, "n": 20, "gate": ">=18/20", "passed": true, "config": "cow, forward+strafe+attack, autoaim, close spawn 1.5-2.2, assist"},
+  "stage2": {"status": "not started", "config": "zombie, full 9 heads, gate +-60deg, assist off, spawn 4.5-5.5"},
+  "curves": ["curriculum_stage0_close_curve.json", "curriculum_stage1_close_curve.json"]
+}

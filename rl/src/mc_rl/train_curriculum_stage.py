@@ -30,7 +30,10 @@ def eval_stage(model,stage,seeds=20):
             if cfg['mode']=='forward_attack':full=[a[0],0,3,1,a[1],0,0,0,0]
             elif cfg['mode']=='forward_strafe_attack':full=[a[0],a[1],3,1,a[2],0,0,0,0]
             else:full=a
-            full=auto_aim_92(o,np.asarray(full,dtype=np.int64))
+            gate=cfg.get('gate')
+            yaw_err=abs(float(o[24])*3.141592653589793)
+            if gate is None or yaw_err <= gate:
+                full=auto_aim_92(o,np.asarray(full,dtype=np.int64))
             o,r,term,trunc,info=env.step(full);done=term or trunc;n+=1
         ok=bool(info.get('killConfirmed') or info.get('reason')=='kill');w+=int(ok);rows.append((ok,n,info.get('selfHealth'),info.get('targetHealth')))
     env.close();return {'stage':stage,'opponent':cfg['opponent'],'wins':w,'n':seeds,'rows':rows}

@@ -9,16 +9,19 @@ from __future__ import annotations
 import numpy as np
 import gymnasium as gym
 from gymnasium import spaces
-from mc_rl.env import _validate_combat_loadout
+from mc_rl.env import _validate_combat_loadout, COMBAT_FEATURE_NAMES
 from mc_rl.mask import MaskedCombatEnv
 from mc_rl.autoaim92 import auto_aim_92
+_IDX={n:i for i,n in enumerate(COMBAT_FEATURE_NAMES)}
 
 LOADOUT=_validate_combat_loadout({'weapon':'iron_sword','shield':False,'armor':'none'})
 STAGES={
- 0:{'opponent':'cow','nvec':[3,2],'mode':'forward_attack'},
- 1:{'opponent':'cow','nvec':[3,3,2],'mode':'forward_strafe_attack'},
- 2:{'opponent':'zombie','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full'},
- 3:{'opponent':'skeleton','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full'},
+ 0:{'opponent':'cow','nvec':[3,2],'mode':'forward_attack','gate':None},
+ 1:{'opponent':'cow','nvec':[3,3,2],'mode':'forward_strafe_attack','gate':None},
+ 2:{'opponent':'zombie','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':3.141592653589793/3},
+ 25:{'opponent':'zombie','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':3.141592653589793/6},
+ 3:{'opponent':'skeleton','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':3.141592653589793/12},
+ 35:{'opponent':'skeleton','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':0.0},
 }
 
 class CurriculumCombatEnv(gym.Env):
@@ -43,7 +46,11 @@ class CurriculumCombatEnv(gym.Env):
             full=a
         return np.asarray(full,dtype=np.int64)
     def step(self,action):
-        full=self._to_full(action);full=auto_aim_92(self._last,full)
+        full=self._to_full(action)
+        gate=self.cfg.get('gate')
+        yaw_err=abs(float(self._last[_IDX['yawError']])*3.141592653589793) if 'yawError' in _IDX else 0.0
+        if gate is None or yaw_err <= gate:
+            full=auto_aim_92(self._last,full)
         o,r,term,trunc,info=self.env.step(full);self._last=o
         return o,r,term,trunc,info
     def close(self):return self.env.close()
