@@ -1420,7 +1420,8 @@ export class RlEpisodeController {
     // not drowned out by the self-damage penalty.
     const weaponDamage = RL_WEAPON_STATS[episode.loadout.weapon]?.damage ?? 1;
     const selfDamagePenalty = episode.task === 'combat' ? (weaponDamage <= 1 ? -0.4 : -0.8) : -0.3;
-    const kill = episode.killConfirmed;
+    const kill = episode.killConfirmed ||
+      (episode.task === 'combat' && episode.targetHealth <= 0 && !episode.died && episode.selfHealth > 0);
     const flawless = episode.task === 'combat' && kill && newSelfHealth >= 19.99 ? 2 : 0;
     const death = episode.died || newSelfHealth <= 0;
     const wallMs = this.now() - episode.startedAt;
@@ -2715,9 +2716,10 @@ export class RlEpisodeController {
       if (episode.task === 'combat') {
         episode.estimatedTargetHealth = 0;
         this.recordCombatEvent(episode, 'target', 'death', 0, episode.targetLastPos);
-        // A creeper kills itself with the explosion; surviving it is a win and
-        // there is no player attack to attribute the kill to.
-        if (episode.opponent === 'creeper' && !episode.died) {
+        // Combat targets are tagged/tracked for this episode. When the target
+        // dies and the player is alive it is a combat win even if the packet
+        // attribution window was missed; otherwise reward/eval silently lose kills.
+        if (!episode.died) {
           episode.killConfirmed = true;
         }
       }
