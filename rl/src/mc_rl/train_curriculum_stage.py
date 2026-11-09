@@ -46,7 +46,7 @@ def eval_stage(model,stage,seeds=20):
     env.close();return {'stage':stage,'opponent':cfg['opponent'],'wins':w,'n':seeds,'rows':rows}
 
 def main():
- p=argparse.ArgumentParser();p.add_argument('--stage',type=int,required=True);p.add_argument('--steps',type=int,default=4096);p.add_argument('--out',required=True);p.add_argument('--init',default=None);p.add_argument('--seed',type=int,default=42)
+ p=argparse.ArgumentParser();p.add_argument('--stage',type=int,required=True);p.add_argument('--steps',type=int,default=4096);p.add_argument('--out',required=True);p.add_argument('--init',default=None);p.add_argument('--seed',type=int,default=42);p.add_argument('--eval-seeds',type=int,default=20)
  a=p.parse_args();out=Path(a.out);out.mkdir(parents=True,exist_ok=True)
  venv=VecMonitor(DummyVecEnv([lambda:CurriculumCombatEnv(a.stage)]))
  if a.init:
@@ -54,5 +54,8 @@ def main():
  else:
   model=RecurrentPPO('MlpLstmPolicy',venv,n_steps=128,batch_size=64,n_epochs=4,learning_rate=3e-4,gamma=0.99,gae_lambda=0.95,ent_coef=0.02,device='cpu',seed=a.seed)
  model.learn(total_timesteps=a.steps,callback=Curve(out/'curve.json'));model.save(out/'policy.zip');venv.close()
- res=eval_stage(model,a.stage);(out/'eval.json').write_text(json.dumps(res,indent=2));print('EVAL',json.dumps({'stage':a.stage,'wins':res['wins'],'n':res['n']}))
+ if a.eval_seeds>0:
+  res=eval_stage(model,a.stage,seeds=a.eval_seeds);(out/'eval.json').write_text(json.dumps(res,indent=2));print('EVAL',json.dumps({'stage':a.stage,'wins':res['wins'],'n':res['n']}))
+ else:
+  print('EVAL skipped')
 if __name__=='__main__':main()

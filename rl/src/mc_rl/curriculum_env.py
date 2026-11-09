@@ -25,6 +25,7 @@ STAGES={
  2:{'opponent':'zombie','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':3.141592653589793/3},
  20:{'opponent':'zombie','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':None},
  21:{'opponent':'zombie','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':0.0},
+ 26:{'opponent':'zombie','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':3.141592653589793/2},
  23:{'opponent':'zombie','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':3.141592653589793/4},
  24:{'opponent':'zombie','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':3.141592653589793/3.6},
  25:{'opponent':'zombie','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':3.141592653589793/6},
