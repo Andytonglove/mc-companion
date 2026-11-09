@@ -1,0 +1,31 @@
+{
+  "stage": 23,
+  "best_wins": 10,
+  "best_model": "runs/curriculum-stage2p3-gate45-fix/best.zip",
+  "records": [
+    {
+      "chunk": 0,
+      "steps": 2048,
+      "wins": 10,
+      "n": 20,
+      "seconds": 467.7,
+      "model": "runs/curriculum-stage2p3-gate45-fix/chunk-00.zip"
+    },
+    {
+      "chunk": 1,
+      "steps": 2048,
+      "wins": 10,
+      "n": 20,
+      "seconds": 473.9,
+      "model": "runs/curriculum-stage2p3-gate45-fix/chunk-01.zip"
+    },
+    {
+      "chunk": 2,
+      "steps": 2048,
+      "wins": 10,
+      "n": 20,
+      "seconds": 468.2,
+      "model": "runs/curriculum-stage2p3-gate45-fix/chunk-02.zip"
+    }
+  ]
+}
