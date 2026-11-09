@@ -6,6 +6,7 @@ from __future__ import annotations
 import gymnasium as gym
 import numpy as np
 from mc_rl.env import COMBAT_FEATURE_NAMES
+from mc_rl.action_bins import pitch_head, yaw_head
 I = {n: i for i, n in enumerate(COMBAT_FEATURE_NAMES)}
 
 class DiscreteCombatEnv(gym.ActionWrapper):
@@ -25,17 +26,8 @@ class DiscreteCombatEnv(gym.ActionWrapper):
         return o, info
 
     def _aim(self, a):
-        yaw = float(self._obs[I['yawError']]) * np.pi
-        pitch = float(self._obs[I['pitchError']]) * (np.pi / 2)
-        y = 3
-        if yaw > 0.25: y = 6
-        elif yaw > 0.08: y = 5
-        elif yaw > 0.02: y = 4
-        elif yaw < -0.25: y = 0
-        elif yaw < -0.08: y = 1
-        elif yaw < -0.02: y = 2
-        p = 0 if pitch < -0.08 else (2 if pitch > 0.08 else 1)
-        a[2] = y; a[3] = p
+        a[2] = yaw_head(float(self._obs[I['yawError']]) * np.pi)
+        a[3] = pitch_head(float(self._obs[I['pitchError']]) * (np.pi / 2))
 
     def action(self, act):
         a = np.zeros(9, dtype=np.int64)

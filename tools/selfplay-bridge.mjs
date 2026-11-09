@@ -4,6 +4,8 @@
 import net from 'node:net';
 import mineflayer from '../executor/node_modules/mineflayer/index.js';
 import { rconCommand, readRconPasswordFromProperties } from './rcon.mjs';
+import { pitchDeltaRad, yawDeltaRad } from './action-bins.mjs';
+import { ACTION_TICKS, checkAttack } from './combat-rules.mjs';
 
 const PORT = Number(process.env.SP_SERVER_PORT ?? 25567);
 const RCON_PASSWORD_PATH = process.env.SP_RCON_PASSWORD_PATH ?? '.server-rl2/server.properties';
@@ -60,6 +62,7 @@ let lastPhysicsAt = Date.now();
 bots[A]?.on?.('physicsTick', () => { lastPhysicsAt = Date.now(); });
 let lastHealth = { [A]: 20, [B]: 20 };
 let lastAttackAt = { [A]: -1e9, [B]: -1e9 };
+let lastAttackTick = { [A]: -Infinity, [B]: -Infinity };
 let lastSwingAt = { [A]: -1e9, [B]: -1e9 };
 let recentDamage = { [A]: 0, [B]: 0 };
 let bPerceived = null;
@@ -80,6 +83,21 @@ async function readHealth(name) {
 function healthOf(name) {
   const h = bots[name]?.health;
   return typeof h === 'number' ? h : lastHealth[name];
+}
+
+function hasLineOfSight(bot, target) {
+  if (!bot?.entity || !target?.position) return false;
+  try {
+    const eye = bot.entity.position.offset(0, 1.62, 0);
+    const aimY = Math.min(0.55 * (target.height ?? 1.8), 1.8);
+    const to = target.position.offset(0, aimY, 0);
+    const delta = to.minus(eye);
+    const distance = delta.norm();
+    if (distance <= 0.2) return true;
+    return bot.world.raycast(eye, delta.scaled(1 / distance), Math.max(0.1, distance - 0.3)) == null;
+  } catch {
+    return true;
+  }
 }
 
 async function waitTicks(n) {
@@ -112,6 +130,7 @@ async function reset(opponentId = undefined, stepsOverride = undefined) {
   }
   lastHealth = { [A]: healthOf(A), [B]: healthOf(B) };
   lastAttackAt = { [A]: -1e9, [B]: -1e9 };
+  lastAttackTick = { [A]: -Infinity, [B]: -Infinity };
   lastSwingAt = { [A]: -1e9, [B]: -1e9 };
   bPerceived = null;
   bPerceiveAt = 0;
@@ -170,6 +189,7 @@ function obsFor(name) {
   const otherEntity = bot.players?.[oppName(name)]?.entity;
   const p = bot.entity;
   const result = new Array(40).fill(0);
+  result[12] = 1; // cooldown ready when no target is perceived
   if (!p) return result;
   const opp = oppName(name);
   const hp = lastHealth[name] ?? 20;
@@ -178,6 +198,7 @@ function obsFor(name) {
   result[1] = Math.max(0, Math.min(1, ohp / 20));
   if (otherEntity) {
     const dx = otherEntity.position.x - p.position.x;
+    const dy = otherEntity.position.y - p.position.y;
     const dz = otherEntity.position.z - p.position.z;
     const dist = Math.hypot(dx, dz);
     const yaw = angleTo(bot, otherEntity);
@@ -198,15 +219,16 @@ function obsFor(name) {
     result[9] = (v.x * f.x + v.z * f.z) / 0.6;
     result[10] = (v.x * r.x + v.z * r.z) / 0.6;
     result[11] = (v.y ?? 0) / 0.6;
-    result[12] = Math.max(0, Math.min(1, (now - lastAttackAt[name]) / 650));
-    result[13] = dist <= 3 ? 1 : 0;
-    result[14] = 1; // bridge sees the opponent entity; no occlusion raycast yet
+    const tick = stepCount * ACTION_TICKS;
+    result[12] = Number.isFinite(lastAttackTick[name]) ? Math.max(0, Math.min(1, (tick - lastAttackTick[name]) / 13)) : 1;
+    result[13] = Math.hypot(dx, dy, dz) <= 3.2 ? 1 : 0;
+    result[14] = hasLineOfSight(bot, otherEntity) ? 1 : 0;
     result[15] = (ov.x * f.x + ov.z * f.z) / 0.6;
     result[16] = (ov.x * r.x + ov.z * r.z) / 0.6;
     result[17] = (ov.y ?? 0) / 0.6;
     result[18] = p.position.y / 100;
     result[19] = otherEntity.position.y / 100;
-    result[20] = Math.abs(yawErr) < 0.2 ? 1 : 0;
+    result[20] = Math.abs(yawErr) < 0.22 ? 1 : 0;
     result[21] = lastHealth[name] === null ? 0 : 1;
     result[22] = lastHealth[opp] === null ? 0 : 1;
     result[23] = Math.max(0, 1 - stepCount / maxSteps);
@@ -236,12 +258,8 @@ async function applyAction(name, action, targetId = null) {
   const target = byId ?? bot.players?.[oppName(name)]?.entity;
   if (!bot.entity) return;
   const [forward = 0, strafe = 0, yawHead = 3, pitchHead = 1, attack = 0, shield = 0, jump = 0, sprint = 0, use = 0] = action;
-  let yaw = bot.entity.yaw;
-  let pitch = bot.entity.pitch;
-  const yawDeltas = [-0.5, -0.25, -0.12, 0, 0.12, 0.25, 0.5];
-  const pitchDeltas = [-0.25, 0, 0.25];
-  yaw += yawDeltas[Math.max(0, Math.min(6, yawHead | 0))] ?? 0;
-  pitch += pitchDeltas[Math.max(0, Math.min(2, pitchHead | 0))] ?? 0;
+  let yaw = bot.entity.yaw + yawDeltaRad(yawHead);
+  let pitch = bot.entity.pitch + pitchDeltaRad(pitchHead);
   pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitch));
   try { await bot.look(yaw, pitch, true); } catch {}
   bot.setControlState('forward', forward === 1);
@@ -256,8 +274,22 @@ async function applyAction(name, action, targetId = null) {
   if (use === 1) { try { bot.activateItem(); } catch {} }
   else if (use === 2) { try { bot.deactivateItem(); } catch {} }
   if (attack === 1 && target && bot.entity) {
-    const dist = bot.entity.position.distanceTo(target.position);
-    if (dist <= 3.0) {
+    const tick = stepCount * ACTION_TICKS;
+    const legality = checkAttack({
+      selfPos: bot.entity.position,
+      targetPos: target.position,
+      yaw: bot.entity.yaw,
+      pitch: bot.entity.pitch,
+      targetHeight: target.height ?? 1.8,
+      tick,
+      lastAttackTick: lastAttackTick[name],
+      weaponName: bot.heldItem?.name ?? null,
+      visible: hasLineOfSight(bot, target),
+      shielding: shield === 1,
+      assist: false,
+    });
+    if (legality.ok) {
+      lastAttackTick[name] = tick;
       lastAttackAt[name] = Date.now();
       lastSwingAt[name] = Date.now();
       attackIssued[name] = true;
@@ -299,10 +331,26 @@ async function scriptedB() {
   const pdist = bot.entity.position.distanceTo(bPerceived);
   const cooldown = currentOpponent.attackCooldownMs ?? B_ATTACK_COOLDOWN_MS;
   if (pdist <= (currentOpponent.attackRange ?? 2.8) && now - lastAttackAt[B] > cooldown && stepCount % (currentOpponent.attackInterval ?? 1) === 0) {
-    lastAttackAt[B] = now;
-    lastSwingAt[B] = now;
-    attackIssued[B] = true;
-    try { bot.attack(target); } catch {}
+    const tick = stepCount * ACTION_TICKS;
+    const legality = checkAttack({
+      selfPos: bot.entity.position,
+      targetPos: target.position,
+      yaw: bot.entity.yaw,
+      pitch: bot.entity.pitch,
+      targetHeight: target.height ?? 1.8,
+      tick,
+      lastAttackTick: lastAttackTick[B],
+      weaponName: bot.heldItem?.name ?? null,
+      visible: hasLineOfSight(bot, target),
+      assist: false,
+    });
+    if (legality.ok) {
+      lastAttackTick[B] = tick;
+      lastAttackAt[B] = now;
+      lastSwingAt[B] = now;
+      attackIssued[B] = true;
+      try { bot.attack(target); } catch {}
+    }
   }
 }
 
@@ -398,8 +446,8 @@ const server = net.createServer((socket) => {
       let req;
       try { req = JSON.parse(line); } catch { socket.write(JSON.stringify({ error: 'bad json' }) + '\n'); continue; }
       try {
-        if (req.cmd === 'reset') { const obs = await reset(req.opponent, req.max_steps); socket.write(JSON.stringify({ obs, obsB: obsFor(B), entities: entitiesFor(A), entitiesB: entitiesFor(B), info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B] } }) + '\n'); }
-        else if (req.cmd === 'step') { const r = await step(req.action ?? [], req.actionB ?? null, req.targetA ?? null, req.targetB ?? null); socket.write(JSON.stringify({ obs: r.obs, obsB: r.obsB, entities: entitiesFor(A), entitiesB: entitiesFor(B), reward: r.reward, rewardB: r.rewardB, done: r.done, info: r.info }) + '\n'); }
+        if (req.cmd === 'reset') { const obs = await reset(req.opponent, req.max_steps); socket.write(JSON.stringify({ obs, obsB: obsFor(B), entities: entitiesFor(A), entitiesB: entitiesFor(B), selfYaw: bots[A]?.entity?.yaw ?? 0, selfYawB: bots[B]?.entity?.yaw ?? 0, selfPitch: bots[A]?.entity?.pitch ?? 0, selfPitchB: bots[B]?.entity?.pitch ?? 0, info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B] } }) + '\n'); }
+        else if (req.cmd === 'step') { const r = await step(req.action ?? [], req.actionB ?? null, req.targetA ?? null, req.targetB ?? null); socket.write(JSON.stringify({ obs: r.obs, obsB: r.obsB, entities: entitiesFor(A), entitiesB: entitiesFor(B), selfYaw: bots[A]?.entity?.yaw ?? 0, selfYawB: bots[B]?.entity?.yaw ?? 0, selfPitch: bots[A]?.entity?.pitch ?? 0, selfPitchB: bots[B]?.entity?.pitch ?? 0, reward: r.reward, rewardB: r.rewardB, done: r.done, info: r.info }) + '\n'); }
         else if (req.cmd === 'close') { socket.end(); }
         else socket.write(JSON.stringify({ error: 'unknown cmd' }) + '\n');
       } catch (e) { socket.write(JSON.stringify({ error: String(e?.message ?? e) }) + '\n'); }

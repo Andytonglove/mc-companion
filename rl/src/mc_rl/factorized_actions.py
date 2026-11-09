@@ -13,6 +13,7 @@ from __future__ import annotations
 import gymnasium as gym
 import numpy as np
 from mc_rl.env import COMBAT_FEATURE_NAMES
+from mc_rl.action_bins import pitch_head, yaw_head
 I = {n: i for i, n in enumerate(COMBAT_FEATURE_NAMES)}
 MOVE_NONE, MOVE_FORWARD, MOVE_BACK, MOVE_LEFT, MOVE_RIGHT, MOVE_SPRINT = range(6)
 COMBAT_NONE, COMBAT_ATTACK, COMBAT_SHIELD = range(3)
@@ -31,15 +32,8 @@ class FactorizedCombatEnv(gym.ActionWrapper):
     def _aim(self, a: np.ndarray) -> None:
         yaw = float(self._obs[I['yawError']]) * np.pi
         pitch = float(self._obs[I['pitchError']]) * (np.pi / 2)
-        y = 3
-        if yaw > 0.25: y = 6
-        elif yaw > 0.08: y = 5
-        elif yaw > 0.02: y = 4
-        elif yaw < -0.25: y = 0
-        elif yaw < -0.08: y = 1
-        elif yaw < -0.02: y = 2
-        a[2] = y
-        a[3] = 0 if pitch < -0.08 else (2 if pitch > 0.08 else 1)
+        a[2] = yaw_head(yaw)
+        a[3] = pitch_head(pitch)
 
     def action(self, act):
         move, combat, jump = (int(x) for x in np.asarray(act).reshape(-1))

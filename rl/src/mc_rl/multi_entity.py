@@ -1,59 +1,156 @@
-"""Multi-entity observation contract for mc-rl-v3 (single action head + target slots)."""
+"""Multi-entity observation contract for mc-rl-v3 (single action head + target slots).
+
+The combat bridge exposes an explicit target head over ``K_ENTITIES`` slots.
+Each slot carries a relative bearing (sin/cos), range/visibility/current-target
+flags and combat features, so the target head does not have to infer "which
+way is that entity" from world-frame dx/dz alone.
+
+The self block keeps absolute ``self_yaw`` because slot bearings are only
+meaningful together with the agent's own heading.  The 40-dim bridge obs uses
+the centred 9-head look layout (see ``mc_rl.action_bins``).
+"""
 from __future__ import annotations
+
+import math
 import numpy as np
 
 K_ENTITIES = 4
 SLOT_FEATURES = [
-    "present", "isPlayer", "isAlly",
+    "present", "isPlayer", "isAlly", "isTarget",
     "typeZombie", "typeSkeleton", "typeCreeper", "typeOther",
-    "distance", "dx", "dz", "dy",
+    "distance", "dx", "dz", "dy", "bearingSin", "bearingCos",
     "vx", "vz", "vy", "height", "health",
+    "inAttackRange", "visible", "isCurrentTarget", "threat",
 ]
 SLOT_SIZE = len(SLOT_FEATURES)
-SELF_FEATURES = ["health", "x", "z", "yaw_error", "attack_cooldown", "on_ground"]
+SELF_FEATURES = ["health", "x", "z", "self_yaw", "yaw_error", "attack_cooldown", "on_ground"]
 SELF_SIZE = len(SELF_FEATURES)
 TEAM_FEATURES = ["enemies", "allies", "target_present"]
 TEAM_SIZE = len(TEAM_FEATURES)
 MULTI_OBS_SIZE = SELF_SIZE + K_ENTITIES * SLOT_SIZE + TEAM_SIZE
 
-def _clip(x): return float(np.clip(x, -1.0, 1.0))
+# Keep in sync with tools/combat-rules.mjs and executor/src/rl/controller.ts.
+ATTACK_RANGE = 3.2
+ATTACK_VERTICAL_TOLERANCE = 2.0
+
+
+def _clip(x):
+    return float(np.clip(x, -1.0, 1.0))
+
+
 def _type_flags(name: str):
-    n=str(name).lower()
-    return [1.0 if 'zombie' in n else 0.0, 1.0 if 'skeleton' in n else 0.0,
-            1.0 if 'creeper' in n else 0.0, 1.0 if not any(k in n for k in ('zombie','skeleton','creeper')) else 0.0]
+    n = str(name).lower()
+    return [
+        1.0 if "zombie" in n else 0.0,
+        1.0 if "skeleton" in n else 0.0,
+        1.0 if "creeper" in n else 0.0,
+        1.0 if not any(k in n for k in ("zombie", "skeleton", "creeper")) else 0.0,
+    ]
 
-def slot_features(entity: dict, is_ally: bool = False) -> np.ndarray:
-    d=float(entity.get('distance',16.0)); dx=float(entity.get('dx',0)); dz=float(entity.get('dz',0)); dy=float(entity.get('dy',0))
-    h=entity.get('health'); known=1.0 if h is not None else 0.0
+
+def wrap_pi(angle: float) -> float:
+    while angle > math.pi:
+        angle -= 2 * math.pi
+    while angle < -math.pi:
+        angle += 2 * math.pi
+    return angle
+
+
+def slot_features(
+    entity: dict,
+    is_ally: bool = False,
+    *,
+    self_yaw: float = 0.0,
+    current_target_id=None,
+) -> np.ndarray:
+    d = float(entity.get("distance", 16.0))
+    dx = float(entity.get("dx", 0.0))
+    dz = float(entity.get("dz", 0.0))
+    dy = float(entity.get("dy", 0.0))
+    h = entity.get("health")
+    known = 1.0 if h is not None else 0.0
+    bearing = entity.get("bearing")
+    if bearing is None:
+        bearing = wrap_pi(math.atan2(-dx, -dz) - float(self_yaw))
+    bearing = float(bearing)
+    in_range = 1.0 if (d <= ATTACK_RANGE and abs(dy) <= ATTACK_VERTICAL_TOLERANCE) else 0.0
+    visible = entity.get("visible", 1.0)
+    visible = 1.0 if bool(visible) else 0.0
+    is_current = 1.0 if (current_target_id is not None and entity.get("id") == current_target_id) else 0.0
+    threat = float(entity.get("threat", 0.0))
     return np.asarray([
-        1.0, 1.0 if entity.get('isPlayer') else 0.0, 1.0 if is_ally else 0.0,
-        *_type_flags(entity.get('name','')),
-        _clip(d/16.0), _clip(dx/16.0), _clip(dz/16.0), _clip(dy/4.0),
-        _clip(float(entity.get('vx',0))/0.6), _clip(float(entity.get('vz',0))/0.6), _clip(float(entity.get('vy',0))/0.6),
-        _clip(float(entity.get('height',1.8))/3.0), _clip((float(h)/20.0) if h is not None else 0.0),
-    ],dtype=np.float32)
+        1.0,
+        1.0 if entity.get("isPlayer") else 0.0,
+        1.0 if is_ally else 0.0,
+        1.0 if entity.get("isTarget", True) else 0.0,
+        *_type_flags(entity.get("name", "")),
+        _clip(d / 16.0), _clip(dx / 16.0), _clip(dz / 16.0), _clip(dy / 4.0),
+        _clip(math.sin(bearing)), _clip(math.cos(bearing)),
+        _clip(float(entity.get("vx", 0.0)) / 0.6),
+        _clip(float(entity.get("vz", 0.0)) / 0.6),
+        _clip(float(entity.get("vy", 0.0)) / 0.6),
+        _clip(float(entity.get("height", 1.8)) / 3.0),
+        _clip((float(h) / 20.0) if h is not None else 0.0),
+        in_range, visible, is_current, _clip(threat),
+    ], dtype=np.float32)
 
-def build_multi_obs(obs40, entities, *, max_entities=K_ENTITIES, self_pos=None, allies=()):
-    o=np.asarray(obs40,dtype=np.float32)
-    self_block=np.asarray([_clip(float(o[0]) if len(o)>0 else 0.0),_clip(float(o[5]) if len(o)>5 else 0.0),
-                           _clip(float(o[6]) if len(o)>6 else 0.0),_clip(float(o[3]) if len(o)>3 else 0.0),
-                           _clip(float(o[12]) if len(o)>12 else 0.0),_clip(float(o[8]) if len(o)>8 else 0.0)],dtype=np.float32)
-    ents=list(entities or [])[:max_entities]
-    slots=np.zeros((max_entities,SLOT_SIZE),dtype=np.float32)
-    for i,e in enumerate(ents):
-        slots[i]=slot_features(e,is_ally=e.get('name') in set(allies))
-    team=np.asarray([len(ents),len(allies),1.0 if ents else 0.0],dtype=np.float32)
-    return np.concatenate([self_block,slots.reshape(-1),team]).astype(np.float32)
+
+def build_multi_obs(
+    obs40,
+    entities,
+    *,
+    max_entities=K_ENTITIES,
+    allies=(),
+    self_yaw=None,
+    current_target_id=None,
+):
+    o = np.asarray(obs40, dtype=np.float32)
+    yaw = float(self_yaw) if self_yaw is not None else 0.0
+    self_block = np.asarray([
+        _clip(float(o[0]) if len(o) > 0 else 0.0),
+        _clip(float(o[5]) if len(o) > 5 else 0.0),
+        _clip(float(o[6]) if len(o) > 6 else 0.0),
+        _clip(yaw / math.pi),
+        _clip(float(o[3]) if len(o) > 3 else 0.0),
+        _clip(float(o[12]) if len(o) > 12 else 0.0),
+        _clip(float(o[8]) if len(o) > 8 else 0.0),
+    ], dtype=np.float32)
+    ents = list(entities or [])[:max_entities]
+    slots = np.zeros((max_entities, SLOT_SIZE), dtype=np.float32)
+    ally_names = set(allies)
+    for i, e in enumerate(ents):
+        slots[i] = slot_features(
+            e,
+            is_ally=bool(e.get("isAlly")) or e.get("name") in ally_names,
+            self_yaw=yaw,
+            current_target_id=current_target_id,
+        )
+    team = np.asarray([
+        len(ents),
+        len(allies),
+        1.0 if current_target_id is not None else 0.0,
+    ], dtype=np.float32)
+    return np.concatenate([self_block, slots.reshape(-1), team]).astype(np.float32)
+
 
 def target_mask(entities, *, max_entities=K_ENTITIES):
-    m=np.zeros(max_entities+1,dtype=np.int8);m[0]=1
-    for i,e in enumerate(list(entities or [])[:max_entities]):m[i+1]=1
+    """Target head mask: no-target + slots that are present, alive and not allies."""
+    m = np.zeros(max_entities + 1, dtype=np.int8)
+    m[0] = 1
+    for i, e in enumerate(list(entities or [])[:max_entities]):
+        if e.get("isAlly"):
+            continue
+        health = e.get("health")
+        if health is not None and float(health) <= 0:
+            continue
+        m[i + 1] = 1
     return m
 
 
 # Single shared action policy + explicit target selection head.
 TARGET_NVEC = K_ENTITIES + 1
 MULTI_ACTION_NVEC = (TARGET_NVEC, *__import__('mc_rl.env', fromlist=['ACTION_NVEC_COMBAT']).ACTION_NVEC_COMBAT)
+
 
 def split_multi_action(action):
     a = list(np.asarray(action).reshape(-1).astype(int))
@@ -62,21 +159,23 @@ def split_multi_action(action):
 
 class EntityTracker:
     """Per-entity health/damage/kill tracking for multi-target rewards."""
+
     def __init__(self):
         self.last = {}
         self.seen = set()
+
     def update(self, entities):
         current = {}
         damages = {}
         kills = []
         for e in list(entities or []):
-            eid = e.get('id')
+            eid = e.get("id")
             if eid is None:
                 continue
             current[eid] = e
-            h = e.get('health')
+            h = e.get("health")
             prev_e = self.last.get(eid)
-            prev = prev_e.get('health') if isinstance(prev_e, dict) else prev_e
+            prev = prev_e.get("health") if isinstance(prev_e, dict) else prev_e
             if isinstance(h, (int, float)) and isinstance(prev, (int, float)):
                 d = max(0.0, float(prev) - float(h))
                 if d > 0:

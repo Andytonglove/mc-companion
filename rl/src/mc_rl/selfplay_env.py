@@ -25,6 +25,8 @@ class SelfPlayEnv(gym.Env):
         self.action_space = spaces.MultiDiscrete(ACTION_NVEC_COMBAT)
         self._last_obs = np.zeros(40, dtype=np.float32)
         self._obs_b = np.zeros(40, dtype=np.float32)
+        self.self_yaw = 0.0
+        self.self_pitch = 0.0
         self._done = False
 
     def _request(self, req: dict[str, Any]) -> dict[str, Any]:
@@ -46,7 +48,9 @@ class SelfPlayEnv(gym.Env):
             req["max_steps"] = int(options["max_steps"])
         response = self._request(req)
         self._last_obs = np.asarray(response["obs"], dtype=np.float32)
-        self._obs_b = np.asarray(response.get("obsB", np.zeros(24)), dtype=np.float32)
+        self._obs_b = np.asarray(response.get("obsB", np.zeros(40)), dtype=np.float32)
+        self.self_yaw = float(response.get("selfYaw", 0.0) or 0.0)
+        self.self_pitch = float(response.get("selfPitch", 0.0) or 0.0)
         self._done = False
         return self._last_obs, response.get("info", {})
 
@@ -60,6 +64,8 @@ class SelfPlayEnv(gym.Env):
         response = self._request(req)
         self._last_obs = np.asarray(response["obs"], dtype=np.float32)
         self._obs_b = np.asarray(response.get("obsB", self._obs_b), dtype=np.float32)
+        self.self_yaw = float(response.get("selfYaw", 0.0) or 0.0)
+        self.self_pitch = float(response.get("selfPitch", 0.0) or 0.0)
         reward = float(response["reward"])
         self._done = bool(response["done"])
         info = response.get("info", {})

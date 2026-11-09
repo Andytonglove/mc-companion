@@ -68,6 +68,7 @@ from .env import (
     MinecraftEnv,
     validate_base_url,
 )
+from .action_bins import pitch_head, yaw_head
 
 __all__ = [
     "BCConfig",
@@ -278,13 +279,8 @@ def _combat_teacher_action(obs: np.ndarray, opponent: str) -> np.ndarray:
     hurt = float(obs[COMBAT_FEATURE_INDEX["recentSelfDamage"]]) > 0.005
     has_shield = float(obs[COMBAT_FEATURE_INDEX["offhandShield"]]) > 0.5
 
-    if abs(yaw) > 0.015:
-        if yaw > 0:
-            action[2] = 6 if abs(yaw) > 0.12 else (5 if abs(yaw) > 0.04 else 4)
-        else:
-            action[2] = 1 if abs(yaw) > 0.12 else (2 if abs(yaw) > 0.04 else 3)
-    if abs(pitch) > 0.035:
-        action[3] = 2 if pitch > 0 else 1
+    action[2] = yaw_head(yaw)
+    action[3] = pitch_head(pitch)
 
     if boundary < 1.0:
         # Keep facing the opponent (shield coverage) but move toward the centre.
@@ -365,13 +361,8 @@ class EmptyHandFSM:
         projectile_right = float(obs[COMBAT_FEATURE_INDEX["projectileRelativeRight"]])
         aligned = abs(yaw) < 0.18 and abs(pitch) < 0.25
 
-        if abs(yaw) > 0.015:
-            if yaw > 0:
-                action[2] = 6 if abs(yaw) > 0.12 else (5 if abs(yaw) > 0.04 else 4)
-            else:
-                action[2] = 1 if abs(yaw) > 0.12 else (2 if abs(yaw) > 0.04 else 3)
-        if abs(pitch) > 0.035:
-            action[3] = 2 if pitch > 0 else 1
+        action[2] = yaw_head(yaw)
+        action[3] = pitch_head(pitch)
 
         if boundary < 1.0:
             forward_x = -math.sin(absolute_yaw)

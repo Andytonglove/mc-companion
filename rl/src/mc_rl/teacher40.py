@@ -1,24 +1,21 @@
 """Rule teacher for the 40-dim self-play bridge observation."""
 from __future__ import annotations
 import numpy as np
+from mc_rl.action_bins import pitch_head, yaw_head
+
 
 def teacher_action40(obs: np.ndarray) -> np.ndarray:
     obs = np.asarray(obs, dtype=np.float32)
     a = np.zeros(9, dtype=np.int64)
     distance = float(obs[2]) * 12.0
-    yaw = float(obs[3])
-    pitch = float(obs[4])
+    yaw = float(obs[3]) * np.pi
+    pitch = float(obs[4]) * (np.pi / 2)
     cooldown = float(obs[12])
     in_range = float(obs[13]) > 0.5
     hurt = float(obs[24]) > 0.005
 
-    if abs(yaw) > 0.015:
-        if yaw > 0:
-            a[2] = 4 if abs(yaw) > 0.06 else 3
-        else:
-            a[2] = 1 if abs(yaw) > 0.06 else 2
-    if abs(pitch) > 0.035:
-        a[3] = 2 if pitch > 0 else 1
+    a[2] = yaw_head(yaw)
+    a[3] = pitch_head(pitch)
 
     aligned = abs(yaw) < 0.16 and abs(pitch) < 0.25
     ready = cooldown > 0.90

@@ -11,7 +11,7 @@ _INDEX = {name: i for i, name in enumerate(COMBAT_FEATURE_NAMES)}
 SIZE = len(COMBAT_FEATURE_NAMES)
 
 
-def map_observation(obs40: np.ndarray) -> np.ndarray:
+def map_observation(obs40: np.ndarray, *, self_yaw: float = 0.0, self_pitch: float = 0.0) -> np.ndarray:
     """Map the live self-play 40-vector into the combat-v2 92-vector.
 
     Player targets are encoded as targetOther with targetHeight=1.8 so the
@@ -78,8 +78,8 @@ def map_observation(obs40: np.ndarray) -> np.ndarray:
     put('frontBlocked', o[29])
     put('jumpReady', o[33])
     put('sprintActive', o[34])
-    put('selfYaw', 0.0)
-    put('selfPitch', 0.0)
+    put('selfYaw', self_yaw / np.pi)
+    put('selfPitch', self_pitch / (np.pi / 2))
     put('selfFireTicks', 0.0)
     put('targetHeight', (o[38] * 2.0) / 2.0)
     put('usingItem', 0.0)
@@ -101,9 +101,9 @@ class SelfPlayUnifiedEnv(SelfPlayEnv):
     def reset(self, **kwargs):
         obs, info = super().reset(**kwargs)
         self.last_raw = obs.copy()
-        return map_observation(obs), info
+        return map_observation(obs, self_yaw=self.self_yaw, self_pitch=self.self_pitch), info
 
     def step(self, action):
         obs, reward, term, trunc, info = super().step(action)
         self.last_raw = obs.copy()
-        return map_observation(obs), reward, term, trunc, info
+        return map_observation(obs, self_yaw=self.self_yaw, self_pitch=self.self_pitch), reward, term, trunc, info

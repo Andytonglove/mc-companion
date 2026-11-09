@@ -1,9 +1,24 @@
 #!/usr/bin/env node
 // Multi-mob 1vK controller/bridge. Owns one bot, spawns K tagged mobs, tracks
-// per-target health via RCON, and accepts an explicit target entity id per step.
+// per-target health via RCON, and accepts an explicit target **entity id** per
+// step (the legacy 1-based target index is still accepted for old callers).
+//
+// The observation is the full 40-dim combat obs (same layout as the 1v1
+// self-play bridge), not the old stub: target health/distance/aim error,
+// cooldown, in-range, velocity, edges and aim-arc are all populated.  Heading
+// is a real action:
+//   assist=true  (default) -> lookAt(selected target) then apply the yaw/pitch
+//                             residual bins; attack legality is checked on the
+//                             final view, so a bad residual really misses.
+//   assist=false            -> no lookAt; yaw/pitch bins turn from the current
+//                             view (curriculum / pure-heading mode).
+// If the selected target is missing/dead the bot still executes movement,
+// shield, jump and sprint; only lookAt/attack are skipped.
 import net from 'node:net';
 import mineflayer from '../executor/node_modules/mineflayer/index.js';
 import { rconCommand, readRconPasswordFromProperties } from './rcon.mjs';
+import { pitchDeltaRad, yawDeltaRad } from './action-bins.mjs';
+import { ACTION_TICKS, checkAttack, pitchErrorTo, wrapPi, yawErrorTo } from './combat-rules.mjs';
 
 const PORT = Number(process.env.MM_SERVER_PORT ?? 25567);
 const RCON = { host: '127.0.0.1', port: Number(process.env.MM_RCON_PORT ?? 25576), password: readRconPasswordFromProperties(process.env.MM_RCON_PASSWORD_PATH ?? '.server-rl/server.properties') };
@@ -13,6 +28,7 @@ const MAX_STEPS = Number(process.env.MM_MAX_STEPS ?? 200);
 const BOT_NAME = process.env.MM_BOT ?? 'MultiMob0';
 const TARGET_TYPE = process.env.MM_TARGET_TYPE ?? 'zombie';
 const STATIC_TARGETS = process.env.MM_STATIC === '1' || process.env.MM_STATIC === 'true';
+const COMBAT_TYPES = new Set(['player', 'mob', 'hostile', 'animal']);
 const rcon = (command) => rconCommand({ ...RCON, command });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -29,19 +45,67 @@ async function waitTicks(n) {
   const p = bot.waitForTicks(n); p.catch(() => {});
   await Promise.race([p, sleep(300)]);
 }
-const parseUuid = (text) => {
-  const m = String(text).match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
-  return m ? m[1] : null;
-};
 const parseHealth = (text) => {
   const m = String(text).match(/has the following entity data: ([\d.]+)/);
   return m ? Number(m[1]) : null;
 };
 const healthOfBot = () => (typeof bot.health === 'number' ? bot.health : 20);
+const heldWeaponName = () => bot.heldItem?.name ?? null;
 
 let targets = [];
 let stepCount = 0;
-let lastEntityId = new Map(); // entity id -> target index
+let assist = true;
+let lastAttackTick = -Infinity;
+let attackIssued = false;
+let lastAttackReason = 'none';
+let recentSelfDamage = 0;
+let recentTargetDamage = 0;
+
+function targetByEntityId(entityId) {
+  if (entityId == null) return null;
+  const id = Number(entityId);
+  if (!Number.isFinite(id)) return null;
+  return bot.entities?.[id] ?? null;
+}
+
+function targetHealthFor(entityId) {
+  const t = targets.find((x) => x.entityId === entityId);
+  if (t) return t.health;
+  const e = targetByEntityId(entityId);
+  return typeof e?.health === 'number' ? e.health : null;
+}
+
+function hasLineOfSight(target) {
+  const self = bot.entity;
+  if (!self || !target?.position) return false;
+  try {
+    const eye = self.position.offset(0, 1.62, 0);
+    const aimY = Math.min(0.55 * (target.height ?? 1.8), 1.8);
+    const to = target.position.offset(0, aimY, 0);
+    const delta = to.minus(eye);
+    const distance = delta.norm();
+    if (distance <= 0.2) return true;
+    const dir = delta.scaled(1 / distance);
+    const hit = bot.world.raycast(eye, dir, Math.max(0.1, distance - 0.3));
+    return hit == null;
+  } catch {
+    return true;
+  }
+}
+
+function solidAt(offsetX, offsetZ) {
+  const self = bot.entity;
+  if (!self) return 0;
+  try {
+    const forward = { x: -Math.sin(self.yaw), z: -Math.cos(self.yaw) };
+    const right = { x: -Math.cos(self.yaw), z: Math.sin(self.yaw) };
+    const p = self.position.offset(forward.x * offsetX + right.x * offsetZ, -0.5, forward.z * offsetX + right.z * offsetZ);
+    const block = bot.blockAt?.(p);
+    return block?.boundingBox === 'block' ? 1 : 0;
+  } catch {
+    return 0;
+  }
+}
 
 function entitiesFor() {
   const self = bot.entity;
@@ -49,39 +113,100 @@ function entitiesFor() {
   const out = [];
   for (const e of Object.values(bot.entities ?? {})) {
     if (!e || e === self || !e.position) continue;
+    const spawned = targets.find((x) => x.entityId === e.id);
+    if (!spawned && !COMBAT_TYPES.has(e.type)) continue;
     const dx = e.position.x - self.position.x;
     const dz = e.position.z - self.position.z;
     const dy = e.position.y - self.position.y;
-    const dist = Math.hypot(dx, dz);
-    if (dist > 20) continue;
-    const t = targets.find((x) => x.entityId === e.id);
+    const distance = Math.hypot(dx, dz);
+    if (distance > 20) continue;
+    const bearing = wrapPi(Math.atan2(-dx, -dz) - self.yaw);
+    const health = spawned ? spawned.health : (typeof e.health === 'number' ? e.health : null);
     out.push({
-      id: e.id, kind: e.type ?? 'unknown', name: e.username ?? e.name ?? e.displayName ?? 'unknown',
+      id: e.id,
+      kind: e.type ?? 'unknown',
+      name: e.username ?? e.name ?? e.displayName ?? 'unknown',
       isPlayer: Boolean(e.username) || e.type === 'player',
-      x: e.position.x, y: e.position.y, z: e.position.z, dx, dy, dz, distance: dist,
+      isAlly: false,
+      isTarget: Boolean(spawned),
+      x: e.position.x, y: e.position.y, z: e.position.z,
+      dx, dy, dz, distance,
+      bearing,
       vx: e.velocity?.x ?? 0, vy: e.velocity?.y ?? 0, vz: e.velocity?.z ?? 0,
-      height: e.height ?? 1.8, yaw: e.yaw ?? 0,
-      health: t ? t.health : (typeof e.health === 'number' ? e.health : null),
+      height: e.height ?? 1.8,
+      yaw: e.yaw ?? 0,
+      health,
+      visible: hasLineOfSight(e) ? 1 : 0,
+      threat: 0,
     });
   }
-  out.sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
-  return out.slice(0, 8);
+  out.sort((a, b) => (a.distance - b.distance) || ((Number(a.id) || 0) - (Number(b.id) || 0)));
+  return out.slice(0, Math.max(K, 8));
 }
 
-function obs40() {
+function cooldownRatio(tick) {
+  if (!Number.isFinite(lastAttackTick)) return 1;
+  return Math.max(0, Math.min(1, (tick - lastAttackTick) / 13));
+}
+
+function obs40(selectedTargetId, tick) {
   const self = bot.entity;
   const o = new Array(40).fill(0);
   if (!self) return o;
+  const target = targetByEntityId(selectedTargetId);
+  const targetHealth = targetHealthFor(selectedTargetId);
+  const forward = { x: -Math.sin(self.yaw), z: -Math.cos(self.yaw) };
+  const right = { x: -Math.cos(self.yaw), z: Math.sin(self.yaw) };
+  const velocity = self.velocity ?? { x: 0, y: 0, z: 0 };
+
   o[0] = Math.max(0, Math.min(1, healthOfBot() / 20));
   o[5] = self.position.x / 12;
   o[6] = self.position.z / 12;
+  o[7] = Math.max(0, Math.min(1, Math.min(12 - Math.abs(self.position.x), 12 - Math.abs(self.position.z)) / 12));
   o[8] = self.onGround ? 1 : 0;
-  o[12] = 1; // attack cooldown feature is only a hint here
+  o[9] = (velocity.x * forward.x + velocity.z * forward.z) / 0.6;
+  o[10] = (velocity.x * right.x + velocity.z * right.z) / 0.6;
+  o[11] = (velocity.y ?? 0) / 0.6;
+  o[12] = cooldownRatio(tick);
   o[18] = self.position.y / 100;
+  o[21] = 1;
+  o[23] = Math.max(0, 1 - stepCount / MAX_STEPS);
+  o[24] = Math.max(0, Math.min(1, recentSelfDamage / 20));
+  o[25] = Math.max(0, Math.min(1, recentTargetDamage / 20));
+  o[26] = attackIssued ? 1 : 0;
+  o[27] = Number.isFinite(lastAttackTick) ? Math.max(0, Math.min(1, (tick - lastAttackTick) / 13)) : 1;
+  o[28] = 1;
+  o[29] = solidAt(0.8, 0);
+  o[30] = solidAt(0, -0.8);
+  o[31] = solidAt(0, 0.8);
+  o[32] = solidAt(-0.8, 0);
   o[33] = self.onGround ? 1 : 0;
   o[34] = bot.controlState?.sprint ? 1 : 0;
-  o[35] = String(bot.heldItem?.name ?? '').includes('sword') ? 1 : 0;
+  o[35] = String(heldWeaponName() ?? '').includes('sword') ? 1 : 0;
   o[36] = Boolean(bot.usingHeldItem && (bot.inventory?.slots?.[45]?.name ?? '').includes('shield')) ? 1 : 0;
+
+  if (target?.position) {
+    const dx = target.position.x - self.position.x;
+    const dz = target.position.z - self.position.z;
+    const horizontal = Math.hypot(dx, dz);
+    const yawError = yawErrorTo(self.position, target.position, self.yaw);
+    const pitchError = pitchErrorTo(self.position, target.position, self.pitch, target.height ?? 1.8);
+    const targetVelocity = target.velocity ?? { x: 0, y: 0, z: 0 };
+    o[1] = targetHealth == null ? 0 : Math.max(0, Math.min(1, targetHealth / 20));
+    o[2] = Math.min(1, horizontal / 12);
+    o[3] = yawError / Math.PI;
+    o[4] = pitchError / (Math.PI / 2);
+    o[13] = Math.hypot(dx, (target.position.y - self.position.y), dz) <= 3.2 ? 1 : 0;
+    o[14] = hasLineOfSight(target) ? 1 : 0;
+    o[15] = (targetVelocity.x * forward.x + targetVelocity.z * forward.z) / 0.6;
+    o[16] = (targetVelocity.x * right.x + targetVelocity.z * right.z) / 0.6;
+    o[17] = (targetVelocity.y ?? 0) / 0.6;
+    o[19] = target.position.y / 100;
+    o[20] = Math.abs(yawError) < 0.22 ? 1 : 0;
+    o[22] = targetHealth == null ? 0 : 1;
+    o[38] = (target.height ?? 1.8) / 2;
+    o[39] = Math.abs(yawError) < 0.35 ? 1 : 0;
+  }
   return o;
 }
 
@@ -121,8 +246,18 @@ async function spawnTargets(types) {
       if (t.tag) await rcon(`data merge entity @e[tag=${t.tag},limit=1] {NoAI:0b}`);
     }
   }
-  lastEntityId = new Map(targets.filter((t) => t.entityId != null).map((t) => [t.entityId, t.index]));
   await waitTicks(2);
+}
+
+async function entityExists(tag) {
+  try {
+    const response = String(await rcon(`execute if entity @e[tag=${tag},limit=1]`) ?? '');
+    if (/test passed/i.test(response)) return true;
+    if (/no entity|test failed|unknown|error/i.test(response)) return false;
+    return response.trim() === '';
+  } catch {
+    return false;
+  }
 }
 
 async function refreshHealth() {
@@ -130,8 +265,13 @@ async function refreshHealth() {
   const kills = [];
   for (const t of targets) {
     if (!t.tag) continue;
-    const h = parseHealth(await rcon(`data get entity @e[tag=${t.tag},limit=1] Health`));
-    if (h == null) continue;
+    let h = parseHealth(await rcon(`data get entity @e[tag=${t.tag},limit=1] Health`));
+    if (h == null) {
+      // A dead target is removed from the entity list, so `data get` fails.
+      // Only count it as dead if the tag really no longer exists.
+      if (await entityExists(t.tag)) continue;
+      h = 0;
+    }
     const d = Math.max(0, t.health - h);
     if (d > 0) damages[t.index] = d;
     if (t.health > 0 && h <= 0) kills.push(t.index);
@@ -142,6 +282,12 @@ async function refreshHealth() {
 
 async function reset(options = {}) {
   stepCount = 0;
+  assist = options?.assist !== false;
+  lastAttackTick = -Infinity;
+  attackIssued = false;
+  lastAttackReason = 'none';
+  recentSelfDamage = 0;
+  recentTargetDamage = 0;
   await rcon('kill @e[tag=mm_target]');
   await setupArena();
   await rcon(`gamemode survival ${BOT_NAME}`);
@@ -153,48 +299,129 @@ async function reset(options = {}) {
   await rcon(`item replace entity ${BOT_NAME} weapon.offhand with minecraft:shield 1`);
   await waitTicks(3);
   await spawnTargets(options.types);
-  return { obs: obs40(), entities: entitiesFor(), info: { targets: targets.map((t) => ({ index: t.index, type: t.type, health: t.health, entityId: t.entityId })), selfHealth: healthOfBot() } };
+  return {
+    obs: obs40(null, 0),
+    entities: entitiesFor(),
+    selfYaw: bot.entity?.yaw ?? 0,
+    info: {
+      targets: targets.map((t) => ({ index: t.index, type: t.type, health: t.health, entityId: t.entityId })),
+      selfHealth: healthOfBot(),
+      assist,
+    },
+  };
 }
 
-async function applyAction(targetId, action) {
-  const [forward = 0, strafe = 0, yawHead = 3, pitchHead = 1, attack = 0, shield = 0, jump = 0, sprint = 0] = action;
-  const target = bot.entities?.[targetId];
-  if (!target?.position || !bot.entity) return;
-  try { await bot.lookAt(target.position.offset(0, 1.5, 0), true); } catch {}
-  if (yawHead !== 3) {
-    const yaw = bot.entity.yaw + (yawHead - 3) * 0.2;
-    try { await bot.look(yaw, bot.entity.pitch, true); } catch {}
+async function applyAction(targetEntityId, action, tick) {
+  const [forward = 0, strafe = 0, yawHead, pitchHead, attack = 0, shield = 0, jump = 0, sprint = 0] = action;
+  const self = bot.entity;
+  if (!self) return;
+  const target = targetByEntityId(targetEntityId);
+  let yaw = self.yaw;
+  let pitch = self.pitch;
+  attackIssued = false;
+  if (target?.position) {
+    if (assist) {
+      const aimY = Math.min(0.55 * (target.height ?? 1.8), 1.8);
+      try { await bot.lookAt(target.position.offset(0, aimY, 0), true); } catch {}
+      yaw = bot.entity?.yaw ?? yaw;
+      pitch = bot.entity?.pitch ?? pitch;
+    }
+    yaw += yawDeltaRad(yawHead);
+    pitch += pitchDeltaRad(pitchHead);
+    pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitch));
+    try { await bot.look(yaw, pitch, true); } catch {}
+  } else {
+    // No target: still let the policy turn to search / retreat.
+    yaw += yawDeltaRad(yawHead);
+    pitch += pitchDeltaRad(pitchHead);
+    pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitch));
+    try { await bot.look(yaw, pitch, true); } catch {}
   }
+
   if (forward) bot.setControlState('forward', true);
   if (strafe === 1) bot.setControlState('left', true);
   if (strafe === 2) bot.setControlState('right', true);
   if (jump) bot.setControlState('jump', true);
   if (sprint) bot.setControlState('sprint', true);
   if (shield) { try { await bot.activateItem(true); } catch {} }
-  const dist = bot.entity.position.distanceTo(target.position);
-  if (attack && dist <= 3.2) { try { bot.attack(target); } catch {} }
+
+  if (attack && target?.position) {
+    const visible = hasLineOfSight(target);
+    const legality = checkAttack({
+      selfPos: bot.entity.position,
+      targetPos: target.position,
+      yaw: bot.entity.yaw,
+      pitch: bot.entity.pitch,
+      targetHeight: target.height ?? 1.8,
+      tick,
+      lastAttackTick,
+      weaponName: heldWeaponName(),
+      visible,
+      shielding: Boolean(shield),
+      assist: false,
+    });
+    if (legality.ok) {
+      try { bot.attack(target); attackIssued = true; lastAttackTick = tick; } catch {}
+      lastAttackReason = 'ok';
+    } else {
+      lastAttackReason = legality.reason ?? 'invalid';
+    }
+  } else if (attack) {
+    lastAttackReason = 'target_missing';
+  } else {
+    lastAttackReason = 'none';
+  }
+
   await waitTicks(2);
   bot.clearControlStates();
   if (bot.usingHeldItem) { try { await bot.deactivateItem(); } catch {} }
 }
 
-async function step(targetIndex, action) {
-  stepCount++;
-  const ti = Number(targetIndex);
-  const t = ti > 0 ? targets.find((x) => x.index === ti - 1) : null;
-  const targetId = t?.entityId ?? null;
+async function step(targetEntityId, action) {
+  const tick = stepCount * ACTION_TICKS;
+  stepCount += 1;
   const beforeSelf = healthOfBot();
-  if (targetId != null) await applyAction(targetId, action);
+  const beforeTarget = targetByEntityId(targetEntityId);
+  const beforeDistance = beforeTarget?.position && bot.entity ? bot.entity.position.distanceTo(beforeTarget.position) : 0;
+  const requestedAttack = Number(action?.[4] ?? 0) === 1;
+  await applyAction(targetEntityId, action, tick);
   const { damages, kills } = await refreshHealth();
   const selfAfter = healthOfBot();
-  const dealt = Object.values(damages).reduce((s, x) => s + x, 0);
+  const dealt = Object.values(damages).reduce((sum, value) => sum + value, 0);
   const taken = Math.max(0, beforeSelf - selfAfter);
-  const reward = 0.3 * dealt - 0.2 * taken + 2.0 * kills.length - 0.005;
+  recentSelfDamage = taken;
+  recentTargetDamage = dealt;
+  const afterTarget = targetByEntityId(targetEntityId);
+  const afterDistance = afterTarget?.position && bot.entity ? bot.entity.position.distanceTo(afterTarget.position) : 0;
+  const distanceShaping = beforeDistance || afterDistance
+    ? 0.03 * (Math.min(beforeDistance, 8) - Math.min(afterDistance, 8))
+    : 0;
+  const invalidAttack = requestedAttack && lastAttackReason !== 'ok' ? 1 : 0;
+  const timedOut = stepCount >= MAX_STEPS ? 1 : 0;
+  const died = selfAfter <= 0 ? 1 : 0;
+  // Same shape as the executor's combat reward (spec 10.5).
+  const reward = 0.25 * dealt - 0.30 * taken + 5.0 * kills.length
+    - 0.03 * invalidAttack - 0.01 - 0.5 * timedOut - 5.0 * died + distanceShaping;
   const alive = targets.filter((x) => x.health > 0).length;
   const done = alive === 0 || selfAfter <= 0 || stepCount >= MAX_STEPS;
   return {
-    obs: obs40(), entities: entitiesFor(), reward, done,
-    info: { step: stepCount, selectedTarget: targetIndex, damageByTarget: damages, kills, alive, selfHealth: selfAfter, targets: targets.map((x) => ({ index: x.index, health: x.health, entityId: x.entityId })) },
+    obs: obs40(targetEntityId, tick + ACTION_TICKS),
+    entities: entitiesFor(),
+    selfYaw: bot.entity?.yaw ?? 0,
+    reward,
+    done,
+    info: {
+      step: stepCount,
+      selectedTarget: targetEntityId,
+      damageByTarget: damages,
+      kills,
+      alive,
+      selfHealth: selfAfter,
+      assist,
+      attackIssued,
+      attackReason: lastAttackReason,
+      targets: targets.map((x) => ({ index: x.index, health: x.health, entityId: x.entityId })),
+    },
   };
 }
 
@@ -209,9 +436,18 @@ const server = net.createServer((socket) => {
       let req;
       try { req = JSON.parse(line); } catch { socket.write(JSON.stringify({ error: 'bad json' }) + '\n'); continue; }
       try {
-        if (req.cmd === 'reset') { const r = await reset(req.options ?? {}); socket.write(JSON.stringify(r) + '\n'); }
-        else if (req.cmd === 'step') { const r = await step(req.target ?? 0, req.action ?? []); socket.write(JSON.stringify(r) + '\n'); }
-        else if (req.cmd === 'close') socket.end();
+        if (req.cmd === 'reset') {
+          const r = await reset(req.options ?? {});
+          socket.write(JSON.stringify(r) + '\n');
+        } else if (req.cmd === 'step') {
+          let targetId = req.targetId ?? null;
+          if (targetId == null && req.target != null) {
+            const ti = Number(req.target);
+            targetId = targets.find((x) => x.index === ti - 1)?.entityId ?? null;
+          }
+          const r = await step(targetId, req.action ?? []);
+          socket.write(JSON.stringify(r) + '\n');
+        } else if (req.cmd === 'close') socket.end();
         else socket.write(JSON.stringify({ error: 'unknown cmd' }) + '\n');
       } catch (e) { socket.write(JSON.stringify({ error: String(e?.message ?? e) }) + '\n'); }
     }

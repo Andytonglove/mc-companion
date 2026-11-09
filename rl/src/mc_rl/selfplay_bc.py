@@ -9,6 +9,7 @@ import torch
 from torch import nn
 
 from .env import ACTION_NVEC_COMBAT
+from .action_bins import pitch_head, yaw_head
 from .selfplay_env import SelfPlayEnv
 from .selfplay_unified_env import SelfPlayUnifiedEnv
 
@@ -17,11 +18,12 @@ N_HEADS = len(ACTION_NVEC_COMBAT)
 
 def teacher_action(obs: np.ndarray) -> np.ndarray:
     action = np.zeros(N_HEADS, dtype=np.int64)
-    yaw = float(obs[3])
+    yaw = float(obs[3]) * np.pi
+    pitch = float(obs[4]) * (np.pi / 2)
     dist = float(obs[2]) * 12.0
     action[0] = 1 if dist > 2.4 else 0
-    action[2] = 5 if yaw > 0.12 else (1 if yaw < -0.12 else 3)
-    action[3] = 1
+    action[2] = yaw_head(yaw)
+    action[3] = pitch_head(pitch)
     if obs[13] > 0.5 and abs(yaw) < 0.35:
         action[4] = 1
     action[7] = 1

@@ -55,3 +55,18 @@ controller 修复：targetDead + 玩家存活 → killConfirmed=true（提交 23
 2. action probe 通过后再训练；
 3. 加 early stop / checkpoint 回滚；
 4. 每阶段独立评估，不达标不升级。
+
+
+## 2026-11-09 根因补充：9 头 yaw/pitch 索引错位
+
+Stage 0/2.3 的 autoaim 写的是中位索引（yaw 3 = 0°，pitch 1 = 0°），而 executor 的
+9 头战斗动作原来按 `[0,-15,-5,-1,1,5,15]` / `[0,-10,10]`（0 在索引 0）解释。于是：
+
+- 负 yaw 误差（目标在左）时，autoaim 输出 y 0/1/2，executor 实际给 0°/-15°/-5°，
+  最大负向误差会变成「不转」；
+- 中性 yaw 3 实际是 -1°，中性 pitch 1 实际是 -10°。
+
+现在 executor 的 combat 分支改为 `[-15,-5,-1,0,1,5,15]` / `[-10,0,10]`，
+与 `mc_rl.action_bins`、`tools/action-bins.mjs` 一致；旧的 6/8 头 duel/navigation
+动作仍保留 spec §10.4 的零在索引 0 布局。Stage 0 的 11/20→0/20 与 gate45 平台
+需要在修完索引、1vK obs、命中判定后重跑才能重新归因。

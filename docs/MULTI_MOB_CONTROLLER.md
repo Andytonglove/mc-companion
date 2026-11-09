@@ -13,7 +13,7 @@ reset:
   - 记录每个目标的 tag / entity id / health
 
 step:
-  - 接收 target index + 9 头动作
+  - 接收 target entity id（兼容旧的 1-based index）+ 9 头动作
   - 只攻击选中目标
   - RCON 读取每个目标 health
   - per-target damage / kill
@@ -41,8 +41,8 @@ node tools/multi-mob-bridge.mjs
 协议：
 
 ```json
-{"cmd":"reset","options":{}}
-{"cmd":"step","target":1,"action":[1,0,3,1,1,0,0,0,0]}
+{"cmd":"reset","options":{"assist":true}}
+{"cmd":"step","targetId":123,"action":[1,0,3,1,1,0,0,0,0,0]}
 ```
 
 返回：
@@ -51,6 +51,7 @@ node tools/multi-mob-bridge.mjs
 {
   "obs": [40],
   "entities": [...],
+  "selfYaw": 0.0,
   "reward": -0.005,
   "done": false,
   "info": {
@@ -68,7 +69,7 @@ node tools/multi-mob-bridge.mjs
 ```text
 rl/src/mc_rl/multi_mob_env.py
 MultiMobEnv
-observation_space = 73
+observation_space = 102
 action_space = (5,3,3,7,3,2,2,2,2,3)
 ```
 
@@ -76,7 +77,7 @@ smoke：
 
 ```text
 reset -> 2 targets, 20/20 health
-obs 73
+obs 102
 action_masks = [1,1,1,1,1]
 step 正常
 ```
@@ -84,7 +85,8 @@ step 正常
 ## 限制
 
 - 当前只做 1v2 zombie；混编未测；
-- target index 由 `MM_TARGETS` 的生成顺序固定；
+- target 槽位先把实体 id 传给 bridge，再由 bridge 按 id 找实体；不再依赖 `MM_TARGETS` 的生成顺序；
+- `assist=true`（默认）先 `lookAt` 选中目标再叠加 yaw/pitch 残差；`assist=false` 时策略自己转；
 - 尚未接入 PPO 训练；
 - 尚未做 2v2 多 bot。
 
@@ -194,3 +196,12 @@ loss 1.0 → 0.5458
 | creeper | 10/10 |
 
 结论：**direction head 可学**，1v1 不需要 target head；后续可把同一方向头扩到 1v2。
+
+
+## 2026-11-09 动作/观测修复
+
+- 9 头战斗动作的 yaw/pitch 改为中位索引：yaw 0..6 = `[-15,-5,-1,0,1,5,15]` 度（中性 3），pitch 0..2 = `[-10,0,10]` 度（中性 1）；executor、Python teacher、两个 bridge 现在共用同一张表。
+- `obs40` 不再硬编码 `yawError=0` / `cooldown=1`：目标血量、距离、yaw/pitch 误差、冷却、in-range、速度、边缘、aim arc 都会填。
+- `entitiesFor` 只收战斗实体（目标/玩家/mob/hostile/animal），按距离排序，slot 不再被掉落物/箭占位。
+- 选中目标死亡/为 0 时仍执行移动/盾/跳/冲刺；不再整步 no-op。
+- 攻击统一走 `tools/combat-rules.mjs`：range 3.2、|yaw|<0.22、|pitch|<0.5、cooldown 13 tick、iron_sword、LOS（raycast）。

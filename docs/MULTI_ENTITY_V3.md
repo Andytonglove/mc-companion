@@ -7,13 +7,14 @@
   - `step` 接受 `targetA` / `targetB`，按实体 id 选择目标；
   - 不改旧 40 维 obs 协议。
 - `rl/src/mc_rl/multi_entity.py`
-  - 73 维多实体观测：self 6 + K=4 × 16 + team 3；
-  - 实体槽包含 present/team/type/distance/相对位置/速度/height/health；
-  - target mask；
+  - 102 维多实体观测：self 7 + K=4 × 23 + team 3；
+  - self 块含绝对 `self_yaw`；实体槽含 present/team/type/distance/相对位置/**bearing sin-cos**/速度/height/health/**inAttackRange**/**visible**/**isCurrentTarget**/threat；
+  - target mask 按存活/友方过滤；
   - target head + 9 头动作空间：`(5,3,3,7,3,2,2,2,2,3)`。
 - `rl/src/mc_rl/multi_entity_env.py`
-  - `MultiEntitySelfPlayEnv`：把 bridge 单目标 40 维升级为多实体 73 维；
-  - target head 选择实体 id 并传到 bridge；
+  - `MultiEntitySelfPlayEnv`：把 bridge 单目标 40 维升级为多实体 102 维；
+  - target head 选择槽位后先映射到实体 id 再传到 bridge（`targetA`）；
+  - 可选 `opponent_path` 用独立冻结策略做 B，未提供时仍是镜像模式（仅采数用）；
   - 已实服 smoke：1 个实体、target 选择、step 正常。
 - `rl/tests/test_multi_entity.py`：形状、mask、target 拆分测试。
 

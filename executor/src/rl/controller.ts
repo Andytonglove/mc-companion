@@ -30,6 +30,7 @@
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import type { SchedulerPort, SubmitOutcome, TaskSubmission } from '../core/types.js';
+import { pitchDeltaDegFor, yawDeltaDegFor } from './actionSpace.js';
 import { PRIORITY } from '../core/types.js';
 import {
   RL_ACTION_NVEC,
@@ -1202,19 +1203,18 @@ export class RlEpisodeController {
     const [
       forwardHead = 0,
       strafeHead = 0,
-      yawHead = 0,
-      pitchHead = 0,
+      yawHead,
+      pitchHead,
       attackHead = 0,
       shieldHead = 0,
       jumpHead = 0,
       sprintHead = 0,
       useHead = 0,
     ] = action;
-    const yawOptions =
-      episode.task === 'combat' ? [0, -15, -5, -1, 1, 5, 15] : [0, -15, -5, 5, 15];
-    const pitchOptions = [0, -10, 10];
-    const yawDeltaDeg = yawOptions[yawHead] ?? 0;
-    const pitchDeltaDeg = pitchOptions[pitchHead] ?? 0;
+    // Combat uses the centred 9-head layout (yaw 3 / pitch 1 = neutral);
+    // duel/navigation keep the legacy zero-at-index-0 layout (spec 10.4).
+    const yawDeltaDeg = yawDeltaDegFor(episode.task, yawHead);
+    const pitchDeltaDeg = pitchDeltaDegFor(episode.task, pitchHead);
     const combatUse = episode.task === 'combat' ? useHead : 0;
     const shielding =
       episode.task === 'combat'
@@ -1527,15 +1527,14 @@ export class RlEpisodeController {
     if (!goal) throw new RlUnavailableError('navigation episode has no goal');
     const forwardHead = action[0] ?? 0;
     const strafeHead = action[1] ?? 0;
-    const yawHead = action[2] ?? 0;
-    const pitchHead = action[3] ?? 0;
+    const yawHead = action[2];
+    const pitchHead = action[3];
     const jumpHead = action[6] ?? 0;
     const sprintHead = action[7] ?? 0;
-    const yawOptions =
-      episode.task === 'combat' ? [0, -15, -5, -1, 1, 5, 15] : [0, -15, -5, 5, 15];
-    const pitchOptions = [0, -10, 10];
-    const yawDeltaDeg = yawOptions[yawHead] ?? 0;
-    const pitchDeltaDeg = pitchOptions[pitchHead] ?? 0;
+    // Same layout as runDuelStep; navigation is never a combat task but keep
+    // the helper call so a future combat-navigation path cannot drift.
+    const yawDeltaDeg = yawDeltaDegFor(episode.task, yawHead);
+    const pitchDeltaDeg = pitchDeltaDegFor(episode.task, pitchHead);
 
     const channel = episode.channel;
     if (channel.isClosed()) throw new RlConflictError('episode body ownership is gone');

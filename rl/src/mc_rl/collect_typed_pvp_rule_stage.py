@@ -2,14 +2,13 @@ from __future__ import annotations
 import argparse, numpy as np
 from pathlib import Path
 from mc_rl.env import COMBAT_FEATURE_NAMES
+from mc_rl.action_bins import pitch_head, yaw_head
 from mc_rl.typed_envs import TypedSelfPlayEnv
 I={n:i for i,n in enumerate(COMBAT_FEATURE_NAMES)}
 def act(o):
- a=np.zeros(9,dtype=np.int64);dist=float(o[I['distance']])*16;yaw=float(o[I['yawError']]);cd=float(o[I['attackCooldown']]);inr=float(o[I['inAttackRange']]);vis=float(o[I['visible']])
+ a=np.zeros(9,dtype=np.int64);dist=float(o[I['distance']])*16;yaw=float(o[I['yawError']])*np.pi;pitch=float(o[I['pitchError']])*(np.pi/2);cd=float(o[I['attackCooldown']]);inr=float(o[I['inAttackRange']]);vis=float(o[I['visible']])
  if dist>2.4:a[0]=1
- if abs(yaw)>0.02:
-  if yaw>0:a[2]=6 if abs(yaw)>0.12 else (5 if abs(yaw)>0.04 else 4)
-  else:a[2]=1 if abs(yaw)>0.12 else (2 if abs(yaw)>0.04 else 3)
+ a[2]=yaw_head(yaw);a[3]=pitch_head(pitch)
  if cd>0.95 and inr>0.5 and vis>0.5:a[4]=1
  a[5]=1
  return a
