@@ -6,6 +6,8 @@ from stable_baselines3.common.vec_env import DummyVecEnv,VecMonitor
 from stable_baselines3.common.callbacks import BaseCallback
 from sb3_contrib import RecurrentPPO
 from mc_rl.curriculum_env import CurriculumCombatEnv,STAGES,LOADOUT
+from mc_rl.env import COMBAT_FEATURE_NAMES
+_IDX={n:i for i,n in enumerate(COMBAT_FEATURE_NAMES)}
 from mc_rl.mask import MaskedCombatEnv
 from mc_rl.autoaim92 import auto_aim_92
 
@@ -23,7 +25,7 @@ class Curve(BaseCallback):
 def eval_stage(model,stage,seeds=20):
     cfg=STAGES[stage];env=MaskedCombatEnv('http://127.0.0.1:8890',task='combat',loadout=LOADOUT);w=0;rows=[]
     for i in range(seeds):
-        o,info=env.reset(seed=400000+stage*1000+i,options={'task':'combat','opponent':cfg['opponent']});st=None;start=np.ones((1,),dtype=bool);done=False;n=0
+        o,info=env.reset(seed=400000+stage*1000+i,options={'task':'combat','opponent':cfg['opponent']});st=None;start=np.ones((1,),dtype=bool);done=False;n=0;invalid_count=0
         while not done and n<100:
             a,st=model.predict(o,state=st,episode_start=start,deterministic=True);start=np.zeros((1,),dtype=bool)
             a=np.asarray(a).reshape(-1)
@@ -31,23 +33,26 @@ def eval_stage(model,stage,seeds=20):
             elif cfg['mode']=='forward_strafe_attack':full=[a[0],a[1],3,1,a[2],0,0,0,0]
             else:full=a
             gate=cfg.get('gate')
-            yaw_err=abs(float(o[24])*3.141592653589793)
+            yaw_err=abs(float(o[_IDX['yawError']])*3.141592653589793)
             if gate is None or yaw_err <= gate:
                 full=auto_aim_92(o,np.asarray(full,dtype=np.int64))
             o,r,term,trunc,info=env.step(full);done=term or trunc;n+=1
-        ok=bool(info.get('killConfirmed') or info.get('reason')=='kill' or float(info.get('targetHealth',99))<=0);w+=int(ok)
+            if info.get('invalidAttack'): invalid_count+=1
+        killed=bool(info.get('killConfirmed') or info.get('reason')=='kill')
+        target_dead=float(info.get('targetHealth',99))<=0
+        w+=int(killed)
         c=info.get('rewardComponents') or {}
-        rows.append({'win':ok,'steps':n,'selfHP':info.get('selfHealth'),'targetHP':info.get('targetHealth'),'reason':info.get('reason'),'targetDamage':round(float(c.get('targetDamage',0) or 0),3),'selfDamage':round(float(c.get('selfDamage',0) or 0),3),'invalid':bool(info.get('invalidAttack'))})
+        rows.append({'win':killed,'targetDead':target_dead,'steps':n,'selfHP':info.get('selfHealth'),'targetHP':info.get('targetHealth'),'reason':info.get('reason'),'targetDamage':round(float(c.get('targetDamage',0) or 0),3),'selfDamage':round(float(c.get('selfDamage',0) or 0),3),'invalid':invalid_count>0,'invalidCount':invalid_count})
     env.close();return {'stage':stage,'opponent':cfg['opponent'],'wins':w,'n':seeds,'rows':rows}
 
 def main():
- p=argparse.ArgumentParser();p.add_argument('--stage',type=int,required=True);p.add_argument('--steps',type=int,default=4096);p.add_argument('--out',required=True);p.add_argument('--init',default=None)
+ p=argparse.ArgumentParser();p.add_argument('--stage',type=int,required=True);p.add_argument('--steps',type=int,default=4096);p.add_argument('--out',required=True);p.add_argument('--init',default=None);p.add_argument('--seed',type=int,default=42)
  a=p.parse_args();out=Path(a.out);out.mkdir(parents=True,exist_ok=True)
  venv=VecMonitor(DummyVecEnv([lambda:CurriculumCombatEnv(a.stage)]))
  if a.init:
   model=RecurrentPPO.load(a.init,env=venv,device='cpu',learning_rate=3e-4,n_steps=128,batch_size=64,n_epochs=4,ent_coef=0.02)
  else:
-  model=RecurrentPPO('MlpLstmPolicy',venv,n_steps=128,batch_size=64,n_epochs=4,learning_rate=3e-4,gamma=0.99,gae_lambda=0.95,ent_coef=0.02,device='cpu')
+  model=RecurrentPPO('MlpLstmPolicy',venv,n_steps=128,batch_size=64,n_epochs=4,learning_rate=3e-4,gamma=0.99,gae_lambda=0.95,ent_coef=0.02,device='cpu',seed=a.seed)
  model.learn(total_timesteps=a.steps,callback=Curve(out/'curve.json'));model.save(out/'policy.zip');venv.close()
  res=eval_stage(model,a.stage);(out/'eval.json').write_text(json.dumps(res,indent=2));print('EVAL',json.dumps({'stage':a.stage,'wins':res['wins'],'n':res['n']}))
 if __name__=='__main__':main()
