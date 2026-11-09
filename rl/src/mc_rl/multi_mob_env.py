@@ -38,9 +38,9 @@ class MultiMobClient:
 
 class MultiMobEnv(gym.Env):
     metadata={'render_modes':[]}
-    def __init__(self,host='127.0.0.1',port=8910,assist=True):
+    def __init__(self,host='127.0.0.1',port=8910,assist='full'):
         self.client=MultiMobClient(host=host,port=port)
-        self.assist=bool(assist)
+        self.assist = 'full' if assist is True else ('none' if assist is False else str(assist))
         self.observation_space=spaces.Box(-1,1,(MULTI_OBS_SIZE,),dtype=np.float32)
         self.action_space=spaces.MultiDiscrete(MULTI_ACTION_NVEC)
         self.tracker=EntityTracker();self._obs=np.zeros(MULTI_OBS_SIZE,dtype=np.float32)
@@ -65,9 +65,14 @@ class MultiMobEnv(gym.Env):
     def step(self,action):
         if self._done: raise RuntimeError('step called after done')
         target,a9=split_multi_action(action)
-        selected=None
+        selected=None;target_masked=False
         if 0 < target <= len(self.client.entities):
-            selected=self.client.entities[target-1].get('id')
+            entity=self.client.entities[target-1]
+            health=entity.get('health')
+            if entity.get('isAlly') or (health is not None and float(health) <= 0):
+                target_masked=True
+            else:
+                selected=entity.get('id')
         r=self.client.step(selected,a9);self._done=bool(r['done'])
         self._current_target_id=selected
         self._obs=self._build(r['obs'])
@@ -75,7 +80,7 @@ class MultiMobEnv(gym.Env):
         self.last_targets=list(info.get('targets',[]) or [])
         damages,kills,gone=self.tracker.update(self.client.entities)
         info.update({'entityDamage':damages,'entityKills':kills,'entityGone':gone,
-                     'selectedTarget':target,'selectedEntityId':selected})
+                     'selectedTarget':target,'selectedEntityId':selected,'targetMasked':target_masked})
         return self._obs,float(r.get('reward',0.0)),self._done,False,info
     def action_masks(self):return target_mask(self.client.entities)
     def close(self):self.client.close()

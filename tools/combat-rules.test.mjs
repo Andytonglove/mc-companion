@@ -39,6 +39,8 @@ test('range, yaw, pitch, cooldown and weapon errors are rejected', () => {
   assert.equal(checkAttack({ ...base, targetPos: TARGET, tick: ATTACK_COOLDOWN_TICKS - 1, lastAttackTick: 0 }).reason, 'cooldown');
   assert.equal(checkAttack({ ...base, targetPos: TARGET, weaponName: 'wooden_sword' }).reason, 'no_weapon');
   assert.equal(checkAttack({ ...base, targetPos: TARGET, shielding: true }).reason, 'shielding');
+  assert.equal(checkAttack({ ...base, targetPos: TARGET, targetIsAlly: true }).reason, 'ally_target');
+  assert.equal(checkAttack({ ...base, targetPos: TARGET, allyInCone: true }).reason, 'ally_in_cone');
 });
 
 test('assist skips the angle checks but keeps range/cooldown', () => {

@@ -28,6 +28,9 @@ const MAX_STEPS = Number(process.env.MM_MAX_STEPS ?? 200);
 const BOT_NAME = process.env.MM_BOT ?? 'MultiMob0';
 const TARGET_TYPE = process.env.MM_TARGET_TYPE ?? 'zombie';
 const STATIC_TARGETS = process.env.MM_STATIC === '1' || process.env.MM_STATIC === 'true';
+const ALLY_NAME = process.env.MM_ALLY ?? 'MultiMobAlly';
+const ALLY_ENABLED = process.env.MM_ALLY_DISABLE !== '1' && process.env.MM_ALLY_DISABLE !== 'true';
+const MICRO_CONE_RAD = (20 * Math.PI) / 180;
 const COMBAT_TYPES = new Set(['player', 'mob', 'hostile', 'animal']);
 const rcon = (command) => rconCommand({ ...RCON, command });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -35,9 +38,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const bot = mineflayer.createBot({ host: '127.0.0.1', port: PORT, version: '1.21.6', username: BOT_NAME, auth: 'offline', respawn: true });
 bot.on('error', (e) => console.error('bot error', e.message));
 bot.on('kicked', (r) => console.error('bot kicked', JSON.stringify(r)));
+const allyBot = ALLY_ENABLED
+  ? mineflayer.createBot({ host: '127.0.0.1', port: PORT, version: '1.21.6', username: ALLY_NAME, auth: 'offline', respawn: true })
+  : null;
+allyBot?.on('error', (e) => console.error('ally error', e.message));
+allyBot?.on('kicked', (r) => console.error('ally kicked', JSON.stringify(r)));
 let lastPhysicsAt = Date.now();
 bot.on('physicsTick', () => { lastPhysicsAt = Date.now(); });
-await sleep(5000);
+await sleep(6000);
 
 async function waitTicks(n) {
   if (!bot.waitForTicks) { await sleep(n * 50); return; }
@@ -54,12 +62,27 @@ const heldWeaponName = () => bot.heldItem?.name ?? null;
 
 let targets = [];
 let stepCount = 0;
-let assist = true;
+let assistMode = 'full';
+let allyAttackAttempts = 0;
+let allyDamage = 0;
 let lastAttackTick = -Infinity;
 let attackIssued = false;
 let lastAttackReason = 'none';
 let recentSelfDamage = 0;
 let recentTargetDamage = 0;
+
+function allyEntity() {
+  return allyBot?.entity ?? null;
+}
+
+function allyInSwingCone(selfPos, yaw, range = 3.2, cone = Math.PI / 3) {
+  const ally = allyEntity();
+  if (!selfPos || !ally?.position) return false;
+  const dx = ally.position.x - selfPos.x;
+  const dz = ally.position.z - selfPos.z;
+  if (Math.hypot(dx, dz) > range) return false;
+  return Math.abs(wrapPi(Math.atan2(-dx, -dz) - yaw)) <= cone;
+}
 
 function targetByEntityId(entityId) {
   if (entityId == null) return null;
@@ -69,6 +92,9 @@ function targetByEntityId(entityId) {
 }
 
 function targetHealthFor(entityId) {
+  if (entityId != null && allyEntity()?.id === Number(entityId)) {
+    return typeof allyBot?.health === 'number' ? allyBot.health : 20;
+  }
   const t = targets.find((x) => x.entityId === entityId);
   if (t) return t.health;
   const e = targetByEntityId(entityId);
@@ -111,23 +137,29 @@ function entitiesFor() {
   const self = bot.entity;
   if (!self) return [];
   const out = [];
+  const allyId = allyEntity()?.id;
   for (const e of Object.values(bot.entities ?? {})) {
     if (!e || e === self || !e.position) continue;
-    const spawned = targets.find((x) => x.entityId === e.id);
-    if (!spawned && !COMBAT_TYPES.has(e.type)) continue;
+    const isAlly = allyId != null && e.id === allyId;
+    const spawned = isAlly ? null : targets.find((x) => x.entityId === e.id);
+    // Only tracked targets and the ally belong in the experiment observation.
+    // Untagged leftovers from earlier runs must not become target slots.
+    if (!spawned && !isAlly) continue;
     const dx = e.position.x - self.position.x;
     const dz = e.position.z - self.position.z;
     const dy = e.position.y - self.position.y;
     const distance = Math.hypot(dx, dz);
     if (distance > 20) continue;
     const bearing = wrapPi(Math.atan2(-dx, -dz) - self.yaw);
-    const health = spawned ? spawned.health : (typeof e.health === 'number' ? e.health : null);
+    const health = isAlly
+      ? (typeof allyBot?.health === 'number' ? allyBot.health : 20)
+      : (spawned ? spawned.health : (typeof e.health === 'number' ? e.health : null));
     out.push({
       id: e.id,
       kind: e.type ?? 'unknown',
       name: e.username ?? e.name ?? e.displayName ?? 'unknown',
       isPlayer: Boolean(e.username) || e.type === 'player',
-      isAlly: false,
+      isAlly,
       isTarget: Boolean(spawned),
       x: e.position.x, y: e.position.y, z: e.position.z,
       dx, dy, dz, distance,
@@ -137,7 +169,7 @@ function entitiesFor() {
       yaw: e.yaw ?? 0,
       health,
       visible: hasLineOfSight(e) ? 1 : 0,
-      threat: 0,
+      threat: isAlly ? 0 : (distance < 4 && (e.type === 'hostile' || e.type === 'mob' || e.type === 'player') ? 1 : 0),
     });
   }
   out.sort((a, b) => (a.distance - b.distance) || ((Number(a.id) || 0) - (Number(b.id) || 0)));
@@ -225,6 +257,10 @@ async function setupArena() {
 
 async function spawnTargets(types) {
   await rcon('kill @e[tag=mm_target]');
+  await rcon('kill @e[type=minecraft:zombie]');
+  // RCON kills can leave stale entries in mineflayer's entity cache for a
+  // tick or two. Capture old ids so target mapping only accepts new spawns.
+  const oldIds = new Set(Object.values(bot.entities ?? {}).map((e) => e?.id).filter((id) => id != null));
   targets = [];
   const spots = [[5, 0], [-4, 4], [0, -5], [-5, -4]];
   for (let i = 0; i < K; i++) {
@@ -232,13 +268,25 @@ async function spawnTargets(types) {
     const type = types?.[i] ?? TARGET_TYPE;
     await rcon(`summon minecraft:${type} ${x} 80 ${z} {Tags:["mm_target","mm_target_${i}"],PersistenceRequired:1b,Silent:1b,NoAI:1b,DeathLootTable:"minecraft:empty"}`);
   }
-  await waitTicks(3);
+  await waitTicks(20);
   for (let i = 0; i < K; i++) {
     const tag = `mm_target_${i}`;
     const health = parseHealth(await rcon(`data get entity @e[tag=${tag},limit=1] Health`));
-    const ent = Object.values(bot.entities ?? {}).find((e) => e.position && Math.abs(e.position.x - spots[i % spots.length][0]) < 1.5 && Math.abs(e.position.z - spots[i % spots.length][1]) < 1.5);
     if (health == null) throw new Error(`target ${i} spawn/health failed`);
-    targets.push({ index: i, tag, entityId: ent?.id ?? null, type: types?.[i] ?? TARGET_TYPE, health, maxHealth: health });
+    const [sx, sz] = spots[i % spots.length];
+    let ent = null;
+    for (let attempt = 0; attempt < 15 && !ent; attempt++) {
+      const candidates = Object.values(bot.entities ?? {})
+        .filter((e) => e?.position && !oldIds.has(e.id)
+          && String(e.name ?? e.displayName ?? '').toLowerCase().includes(String(types?.[i] ?? TARGET_TYPE).toLowerCase()))
+        .map((e) => ({ e, d: Math.hypot(e.position.x - sx, e.position.z - sz) }))
+        .filter(({ d }) => d < 2.5)
+        .sort((a, b) => a.d - b.d);
+      ent = candidates[0]?.e ?? null;
+      if (!ent) await waitTicks(2);
+    }
+    if (!ent) throw new Error(`target ${i} entity id missing (zombies=${Object.values(bot.entities ?? {}).length})`);
+    targets.push({ index: i, tag, entityId: ent.id, type: types?.[i] ?? TARGET_TYPE, health, maxHealth: health });
   }
   if (targets.length !== K) throw new Error(`expected ${K} targets, got ${targets.length}`);
   if (!STATIC_TARGETS) {
@@ -282,7 +330,10 @@ async function refreshHealth() {
 
 async function reset(options = {}) {
   stepCount = 0;
-  assist = options?.assist !== false;
+  const rawAssist = options?.assist;
+  assistMode = rawAssist === false || rawAssist === 'none' ? 'none' : (rawAssist === 'micro' ? 'micro' : 'full');
+  allyAttackAttempts = 0;
+  allyDamage = 0;
   lastAttackTick = -Infinity;
   attackIssued = false;
   lastAttackReason = 'none';
@@ -297,6 +348,13 @@ async function reset(options = {}) {
   await rcon(`clear ${BOT_NAME}`);
   await rcon(`give ${BOT_NAME} minecraft:iron_sword 1`);
   await rcon(`item replace entity ${BOT_NAME} weapon.offhand with minecraft:shield 1`);
+  if (allyBot) {
+    await rcon('gamerule doImmediateRespawn true');
+    await rcon(`gamemode survival ${ALLY_NAME}`);
+    await rcon(`tp ${ALLY_NAME} -3 80 -1`);
+    await rcon(`effect clear ${ALLY_NAME}`);
+    await rcon(`effect give ${ALLY_NAME} minecraft:instant_health 1 10 true`);
+  }
   await waitTicks(3);
   await spawnTargets(options.types);
   return {
@@ -306,7 +364,8 @@ async function reset(options = {}) {
     info: {
       targets: targets.map((t) => ({ index: t.index, type: t.type, health: t.health, entityId: t.entityId })),
       selfHealth: healthOfBot(),
-      assist,
+      assist: assistMode,
+      ally: allyEntity() ? { entityId: allyEntity().id, health: allyBot?.health ?? 20 } : null,
     },
   };
 }
@@ -320,11 +379,14 @@ async function applyAction(targetEntityId, action, tick) {
   let pitch = self.pitch;
   attackIssued = false;
   if (target?.position) {
-    if (assist) {
-      const aimY = Math.min(0.55 * (target.height ?? 1.8), 1.8);
-      try { await bot.lookAt(target.position.offset(0, aimY, 0), true); } catch {}
-      yaw = bot.entity?.yaw ?? yaw;
-      pitch = bot.entity?.pitch ?? pitch;
+    if (assistMode !== 'none') {
+      const yawError = Math.abs(yawErrorTo(self.position, target.position, self.yaw));
+      if (assistMode === 'full' || yawError <= MICRO_CONE_RAD) {
+        const aimY = Math.min(0.55 * (target.height ?? 1.8), 1.8);
+        try { await bot.lookAt(target.position.offset(0, aimY, 0), true); } catch {}
+        yaw = bot.entity?.yaw ?? yaw;
+        pitch = bot.entity?.pitch ?? pitch;
+      }
     }
     yaw += yawDeltaRad(yawHead);
     pitch += pitchDeltaRad(pitchHead);
@@ -359,12 +421,15 @@ async function applyAction(targetEntityId, action, tick) {
       visible,
       shielding: Boolean(shield),
       assist: false,
+      targetIsAlly: Boolean(target && allyEntity()?.id === target.id),
+      allyInCone: allyInSwingCone(bot.entity.position, bot.entity.yaw),
     });
     if (legality.ok) {
       try { bot.attack(target); attackIssued = true; lastAttackTick = tick; } catch {}
       lastAttackReason = 'ok';
     } else {
       lastAttackReason = legality.reason ?? 'invalid';
+      if (lastAttackReason === 'ally_target' || lastAttackReason === 'ally_in_cone') allyAttackAttempts += 1;
     }
   } else if (attack) {
     lastAttackReason = 'target_missing';
@@ -381,6 +446,8 @@ async function step(targetEntityId, action) {
   const tick = stepCount * ACTION_TICKS;
   stepCount += 1;
   const beforeSelf = healthOfBot();
+  const beforeAlly = typeof allyBot?.health === 'number' ? allyBot.health : 20;
+  const alliesAtStart = allyAttackAttempts;
   const beforeTarget = targetByEntityId(targetEntityId);
   const beforeDistance = beforeTarget?.position && bot.entity ? bot.entity.position.distanceTo(beforeTarget.position) : 0;
   const requestedAttack = Number(action?.[4] ?? 0) === 1;
@@ -389,6 +456,9 @@ async function step(targetEntityId, action) {
   const selfAfter = healthOfBot();
   const dealt = Object.values(damages).reduce((sum, value) => sum + value, 0);
   const taken = Math.max(0, beforeSelf - selfAfter);
+  const allyAfter = typeof allyBot?.health === 'number' ? allyBot.health : 20;
+  allyDamage = Math.max(0, beforeAlly - allyAfter);
+  const allyAttemptsThisStep = allyAttackAttempts - alliesAtStart;
   recentSelfDamage = taken;
   recentTargetDamage = dealt;
   const afterTarget = targetByEntityId(targetEntityId);
@@ -401,7 +471,8 @@ async function step(targetEntityId, action) {
   const died = selfAfter <= 0 ? 1 : 0;
   // Same shape as the executor's combat reward (spec 10.5).
   const reward = 0.25 * dealt - 0.30 * taken + 5.0 * kills.length
-    - 0.03 * invalidAttack - 0.01 - 0.5 * timedOut - 5.0 * died + distanceShaping;
+    - 0.03 * invalidAttack - 0.5 * allyAttemptsThisStep
+    - 0.01 - 0.5 * timedOut - 5.0 * died + distanceShaping;
   const alive = targets.filter((x) => x.health > 0).length;
   const done = alive === 0 || selfAfter <= 0 || stepCount >= MAX_STEPS;
   return {
@@ -417,7 +488,9 @@ async function step(targetEntityId, action) {
       kills,
       alive,
       selfHealth: selfAfter,
-      assist,
+      assist: assistMode,
+      allyDamage,
+      allyAttackAttempts,
       attackIssued,
       attackReason: lastAttackReason,
       targets: targets.map((x) => ({ index: x.index, health: x.health, entityId: x.entityId })),

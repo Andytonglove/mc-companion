@@ -12,6 +12,7 @@ export const ATTACK_RANGE = 3.2;
 export const YAW_TOLERANCE_RAD = 0.22;
 export const PITCH_TOLERANCE_RAD = 0.5;
 export const ATTACK_COOLDOWN_TICKS = 13;
+export const ALLY_CONE_RAD = Math.PI / 3;
 export const ACTION_TICKS = 2;
 
 export function wrapPi(angle) {
@@ -52,15 +53,19 @@ export function checkAttack({
   visible = true,
   shielding = false,
   assist = false,
+  targetIsAlly = false,
+  allyInCone = false,
 } = {}) {
   if (shielding) return { ok: false, reason: 'shielding' };
   if (!selfPos || !targetPos) return { ok: false, reason: 'target_missing' };
+  if (targetIsAlly) return { ok: false, reason: 'ally_target' };
 
   const dx = targetPos.x - selfPos.x;
   const dy = targetPos.y - selfPos.y;
   const dz = targetPos.z - selfPos.z;
   const distance = Math.hypot(dx, dy, dz);
   if (!(distance <= ATTACK_RANGE)) return { ok: false, reason: 'out_of_range', distance };
+  if (allyInCone) return { ok: false, reason: 'ally_in_cone', distance };
 
   const yawError = yawErrorTo(selfPos, targetPos, yaw);
   const pitchError = pitchErrorTo(selfPos, targetPos, pitch, targetHeight);
