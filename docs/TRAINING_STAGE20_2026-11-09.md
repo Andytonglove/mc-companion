@@ -66,3 +66,25 @@ cd rl && .venv/bin/python -B -m mc_rl.train_curriculum_stage \
 ```
 
 服务端/桥已在本轮结束后关闭（25567/25576/8890 均无监听）。
+
+## Stage21：同一策略的 assist-off 复评（2026-11-09）
+
+为了判断 16/20 是策略学会了瞄准，还是 autoaim 在代打，直接用 Stage20 的 `policy.zip` 在 **Stage21（zombie、gate=0、assist off）** 上跑同一组 20 个独立种子（421000–421019）。
+
+| 指标 | Stage20（assist on） | Stage21（assist off） |
+|---|---:|---:|
+| wins（strict kill） | **16/20** | **0/20** |
+| targetDead | 16/20 | 0/20 |
+| 平均步数 | 85.4 | 100.0（全部超时） |
+| selfHP mean (min–max) | 20（20–20） | 10.4（2–14） |
+| targetHP mean (min–max) | 1.54（0–14.1） | 14.83（5.24–20） |
+| invalid 局数 | 0（旧末步口径） | 20/20 |
+| invalid 次数/局 | 未计 | 25.05（12–40） |
+
+结论：
+
+- **16/20 是 autoaim 驱动的，不是策略学会了朝向**。Stage20 训练时 `gate=None` 每步覆盖 yaw/pitch，策略的 yaw/pitch 头没有拿到有效学习信号；assist off 后它 0/20、全部超时、平均每局 25 次非法攻击、被打到 2–14 HP。
+- 这同时说明 **朝向是 load-bearing 的**：只做 target/移动/攻击、不学瞄准，在 1v1 里不成立。
+- 下一步不应“从零 assist-off 2k 步”硬跑；应做 **assist anneal 微调**（从 Stage20 权重出发，gate 90°→45°→0°，每段 1–2k 步 + 20 种子 eval），或先用会转身的教师做 BC/DAgger 再 PPO。1vK 才适合“target 头 + 粗转 + assist”的混合。
+
+产物：`rl/runs/curriculum-stage20-baseline/eval-stage21-assist-off.json`。
