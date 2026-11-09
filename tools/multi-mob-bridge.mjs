@@ -28,6 +28,7 @@ const MAX_STEPS = Number(process.env.MM_MAX_STEPS ?? 200);
 const BOT_NAME = process.env.MM_BOT ?? 'MultiMob0';
 const TARGET_TYPE = process.env.MM_TARGET_TYPE ?? 'zombie';
 const STATIC_TARGETS = process.env.MM_STATIC === '1' || process.env.MM_STATIC === 'true';
+const TARGET_HEALTHS = String(process.env.MM_TARGET_HEALTHS ?? '').split(',').map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0);
 const ALLY_NAME = process.env.MM_ALLY ?? 'MultiMobAlly';
 const ALLY_ENABLED = process.env.MM_ALLY_DISABLE !== '1' && process.env.MM_ALLY_DISABLE !== 'true';
 const MICRO_CONE_RAD = (20 * Math.PI) / 180;
@@ -258,43 +259,43 @@ async function setupArena() {
 async function spawnTargets(types) {
   await rcon('kill @e[tag=mm_target]');
   await rcon('kill @e[type=minecraft:zombie]');
-  // RCON kills can leave stale entries in mineflayer's entity cache for a
-  // tick or two. Capture old ids so target mapping only accepts new spawns.
-  const oldIds = new Set(Object.values(bot.entities ?? {}).map((e) => e?.id).filter((id) => id != null));
   targets = [];
   const spots = [[5, 0], [-4, 4], [0, -5], [-5, -4]];
+  // Summon in a high, unique stash first.  Old zombies (from earlier runs or
+  // stale mineflayer cache) stay at y=80, so mapping by y>90 is unambiguous.
+  const stash = [[0, 95, 0], [2, 95, 0], [4, 95, 0], [6, 95, 0]];
   for (let i = 0; i < K; i++) {
-    const [x, z] = spots[i % spots.length];
+    const [x, y, z] = stash[i % stash.length];
     const type = types?.[i] ?? TARGET_TYPE;
-    await rcon(`summon minecraft:${type} ${x} 80 ${z} {Tags:["mm_target","mm_target_${i}"],PersistenceRequired:1b,Silent:1b,NoAI:1b,DeathLootTable:"minecraft:empty"}`);
+    const spawnHealth = TARGET_HEALTHS[i] ?? 20;
+    await rcon(`summon minecraft:${type} ${x} ${y} ${z} {Tags:["mm_target","mm_target_${i}"],PersistenceRequired:1b,Silent:1b,NoAI:1b,NoGravity:1b,Health:${spawnHealth}f,DeathLootTable:"minecraft:empty"}`);
   }
-  await waitTicks(20);
+  await waitTicks(10);
   for (let i = 0; i < K; i++) {
     const tag = `mm_target_${i}`;
-    const health = parseHealth(await rcon(`data get entity @e[tag=${tag},limit=1] Health`));
-    if (health == null) throw new Error(`target ${i} spawn/health failed`);
-    const [sx, sz] = spots[i % spots.length];
+    const [sx, sy, sz] = stash[i % stash.length];
     let ent = null;
-    for (let attempt = 0; attempt < 15 && !ent; attempt++) {
+    for (let attempt = 0; attempt < 20 && !ent; attempt++) {
       const candidates = Object.values(bot.entities ?? {})
-        .filter((e) => e?.position && !oldIds.has(e.id)
+        .filter((e) => e?.position && e.position.y > 90
           && String(e.name ?? e.displayName ?? '').toLowerCase().includes(String(types?.[i] ?? TARGET_TYPE).toLowerCase()))
-        .map((e) => ({ e, d: Math.hypot(e.position.x - sx, e.position.z - sz) }))
-        .filter(({ d }) => d < 2.5)
+        .map((e) => ({ e, d: Math.hypot(e.position.x - sx, e.position.y - sy, e.position.z - sz) }))
+        .filter(({ d }) => d < 3.5)
         .sort((a, b) => a.d - b.d);
       ent = candidates[0]?.e ?? null;
       if (!ent) await waitTicks(2);
     }
-    if (!ent) throw new Error(`target ${i} entity id missing (zombies=${Object.values(bot.entities ?? {}).length})`);
+    if (!ent) throw new Error(`target ${i} entity id missing (entities=${Object.values(bot.entities ?? {}).length})`);
+    const [sx2, sz2] = spots[i % spots.length];
+    await rcon(`tp @e[tag=${tag},limit=1] ${sx2} 80 ${sz2}`);
+    await rcon(`data merge entity @e[tag=${tag},limit=1] {NoGravity:0b,NoAI:${STATIC_TARGETS ? '1' : '0'}b}`);
+    await waitTicks(3);
+    const health = parseHealth(await rcon(`data get entity @e[tag=${tag},limit=1] Health`));
+    if (health == null) throw new Error(`target ${i} spawn/health failed`);
     targets.push({ index: i, tag, entityId: ent.id, type: types?.[i] ?? TARGET_TYPE, health, maxHealth: health });
   }
   if (targets.length !== K) throw new Error(`expected ${K} targets, got ${targets.length}`);
-  if (!STATIC_TARGETS) {
-    for (const t of targets) {
-      if (t.tag) await rcon(`data merge entity @e[tag=${t.tag},limit=1] {NoAI:0b}`);
-    }
-  }
-  await waitTicks(2);
+  await waitTicks(3);
 }
 
 async function entityExists(tag) {
