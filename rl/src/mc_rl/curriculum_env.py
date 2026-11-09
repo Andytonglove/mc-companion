@@ -18,8 +18,10 @@ LOADOUT=_validate_combat_loadout({'weapon':'iron_sword','shield':False,'armor':'
 STAGES={
  0:{'opponent':'cow','nvec':[3,2],'mode':'forward_attack','gate':None},
  1:{'opponent':'cow','nvec':[3,3,2],'mode':'forward_strafe_attack','gate':None},
+ 15:{'opponent':'cow','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':None},
  2:{'opponent':'zombie','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':3.141592653589793/3},
  23:{'opponent':'zombie','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':3.141592653589793/4},
+ 24:{'opponent':'zombie','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':3.141592653589793/3.6},
  25:{'opponent':'zombie','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':3.141592653589793/6},
  3:{'opponent':'skeleton','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':3.141592653589793/12},
  35:{'opponent':'skeleton','nvec':[3,3,7,3,2,2,2,2,3],'mode':'full','gate':0.0},

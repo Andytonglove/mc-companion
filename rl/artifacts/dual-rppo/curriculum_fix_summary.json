@@ -1,0 +1,17 @@
+{
+  "date": "2026-11-09",
+  "changes": [
+    "curriculum reward: remove distance shaping; hit/kill reward; stronger timeout/death penalty",
+    "chunked training: 2048 steps per chunk, independent eval after each chunk",
+    "best checkpoint selection and early stop",
+    "stage 1.5 cow full-9 gate-none close spawn assist",
+    "stage 2.4 gate50 added",
+    "eval metrics: targetDamage/selfDamage/reason/invalid"
+  ],
+  "results": {
+    "stage1.5": {"chunks": [20, 20], "best": 20, "model": "runs/curriculum-stage1p5-fix/best.zip"},
+    "stage2_gate60": {"chunks": [4, 18, 19], "best": 19, "model": "runs/curriculum-stage2-fix-loop/best.zip"},
+    "stage2_5_gate30": {"status": "not rerun with fix"},
+    "stage2_3_gate45": {"status": "not rerun with fix"}
+  }
+}

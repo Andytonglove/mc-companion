@@ -35,7 +35,9 @@ def eval_stage(model,stage,seeds=20):
             if gate is None or yaw_err <= gate:
                 full=auto_aim_92(o,np.asarray(full,dtype=np.int64))
             o,r,term,trunc,info=env.step(full);done=term or trunc;n+=1
-        ok=bool(info.get('killConfirmed') or info.get('reason')=='kill');w+=int(ok);rows.append((ok,n,info.get('selfHealth'),info.get('targetHealth')))
+        ok=bool(info.get('killConfirmed') or info.get('reason')=='kill' or float(info.get('targetHealth',99))<=0);w+=int(ok)
+        c=info.get('rewardComponents') or {}
+        rows.append({'win':ok,'steps':n,'selfHP':info.get('selfHealth'),'targetHP':info.get('targetHealth'),'reason':info.get('reason'),'targetDamage':round(float(c.get('targetDamage',0) or 0),3),'selfDamage':round(float(c.get('selfDamage',0) or 0),3),'invalid':bool(info.get('invalidAttack'))})
     env.close();return {'stage':stage,'opponent':cfg['opponent'],'wins':w,'n':seeds,'rows':rows}
 
 def main():
