@@ -30,10 +30,13 @@ const ARENA_X = Number(process.env.MM_ARENA_X ?? ARENA_ID * 1000);
 const TAG_PREFIX = `mm_a${ARENA_ID}`;
 const BOT_NAME = process.env.MM_BOT ?? `MultiMob${ARENA_ID}`;
 const TARGET_TYPE = process.env.MM_TARGET_TYPE ?? 'zombie';
+const TARGET_TYPES = String(process.env.MM_TARGET_TYPES ?? '')
+  .split(',').map((x) => x.trim()).filter(Boolean);
 const STATIC_TARGETS = process.env.MM_STATIC === '1' || process.env.MM_STATIC === 'true';
 const TARGET_HEALTHS = String(process.env.MM_TARGET_HEALTHS ?? '').split(',').map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0);
 const ALLY_NAME = process.env.MM_ALLY ?? `MultiMobAlly${ARENA_ID}`;
 const ALLY_ENABLED = process.env.MM_ALLY_DISABLE !== '1' && process.env.MM_ALLY_DISABLE !== 'true';
+const ALLY_ATTACK = process.env.MM_ALLY_ATTACK === '1' || process.env.MM_ALLY_ATTACK === 'true';
 const MICRO_CONE_RAD = (20 * Math.PI) / 180;
 const DISTANCE_SHAPING = Number(process.env.MM_DISTANCE_SHAPING ?? 0.03);
 const COMBAT_TYPES = new Set(['player', 'mob', 'hostile', 'animal']);
@@ -67,6 +70,8 @@ const heldWeaponName = () => bot.heldItem?.name ?? null;
 
 let targets = [];
 let stepCount = 0;
+let allyAttackTimer = null;
+let lastAllyAttackAt = 0;
 let assistMode = 'full';
 let allyAttackAttempts = 0;
 let allyDamage = 0;
@@ -274,7 +279,7 @@ async function spawnTargets(types) {
   const stash = [[ARENA_X, 95, 0], [ARENA_X + 2, 95, 0], [ARENA_X + 4, 95, 0], [ARENA_X + 6, 95, 0]];
   for (let i = 0; i < K; i++) {
     const [x, y, z] = stash[i % stash.length];
-    const type = types?.[i] ?? TARGET_TYPE;
+    const type = types?.[i] ?? TARGET_TYPES[i % TARGET_TYPES.length] ?? TARGET_TYPE;
     const spawnHealth = TARGET_HEALTHS[i] ?? 20;
     await rcon(`summon minecraft:${type} ${x} ${y} ${z} {Tags:["mm_target","${TAG_PREFIX}_t${i}"],PersistenceRequired:1b,Silent:1b,NoAI:1b,NoGravity:1b,Health:${spawnHealth}f,DeathLootTable:"minecraft:empty"}`);
   }
@@ -286,7 +291,7 @@ async function spawnTargets(types) {
     for (let attempt = 0; attempt < 20 && !ent; attempt++) {
       const candidates = Object.values(bot.entities ?? {})
         .filter((e) => e?.position && e.position.y > 90
-          && String(e.name ?? e.displayName ?? '').toLowerCase().includes(String(types?.[i] ?? TARGET_TYPE).toLowerCase()))
+          && String(e.name ?? e.displayName ?? '').toLowerCase().includes(String(types?.[i] ?? TARGET_TYPES[i % TARGET_TYPES.length] ?? TARGET_TYPE).toLowerCase()))
         .map((e) => ({ e, d: Math.hypot(e.position.x - sx, e.position.y - sy, e.position.z - sz) }))
         .filter(({ d }) => d < 3.5)
         .sort((a, b) => a.d - b.d);
@@ -300,10 +305,12 @@ async function spawnTargets(types) {
     await waitTicks(3);
     const health = parseHealth(await rcon(`data get entity @e[tag=${tag},limit=1] Health`));
     if (health == null) throw new Error(`target ${i} spawn/health failed`);
-    targets.push({ index: i, tag, entityId: ent.id, type: types?.[i] ?? TARGET_TYPE, health, maxHealth: health });
+    const resolvedType = types?.[i] ?? TARGET_TYPES[i % TARGET_TYPES.length] ?? TARGET_TYPE;
+    targets.push({ index: i, tag, entityId: ent.id, type: resolvedType, health, maxHealth: health });
   }
   if (targets.length !== K) throw new Error(`expected ${K} targets, got ${targets.length}`);
   await waitTicks(3);
+  startAllyAttackLoop();
 }
 
 async function entityExists(tag) {
@@ -335,6 +342,34 @@ async function refreshHealth() {
     t.health = h;
   }
   return { damages, kills };
+}
+
+function startAllyAttackLoop() {
+  if (!ALLY_ATTACK || !allyBot || allyAttackTimer) return;
+  allyAttackTimer = setInterval(async () => {
+    try {
+      if (!allyBot?.entity || (typeof allyBot.health === 'number' && allyBot.health <= 0)) return;
+      const candidates = targets
+        .filter((t) => t.health > 0)
+        .map((t) => {
+          const e = allyBot.entities?.[t.entityId] ?? bot.entities?.[t.entityId];
+          return e?.position ? { e, d: allyBot.entity.position.distanceTo(e.position) } : null;
+        })
+        .filter(Boolean)
+        .sort((a, b) => a.d - b.d);
+      const nearest = candidates[0];
+      if (!nearest) {
+        allyBot.setControlState('forward', false);
+        return;
+      }
+      await allyBot.lookAt(nearest.e.position.offset(0, 1.6, 0), true);
+      allyBot.setControlState('forward', nearest.d > 2.9);
+      if (nearest.d <= 3.2 && Date.now() - lastAllyAttackAt >= 1100) {
+        allyBot.attack(nearest.e);
+        lastAllyAttackAt = Date.now();
+      }
+    } catch {}
+  }, 250);
 }
 
 async function reset(options = {}) {
