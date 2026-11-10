@@ -5,10 +5,11 @@
 
 ## TL;DR
 
-- **最高加速约 1.66×**（2 arena；N=1 的 2.01 steps/s → N=2 的 3.34 steps/s）。
-- **2 arena 是当前机器的最优；3/4 arena 反而更慢**（server tick/CPU 成为瓶颈）。
-- 训练用 `--num-envs 2`（2 arena）；评估可以两个 arena 并行跑两个 25/50 种子任务。
-- 实测 PPO：2 env 2,048 步 **706s**（约 2.9 steps/s）；单 env 约 1,111s（1.84 steps/s），约 1.57×。
+- **单 server 上最多开 2 arena**：N=1 2.01 → N=2 3.34 steps/s（1.66×）；N=3/4 反而更慢。
+- **多 server 时每 server 只开 1 arena**：2 server 4.39、3 server 5.06、4 server 5.95、5 server 7.85–8.79 steps/s（最高约 4.4×）。
+- **多 server + 每 server 2 arena 只有 3.09 steps/s**，比“2 server ×1 arena”（4.39）和“1 server ×2 arena”（3.34）都差；不要这样配。
+- 训练用 `--num-envs 2`（单 server 2 arena）或 `--num-envs 2` 配 2 个单 arena server；评估按 arena/端口分开跑。
+- 实测 PPO：单 server 2 env 2,048 步 **706s**（约 2.9 steps/s）；单 env 约 1,111s（1.84 steps/s），约 1.57×。
 
 ## 架构
 
@@ -122,7 +123,23 @@ cd rl
 | 3 | 300 | 128.51s | 2.33 | 0.78 | 1.16× |
 | 4 | 400 | 263.31s | 1.52 | 0.38 | 0.76× |
 
-结论：**2 arena 最优；3/4 arena 受 server tick/CPU 限制，反而更慢**。不要默认开 4+。
+结论：**同一 server 上 2 arena 最优；3/4 arena 受 server tick/CPU 限制，反而更慢**。不要默认开 4+。
+
+### 多 server 扩展（每个 server 1 arena）
+
+| servers × arenas/server | envs | elapsed | steps/s | vs 单 server 1 arena |
+|---|---:|---:|---:|---:|
+| 1 × 1 | 1 | 49.73s | 2.01 | 1.00× |
+| 1 × 2 | 2 | 59.88s | 3.34 | 1.66× |
+| 2 × 1 | 2 | 45.60s | 4.39 | 2.18× |
+| 3 × 1 | 3 | 59.25s | 5.06 | 2.52× |
+| 4 × 1 | 4 | 67.27s | 5.95 | 2.96× |
+| 5 × 1 | 5 | 56.91–63.68s | 7.85–8.79 | 3.9–4.4× |
+| **2 × 2** | 4 | 129.55s | **3.09** | **1.54×（反而差）** |
+
+- **多 server 的最佳配法是每 server 1 arena**；2×2 把每个 server 压到 2 个 arena，吞吐反而低于 2×1。
+- 5 server 已接近本机 CPU/内存上限，数字有波动；常规推荐 **2 server ×1 arena（4.39）** 或单 server ×2 arena（3.34）。
+- 5 server 需要 5 个 Java 服（各 1.5G heap）+ 5 个 bridge；内存不够时退回 2 server。
 
 PPO 实测（task outcome，2,048 步，seed45）：
 
