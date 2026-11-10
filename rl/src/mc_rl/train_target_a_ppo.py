@@ -10,6 +10,7 @@ import torch
 import gymnasium as gym
 from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv
+from stable_baselines3.common.callbacks import CheckpointCallback
 from torch import nn
 
 from mc_rl.multi_mob_modes import TargetLockEnv
@@ -21,10 +22,11 @@ N_VEC = (5, 3, 3, 2, 2, 2, 2, 3)
 class OracleChoiceReward(gym.Wrapper):
     """Small bonus for keeping the oracle target; penalty for friendly-fire attempts."""
 
-    def __init__(self, env, choice_bonus: float = 0.02, ally_penalty: float = 0.5):
+    def __init__(self, env, choice_bonus: float = 0.15, ally_penalty: float = 1.0, target_masked_penalty: float = 1.0):
         super().__init__(env)
         self.choice_bonus = choice_bonus
         self.ally_penalty = ally_penalty
+        self.target_masked_penalty = target_masked_penalty
         self._ally_attempts = 0
 
     def reset(self, **kwargs):
@@ -40,6 +42,8 @@ class OracleChoiceReward(gym.Wrapper):
         if current > self._ally_attempts:
             reward -= self.ally_penalty * (current - self._ally_attempts)
         self._ally_attempts = current
+        if info.get('targetMasked'):
+            reward -= self.target_masked_penalty
         return obs, reward, done, truncated, info
 
 
@@ -138,24 +142,43 @@ def main() -> int:
     parser.add_argument('--eval-episodes', type=int, default=20)
     parser.add_argument('--eval-seed', type=int, default=60000)
     parser.add_argument('--seed', type=int, default=42)
+    parser.add_argument('--choice-bonus', type=float, default=0.15)
+    parser.add_argument('--ally-penalty', type=float, default=1.0)
+    parser.add_argument('--target-masked-penalty', type=float, default=1.0)
+    parser.add_argument('--init-policy', default=None)
+    parser.add_argument('--checkpoint-every', type=int, default=0)
     args = parser.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
     def make_env():
-        return OracleChoiceReward(TargetLockEnv(port=args.port))
+        return OracleChoiceReward(TargetLockEnv(port=args.port), choice_bonus=args.choice_bonus, ally_penalty=args.ally_penalty, target_masked_penalty=args.target_masked_penalty)
 
     vec = DummyVecEnv([make_env])
-    model = PPO(
-        'MlpPolicy', vec,
-        n_steps=256, batch_size=64, n_epochs=4,
-        learning_rate=2e-4, ent_coef=0.01, gamma=0.99,
-        policy_kwargs=dict(net_arch=[128, 128]),
-        seed=args.seed, verbose=1, device='cpu',
-    )
-    history = pretrain_policy(model, Path(args.demos), epochs=args.pretrain_epochs)
+    if args.init_policy:
+        model = PPO.load(args.init_policy, env=vec, device='cpu', verbose=1)
+        model.set_env(vec)
+        model.learning_rate = 2e-4
+        model.ent_coef = 0.01
+        history = []
+    else:
+        model = PPO(
+            'MlpPolicy', vec,
+            n_steps=256, batch_size=64, n_epochs=4,
+            learning_rate=2e-4, ent_coef=0.01, gamma=0.99,
+            policy_kwargs=dict(net_arch=[128, 128]),
+            seed=args.seed, verbose=1, device='cpu',
+        )
+        history = pretrain_policy(model, Path(args.demos), epochs=args.pretrain_epochs)
     (out / 'pretrain.json').write_text(json.dumps(history, indent=2))
-    model.learn(total_timesteps=args.steps)
+    callbacks = []
+    if args.checkpoint_every > 0:
+        callbacks.append(CheckpointCallback(
+            save_freq=args.checkpoint_every,
+            save_path=str(out / 'checkpoints'),
+            name_prefix='ppo',
+        ))
+    model.learn(total_timesteps=args.steps, callback=callbacks or None)
     model.save(out / 'policy.zip')
     eval_env = TargetLockEnv(port=args.port)
     try:

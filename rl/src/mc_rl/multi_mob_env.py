@@ -16,11 +16,15 @@ from mc_rl.multi_entity import MULTI_OBS_SIZE, MULTI_ACTION_NVEC, EntityTracker,
 class MultiMobClient:
     def __init__(self,host='127.0.0.1',port=8910,timeout=60.0):
         self._sock=socket.create_connection((host,port),timeout=timeout)
+        self._sock.settimeout(60)
         self._file=self._sock.makefile('rwb',buffering=0)
         self.entities=[];self.self_yaw=0.0
     def request(self,req):
-        self._file.write((json.dumps(req)+'\n').encode())
-        line=self._file.readline()
+        try:
+            self._file.write((json.dumps(req)+'\n').encode())
+            line=self._file.readline()
+        except (TimeoutError, socket.timeout) as exc:
+            raise RuntimeError('multi-mob bridge timeout') from exc
         if not line: raise RuntimeError('multi-mob bridge closed')
         r=json.loads(line)
         if 'error' in r: raise RuntimeError(r['error'])
