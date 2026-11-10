@@ -32,6 +32,7 @@ const TARGET_HEALTHS = String(process.env.MM_TARGET_HEALTHS ?? '').split(',').ma
 const ALLY_NAME = process.env.MM_ALLY ?? 'MultiMobAlly';
 const ALLY_ENABLED = process.env.MM_ALLY_DISABLE !== '1' && process.env.MM_ALLY_DISABLE !== 'true';
 const MICRO_CONE_RAD = (20 * Math.PI) / 180;
+const DISTANCE_SHAPING = Number(process.env.MM_DISTANCE_SHAPING ?? 0.03);
 const COMBAT_TYPES = new Set(['player', 'mob', 'hostile', 'animal']);
 const rcon = (command) => rconCommand({ ...RCON, command });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -464,8 +465,8 @@ async function step(targetEntityId, action) {
   recentTargetDamage = dealt;
   const afterTarget = targetByEntityId(targetEntityId);
   const afterDistance = afterTarget?.position && bot.entity ? bot.entity.position.distanceTo(afterTarget.position) : 0;
-  const distanceShaping = beforeDistance || afterDistance
-    ? 0.03 * (Math.min(beforeDistance, 8) - Math.min(afterDistance, 8))
+  const distanceShaping = DISTANCE_SHAPING !== 0 && (beforeDistance || afterDistance)
+    ? DISTANCE_SHAPING * (Math.min(beforeDistance, 8) - Math.min(afterDistance, 8))
     : 0;
   const invalidAttack = requestedAttack && lastAttackReason !== 'ok' ? 1 : 0;
   const timedOut = stepCount >= MAX_STEPS ? 1 : 0;

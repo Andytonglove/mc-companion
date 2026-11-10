@@ -47,6 +47,52 @@ class OracleChoiceReward(gym.Wrapper):
         return obs, reward, done, truncated, info
 
 
+
+class TaskOutcomeReward(gym.Wrapper):
+    """Task-outcome reward only: no oracle choice/hit reward.
+
+    Extra credit assignment: damage/kill on the *chosen* target gets a small
+    bonus, so the target head's causal contribution is less diluted by the
+    total damage sum.  Still outcome-based; no oracle labels.
+    """
+
+    def __init__(self, env, target_credit: float = 0.10, clear_bonus: float = 5.0,
+                 ally_penalty: float = 1.0, target_masked_penalty: float = 1.0):
+        super().__init__(env)
+        self.target_credit = target_credit
+        self.clear_bonus = clear_bonus
+        self.ally_penalty = ally_penalty
+        self.target_masked_penalty = target_masked_penalty
+        self._ally_attempts = 0
+        self._cleared = False
+
+    def reset(self, **kwargs):
+        self._ally_attempts = 0
+        self._cleared = False
+        return self.env.reset(**kwargs)
+
+    def step(self, action):
+        obs, reward, done, truncated, info = self.env.step(action)
+        selected = int(info.get('selectedTarget', 0) or 0)
+        damages = info.get('damageByTarget') or {}
+        kills = [int(k) for k in (info.get('kills') or [])]
+        if selected > 0:
+            index = selected - 1
+            dealt = damages.get(str(index), damages.get(index, 0.0))
+            reward += self.target_credit * float(dealt or 0.0)
+            if index in kills:
+                reward += 1.0
+        if info.get('alive') == 0 and not self._cleared:
+            reward += self.clear_bonus
+            self._cleared = True
+        current = int(info.get('allyAttackAttempts', 0) or 0)
+        if current > self._ally_attempts:
+            reward -= self.ally_penalty * (current - self._ally_attempts)
+        self._ally_attempts = current
+        if info.get('targetMasked'):
+            reward -= self.target_masked_penalty
+        return obs, reward, done, truncated, info
+
 def pretrain_policy(model: PPO, demos_path: Path, epochs: int = 200, batch_size: int = 64, lr: float = 1e-3):
     data = np.load(demos_path)
     obs = torch.as_tensor(data['obs'], dtype=torch.float32)
@@ -147,12 +193,20 @@ def main() -> int:
     parser.add_argument('--target-masked-penalty', type=float, default=1.0)
     parser.add_argument('--init-policy', default=None)
     parser.add_argument('--checkpoint-every', type=int, default=0)
+    parser.add_argument('--reward-mode', choices=('oracle', 'task'), default='oracle')
+    parser.add_argument('--target-credit', type=float, default=0.10)
+    parser.add_argument('--clear-bonus', type=float, default=5.0)
+    parser.add_argument('--n-steps', type=int, default=256)
+    parser.add_argument('--batch-size', type=int, default=64)
     args = parser.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
     def make_env():
-        return OracleChoiceReward(TargetLockEnv(port=args.port), choice_bonus=args.choice_bonus, ally_penalty=args.ally_penalty, target_masked_penalty=args.target_masked_penalty)
+        base = TargetLockEnv(port=args.port)
+        if args.reward_mode == 'task':
+            return TaskOutcomeReward(base, target_credit=args.target_credit, clear_bonus=args.clear_bonus, ally_penalty=args.ally_penalty, target_masked_penalty=args.target_masked_penalty)
+        return OracleChoiceReward(base, choice_bonus=args.choice_bonus, ally_penalty=args.ally_penalty, target_masked_penalty=args.target_masked_penalty)
 
     vec = DummyVecEnv([make_env])
     if args.init_policy:
@@ -164,7 +218,7 @@ def main() -> int:
     else:
         model = PPO(
             'MlpPolicy', vec,
-            n_steps=256, batch_size=64, n_epochs=4,
+            n_steps=args.n_steps, batch_size=args.batch_size, n_epochs=4,
             learning_rate=2e-4, ent_coef=0.01, gamma=0.99,
             policy_kwargs=dict(net_arch=[128, 128]),
             seed=args.seed, verbose=1, device='cpu',
