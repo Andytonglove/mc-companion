@@ -25,11 +25,14 @@ const RCON = { host: '127.0.0.1', port: Number(process.env.MM_RCON_PORT ?? 25576
 const TCP_PORT = Number(process.env.MM_TCP_PORT ?? 8910);
 const K = Math.max(1, Number(process.env.MM_TARGETS ?? 2));
 const MAX_STEPS = Number(process.env.MM_MAX_STEPS ?? 200);
-const BOT_NAME = process.env.MM_BOT ?? 'MultiMob0';
+const ARENA_ID = Number(process.env.MM_ARENA_ID ?? 0);
+const ARENA_X = Number(process.env.MM_ARENA_X ?? ARENA_ID * 1000);
+const TAG_PREFIX = `mm_a${ARENA_ID}`;
+const BOT_NAME = process.env.MM_BOT ?? `MultiMob${ARENA_ID}`;
 const TARGET_TYPE = process.env.MM_TARGET_TYPE ?? 'zombie';
 const STATIC_TARGETS = process.env.MM_STATIC === '1' || process.env.MM_STATIC === 'true';
 const TARGET_HEALTHS = String(process.env.MM_TARGET_HEALTHS ?? '').split(',').map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0);
-const ALLY_NAME = process.env.MM_ALLY ?? 'MultiMobAlly';
+const ALLY_NAME = process.env.MM_ALLY ?? `MultiMobAlly${ARENA_ID}`;
 const ALLY_ENABLED = process.env.MM_ALLY_DISABLE !== '1' && process.env.MM_ALLY_DISABLE !== 'true';
 const MICRO_CONE_RAD = (20 * Math.PI) / 180;
 const DISTANCE_SHAPING = Number(process.env.MM_DISTANCE_SHAPING ?? 0.03);
@@ -194,9 +197,10 @@ function obs40(selectedTargetId, tick) {
   const velocity = self.velocity ?? { x: 0, y: 0, z: 0 };
 
   o[0] = Math.max(0, Math.min(1, healthOfBot() / 20));
-  o[5] = self.position.x / 12;
+  const localX = self.position.x - ARENA_X;
+  o[5] = localX / 12;
   o[6] = self.position.z / 12;
-  o[7] = Math.max(0, Math.min(1, Math.min(12 - Math.abs(self.position.x), 12 - Math.abs(self.position.z)) / 12));
+  o[7] = Math.max(0, Math.min(1, Math.min(12 - Math.abs(localX), 12 - Math.abs(self.position.z)) / 12));
   o[8] = self.onGround ? 1 : 0;
   o[9] = (velocity.x * forward.x + velocity.z * forward.z) / 0.6;
   o[10] = (velocity.x * right.x + velocity.z * right.z) / 0.6;
@@ -245,35 +249,38 @@ function obs40(selectedTargetId, tick) {
 }
 
 async function setupArena() {
-  await rcon('setworldspawn 0 80 0');
-  await rcon('fill -12 79 -12 12 79 12 minecraft:stone');
-  await rcon('fill -12 80 -12 12 84 12 minecraft:air');
-  await rcon('fill -13 80 -13 -12 84 13 minecraft:stone');
-  await rcon('fill 12 80 -13 13 84 13 minecraft:stone');
-  await rcon('fill -12 80 -13 12 84 -12 minecraft:stone');
-  await rcon('fill -12 80 12 12 84 13 minecraft:stone');
+  const x0 = ARENA_X;
+  if (ARENA_ID === 0) await rcon('setworldspawn 0 80 0');
+  await rcon(`fill ${x0 - 12} 79 -12 ${x0 + 12} 79 12 minecraft:stone`);
+  await rcon(`fill ${x0 - 12} 80 -12 ${x0 + 12} 84 12 minecraft:air`);
+  await rcon(`fill ${x0 - 13} 80 -13 ${x0 - 12} 84 13 minecraft:stone`);
+  await rcon(`fill ${x0 + 12} 80 -13 ${x0 + 13} 84 13 minecraft:stone`);
+  await rcon(`fill ${x0 - 12} 80 -13 ${x0 + 12} 84 -12 minecraft:stone`);
+  await rcon(`fill ${x0 - 12} 80 12 ${x0 + 12} 84 13 minecraft:stone`);
   await rcon('time set midnight');
   await rcon('gamerule doDaylightCycle false');
   await rcon('gamerule keepInventory true');
 }
 
 async function spawnTargets(types) {
-  await rcon('kill @e[tag=mm_target]');
-  await rcon('kill @e[type=minecraft:zombie]');
+  for (let i = 0; i < K; i++) {
+    await rcon(`kill @e[tag=${TAG_PREFIX}_t${i}]`);
+  }
+  await rcon(`execute positioned ${ARENA_X} 80 0 run kill @e[type=minecraft:zombie,distance=..20]`);
   targets = [];
   const spots = [[5, 0], [-4, 4], [0, -5], [-5, -4]];
   // Summon in a high, unique stash first.  Old zombies (from earlier runs or
   // stale mineflayer cache) stay at y=80, so mapping by y>90 is unambiguous.
-  const stash = [[0, 95, 0], [2, 95, 0], [4, 95, 0], [6, 95, 0]];
+  const stash = [[ARENA_X, 95, 0], [ARENA_X + 2, 95, 0], [ARENA_X + 4, 95, 0], [ARENA_X + 6, 95, 0]];
   for (let i = 0; i < K; i++) {
     const [x, y, z] = stash[i % stash.length];
     const type = types?.[i] ?? TARGET_TYPE;
     const spawnHealth = TARGET_HEALTHS[i] ?? 20;
-    await rcon(`summon minecraft:${type} ${x} ${y} ${z} {Tags:["mm_target","mm_target_${i}"],PersistenceRequired:1b,Silent:1b,NoAI:1b,NoGravity:1b,Health:${spawnHealth}f,DeathLootTable:"minecraft:empty"}`);
+    await rcon(`summon minecraft:${type} ${x} ${y} ${z} {Tags:["mm_target","${TAG_PREFIX}_t${i}"],PersistenceRequired:1b,Silent:1b,NoAI:1b,NoGravity:1b,Health:${spawnHealth}f,DeathLootTable:"minecraft:empty"}`);
   }
   await waitTicks(10);
   for (let i = 0; i < K; i++) {
-    const tag = `mm_target_${i}`;
+    const tag = `${TAG_PREFIX}_t${i}`;
     const [sx, sy, sz] = stash[i % stash.length];
     let ent = null;
     for (let attempt = 0; attempt < 20 && !ent; attempt++) {
@@ -288,7 +295,7 @@ async function spawnTargets(types) {
     }
     if (!ent) throw new Error(`target ${i} entity id missing (entities=${Object.values(bot.entities ?? {}).length})`);
     const [sx2, sz2] = spots[i % spots.length];
-    await rcon(`tp @e[tag=${tag},limit=1] ${sx2} 80 ${sz2}`);
+    await rcon(`tp @e[tag=${tag},limit=1] ${ARENA_X + sx2} 80 ${sz2}`);
     await rcon(`data merge entity @e[tag=${tag},limit=1] {NoGravity:0b,NoAI:${STATIC_TARGETS ? '1' : '0'}b}`);
     await waitTicks(3);
     const health = parseHealth(await rcon(`data get entity @e[tag=${tag},limit=1] Health`));
@@ -341,10 +348,9 @@ async function reset(options = {}) {
   lastAttackReason = 'none';
   recentSelfDamage = 0;
   recentTargetDamage = 0;
-  await rcon('kill @e[tag=mm_target]');
   await setupArena();
   await rcon(`gamemode survival ${BOT_NAME}`);
-  await rcon(`tp ${BOT_NAME} 0.5 80 0.5`);
+  await rcon(`tp ${BOT_NAME} ${ARENA_X + 0.5} 80 0.5`);
   await rcon(`effect clear ${BOT_NAME}`);
   await rcon(`effect give ${BOT_NAME} minecraft:instant_health 1 10 true`);
   await rcon(`clear ${BOT_NAME}`);
@@ -353,7 +359,7 @@ async function reset(options = {}) {
   if (allyBot) {
     await rcon('gamerule doImmediateRespawn true');
     await rcon(`gamemode survival ${ALLY_NAME}`);
-    await rcon(`tp ${ALLY_NAME} -3 80 -1`);
+    await rcon(`tp ${ALLY_NAME} ${ARENA_X - 3} 80 -1`);
     await rcon(`effect clear ${ALLY_NAME}`);
     await rcon(`effect give ${ALLY_NAME} minecraft:instant_health 1 10 true`);
   }

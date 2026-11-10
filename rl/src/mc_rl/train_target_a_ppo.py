@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import argparse
 import json
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 import torch
 import gymnasium as gym
 from stable_baselines3 import PPO
-from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
+from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
 from stable_baselines3.common.callbacks import CheckpointCallback
 from torch import nn
 
@@ -199,17 +200,21 @@ def main() -> int:
     parser.add_argument('--n-steps', type=int, default=256)
     parser.add_argument('--batch-size', type=int, default=64)
     parser.add_argument('--normalize-reward', action='store_true')
+    parser.add_argument('--num-envs', type=int, default=1)
     args = parser.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
-    def make_env():
-        base = TargetLockEnv(port=args.port)
+    def make_env(port):
+        base = TargetLockEnv(port=port)
         if args.reward_mode == 'task':
             return TaskOutcomeReward(base, target_credit=args.target_credit, clear_bonus=args.clear_bonus, ally_penalty=args.ally_penalty, target_masked_penalty=args.target_masked_penalty)
         return OracleChoiceReward(base, choice_bonus=args.choice_bonus, ally_penalty=args.ally_penalty, target_masked_penalty=args.target_masked_penalty)
 
-    vec = DummyVecEnv([make_env])
+    if args.num_envs > 1:
+        vec = SubprocVecEnv([partial(make_env, args.port + i) for i in range(args.num_envs)])
+    else:
+        vec = DummyVecEnv([partial(make_env, args.port)])
     if args.normalize_reward:
         vec = VecNormalize(vec, norm_obs=False, norm_reward=True, clip_reward=10.0, gamma=0.99)
     if args.init_policy:
