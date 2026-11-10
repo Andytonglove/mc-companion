@@ -9,7 +9,7 @@ import numpy as np
 import torch
 import gymnasium as gym
 from stable_baselines3 import PPO
-from stable_baselines3.common.vec_env import DummyVecEnv
+from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 from stable_baselines3.common.callbacks import CheckpointCallback
 from torch import nn
 
@@ -198,6 +198,7 @@ def main() -> int:
     parser.add_argument('--clear-bonus', type=float, default=5.0)
     parser.add_argument('--n-steps', type=int, default=256)
     parser.add_argument('--batch-size', type=int, default=64)
+    parser.add_argument('--normalize-reward', action='store_true')
     args = parser.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -209,6 +210,8 @@ def main() -> int:
         return OracleChoiceReward(base, choice_bonus=args.choice_bonus, ally_penalty=args.ally_penalty, target_masked_penalty=args.target_masked_penalty)
 
     vec = DummyVecEnv([make_env])
+    if args.normalize_reward:
+        vec = VecNormalize(vec, norm_obs=False, norm_reward=True, clip_reward=10.0, gamma=0.99)
     if args.init_policy:
         model = PPO.load(args.init_policy, env=vec, device='cpu', verbose=1)
         model.set_env(vec)
@@ -234,6 +237,8 @@ def main() -> int:
         ))
     model.learn(total_timesteps=args.steps, callback=callbacks or None)
     model.save(out / 'policy.zip')
+    if isinstance(vec, VecNormalize):
+        vec.save(str(out / 'vecnormalize.pkl'))
     eval_env = TargetLockEnv(port=args.port)
     try:
         evaluate(model, eval_env, args.eval_episodes, args.eval_seed, out / 'eval.json')
