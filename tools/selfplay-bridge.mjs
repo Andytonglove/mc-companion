@@ -25,6 +25,7 @@ const ARENA_ID = Number(process.env.SP_ARENA_ID ?? 0);
 const ARENA_X = Number(process.env.SP_ARENA_X ?? ARENA_ID * 1000);
 const REWARD_MODE = process.env.SP_REWARD_MODE ?? 'dense';
 const DIRECTION_ONLY = process.env.SP_DIRECTION_ONLY === '1' || process.env.SP_DIRECTION_ONLY === 'true';
+const TARGET_HEAD = process.env.SP_TARGET_HEAD === '1' || process.env.SP_TARGET_HEAD === 'true';
 const RESET_FUNCTION = process.env.SP_RESET_FUNCTION ?? null;
 const rcon = (command) => rconCommand({ ...RCON, command });
 
@@ -277,6 +278,15 @@ function obsFor(name) {
   return result;
 }
 
+function targetHeadToNine(action, name) {
+  const a = Array.from(action ?? []);
+  const slot = Number(a[0] ?? 0);
+  const opponent = bots[name]?.players?.[oppName(name)]?.entity;
+  const targetId = slot === 1 && opponent ? opponent.id : null;
+  // target, forward, strafe, attack, shield, jump, sprint, use -> 9-head with neutral yaw/pitch
+  return { action: [a[1] ?? 0, a[2] ?? 0, 3, 1, a[3] ?? 0, a[4] ?? 0, a[5] ?? 0, a[6] ?? 0, a[7] ?? 0], targetId };
+}
+
 async function applyAction(name, action, targetId = null) {
   const bot = bots[name];
   const byId = targetId !== null && targetId !== undefined && bot.entities?.[targetId];
@@ -287,6 +297,10 @@ async function applyAction(name, action, targetId = null) {
   let pitch = bot.entity.pitch + pitchDeltaRad(pitchHead);
   pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitch));
   try { await bot.look(yaw, pitch, true); } catch {}
+  if (TARGET_HEAD && target?.position) {
+    const aimY = Math.min(0.55 * (target.height ?? 1.8), 1.8);
+    try { await bot.lookAt(target.position.offset(0, aimY, 0), true); } catch {}
+  }
   bot.setControlState('forward', forward === 1);
   bot.setControlState('back', forward === 2);
   bot.setControlState('left', strafe === 1);
@@ -414,6 +428,16 @@ function knightReward(dealt, taken, died, oppDied, shieldBlock) {
 async function step(action, actionB = null, targetA = null, targetB = null) {
   stepCount += 1;
   attackIssued = { [A]: false, [B]: false };
+  if (TARGET_HEAD) {
+    const ta = targetHeadToNine(action, A);
+    action = ta.action;
+    targetA = ta.targetId;
+    if (actionB) {
+      const tb = targetHeadToNine(actionB, B);
+      actionB = tb.action;
+      targetB = tb.targetId;
+    }
+  }
   const beforeA = lastHealth[A];
   const beforeB = lastHealth[B];
   const targetBefore = bots[A].players?.[B]?.entity;
