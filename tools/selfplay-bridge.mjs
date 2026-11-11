@@ -323,12 +323,31 @@ async function applyAction(name, action, targetId = null) {
   }
 }
 
+let aServerPos = null;
+let aServerPosAt = 0;
+
+async function actualTargetPos() {
+  if (aServerPos && Date.now() - aServerPosAt < 200) return aServerPos;
+  try {
+    const text = String(await rcon(`data get entity @e[type=player,name=${A},limit=1] Pos`) ?? '');
+    const m = text.match(/\[(-?[\d.]+)d, (-?[\d.]+)d, (-?[\d.]+)d\]/);
+    if (m && bots[B]?.entity?.position) {
+      const Vec3 = bots[B].entity.position.constructor;
+      aServerPos = new Vec3(Number(m[1]), Number(m[2]), Number(m[3]));
+      aServerPosAt = Date.now();
+    }
+  } catch {}
+  return aServerPos;
+}
+
 async function scriptedB() {
   const bot = bots[B];
   // player cache can lag behind a teleport; prefer the live entity list.
   const live = Object.values(bot.entities ?? {}).find((e) => e?.username === A && e.position);
   const target = live ?? bot.players?.[A]?.entity;
   if (!bot.entity || !target) return;
+  const serverPos = await actualTargetPos();
+  const targetPos = serverPos ?? target.position;
   bot.setControlState('forward', false);
   bot.setControlState('back', false);
   bot.setControlState('left', false);
@@ -336,11 +355,11 @@ async function scriptedB() {
   bot.setControlState('jump', false);
   bot.setControlState('sprint', false);
   if (currentOpponent.mode === 'passive') return;
-  const dist = bot.entity.position.distanceTo(target.position);
+  const dist = bot.entity.position.distanceTo(targetPos);
   const now = Date.now();
   const reactionMs = currentOpponent.reactionMs ?? B_REACTION_MS;
   if (!bPerceived || now - bPerceiveAt >= reactionMs) {
-    bPerceived = target.position.clone();
+    bPerceived = targetPos.clone();
     bPerceiveAt = now;
   }
   const noise = currentOpponent.aimNoise ?? B_AIM_NOISE;
@@ -361,14 +380,14 @@ async function scriptedB() {
     const tick = stepCount * ACTION_TICKS;
     const legality = checkAttack({
       selfPos: bot.entity.position,
-      targetPos: target.position,
+      targetPos,
       yaw: bot.entity.yaw,
       pitch: bot.entity.pitch,
       targetHeight: target.height ?? 1.8,
       tick,
       lastAttackTick: lastAttackTick[B],
       weaponName: bot.heldItem?.name ?? null,
-      visible: hasLineOfSight(bot, target),
+      visible: hasLineOfSight(bot, { position: targetPos, height: target.height ?? 1.8 }),
       assist: false,
     });
     if (legality.ok) {
