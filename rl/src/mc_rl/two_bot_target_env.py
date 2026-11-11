@@ -34,11 +34,14 @@ class TwoBotTargetEnv(gym.Env):
 
     def __init__(self, host: str = "127.0.0.1", port: int = 8899, timeout: float = 30.0,
                  opponent_path: str | None = None, opponent_paths=None,
-                 randomize: bool = False):
+                 randomize: bool = False, randomize_distance=(2.5, 7.5),
+                 randomize_health=(10, 20)):
         paths = list(opponent_paths or ([] if not opponent_path else [opponent_path]))
         self._opponents = [RecurrentPPO.load(p, device="cpu") for p in paths]
         self._opponent = self._opponents[0] if self._opponents else None
         self.randomize = bool(randomize)
+        self.randomize_distance = tuple(randomize_distance)
+        self.randomize_health = tuple(randomize_health)
         self._rng = np.random.default_rng(12345)
         self._sock = socket.create_connection((host, port), timeout=timeout)
         self._file = self._sock.makefile("rwb", buffering=0)
@@ -69,9 +72,9 @@ class TwoBotTargetEnv(gym.Env):
         req = {"cmd": "reset"}
         if self.randomize:
             req["options"] = {
-                "distance": float(self._rng.uniform(2.5, 7.5)),
-                "aHealth": int(self._rng.integers(10, 21)),
-                "bHealth": int(self._rng.integers(10, 21)),
+                "distance": float(self._rng.uniform(*self.randomize_distance)),
+                "aHealth": int(self._rng.integers(int(self.randomize_health[0]), int(self.randomize_health[1]) + 1)),
+                "bHealth": int(self._rng.integers(int(self.randomize_health[0]), int(self.randomize_health[1]) + 1)),
             }
         if options:
             req.setdefault("options", {}).update(options)

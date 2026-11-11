@@ -38,6 +38,10 @@ def main() -> int:
     p.add_argument("--opponent", default="runs/typed-target-bc-mixed/ppo4k/checkpoints/ppo_2048_steps.zip")
     p.add_argument("--opponents", default=None, help="comma-separated frozen opponent pool")
     p.add_argument("--randomize", action="store_true")
+    p.add_argument("--rand-distance-min", type=float, default=2.5)
+    p.add_argument("--rand-distance-max", type=float, default=7.5)
+    p.add_argument("--rand-health-min", type=int, default=10)
+    p.add_argument("--rand-health-max", type=int, default=20)
     p.add_argument("--init", default=None)
     p.add_argument("--steps", type=int, default=1024)
     p.add_argument("--n-steps", type=int, default=256)
@@ -47,7 +51,9 @@ def main() -> int:
     a = p.parse_args()
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     paths = [p.strip() for p in a.opponents.split(",") if p.strip()] if a.opponents else [a.opponent]
-    env = DummyVecEnv([lambda: TwoBotTargetEnv(port=a.port, opponent_paths=paths, randomize=a.randomize)])
+    env = DummyVecEnv([lambda: TwoBotTargetEnv(port=a.port, opponent_paths=paths, randomize=a.randomize,
+                                        randomize_distance=(a.rand_distance_min, a.rand_distance_max),
+                                        randomize_health=(a.rand_health_min, a.rand_health_max))])
     if a.init:
         model = RecurrentPPO.load(a.init, env=env, device="cpu")
         model.learning_rate = 3e-4
