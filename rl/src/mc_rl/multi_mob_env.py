@@ -7,7 +7,7 @@ refresh order.  The observation follows the shared 102-d contract
 target/health.
 """
 from __future__ import annotations
-import json, socket
+import json, socket, time
 import numpy as np
 import gymnasium as gym
 from gymnasium import spaces
@@ -61,7 +61,19 @@ class MultiMobEnv(gym.Env):
         self._current_target_id=None
         opts=dict(options or {})
         opts.setdefault('assist',self.assist)
-        r=self.client.reset(options=opts);self._done=False
+        last=None
+        for attempt in range(3):
+            try:
+                r=self.client.reset(options=opts);break
+            except RuntimeError as exc:
+                last=exc
+                msg=str(exc)
+                if 'spawn/health failed' not in msg and 'entity id missing' not in msg:
+                    raise
+                time.sleep(0.5 + attempt * 0.5)
+        else:
+            raise last
+        self._done=False
         self.tracker=EntityTracker()
         self.last_targets=list((r.get('info') or {}).get('targets',[]) or [])
         self._obs=self._build(r['obs'])
