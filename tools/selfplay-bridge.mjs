@@ -122,18 +122,19 @@ async function setupArena() {
   await rcon('gamerule keepInventory true');
 }
 
-async function reset(opponentId = undefined, stepsOverride = undefined) {
+async function reset(opponentId = undefined, stepsOverride = undefined, options = {}) {
   maxSteps = Number.isFinite(Number(stepsOverride)) ? Number(stepsOverride) : BASE_MAX_STEPS;
   if (opponentId !== undefined && OPPONENTS.length) currentOpponent = OPPONENTS[Number(opponentId) % OPPONENTS.length];
   await setupArena();
   if (RESET_FUNCTION) {
     await rcon(`function ${RESET_FUNCTION}`);
   } else {
-    await rcon(`spawnpoint ${A} ${ARENA_X - 3} 80 0`);
-    await rcon(`spawnpoint ${B} ${ARENA_X + 3} 80 0`);
+    const distance = Math.max(2.2, Math.min(9, Number(options.distance ?? 3)));
+    await rcon(`spawnpoint ${A} ${ARENA_X - distance} 80 0`);
+    await rcon(`spawnpoint ${B} ${ARENA_X + distance} 80 0`);
     await rcon('gamerule doImmediateRespawn false');
-    await rcon(`tp ${A} ${ARENA_X - 3} 80 0`);
-    await rcon(`tp ${B} ${ARENA_X + 3} 80 0`);
+    await rcon(`tp ${A} ${ARENA_X - distance} 80 0`);
+    await rcon(`tp ${B} ${ARENA_X + distance} 80 0`);
     await waitTicks(3);
     // Chunk load / teleport can fail on a fresh arena; re-issue once and verify.
     const ax = bots[A]?.entity?.position;
@@ -146,6 +147,10 @@ async function reset(opponentId = undefined, stepsOverride = undefined) {
     }
     await rcon(`effect give ${A} minecraft:instant_health 1 10 true`);
     await rcon(`effect give ${B} minecraft:instant_health 1 10 true`);
+    const aHealth = Math.max(1, Math.min(20, Number(options.aHealth ?? 20)));
+    const bHealth = Math.max(1, Math.min(20, Number(options.bHealth ?? 20)));
+    if (aHealth < 20) await rcon(`damage ${A} ${20 - aHealth} minecraft:generic`);
+    if (bHealth < 20) await rcon(`damage ${B} ${20 - bHealth} minecraft:generic`);
   }
   if (currentOpponent.health < 20) await rcon(`damage ${B} ${20 - currentOpponent.health} minecraft:generic`);
   for (const name of names) await ensureLoadout(name);
@@ -516,7 +521,7 @@ const server = net.createServer((socket) => {
       let req;
       try { req = JSON.parse(line); } catch { socket.write(JSON.stringify({ error: 'bad json' }) + '\n'); continue; }
       try {
-        if (req.cmd === 'reset') { const obs = await reset(req.opponent, req.max_steps); socket.write(JSON.stringify({ obs, obsB: obsFor(B), entities: entitiesFor(A), entitiesB: entitiesFor(B), selfYaw: bots[A]?.entity?.yaw ?? 0, selfYawB: bots[B]?.entity?.yaw ?? 0, selfPitch: bots[A]?.entity?.pitch ?? 0, selfPitchB: bots[B]?.entity?.pitch ?? 0, info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B] } }) + '\n'); }
+        if (req.cmd === 'reset') { const obs = await reset(req.opponent, req.max_steps, req.options || {}); socket.write(JSON.stringify({ obs, obsB: obsFor(B), entities: entitiesFor(A), entitiesB: entitiesFor(B), selfYaw: bots[A]?.entity?.yaw ?? 0, selfYawB: bots[B]?.entity?.yaw ?? 0, selfPitch: bots[A]?.entity?.pitch ?? 0, selfPitchB: bots[B]?.entity?.pitch ?? 0, info: { selfHealth: lastHealth[A], oppHealth: lastHealth[B] } }) + '\n'); }
         else if (req.cmd === 'step') { const r = await step(req.action ?? [], req.actionB ?? null, req.targetA ?? null, req.targetB ?? null); socket.write(JSON.stringify({ obs: r.obs, obsB: r.obsB, entities: entitiesFor(A), entitiesB: entitiesFor(B), selfYaw: bots[A]?.entity?.yaw ?? 0, selfYawB: bots[B]?.entity?.yaw ?? 0, selfPitch: bots[A]?.entity?.pitch ?? 0, selfPitchB: bots[B]?.entity?.pitch ?? 0, reward: r.reward, rewardB: r.rewardB, done: r.done, info: r.info }) + '\n'); }
         else if (req.cmd === 'close') { socket.end(); }
         else socket.write(JSON.stringify({ error: 'unknown cmd' }) + '\n');

@@ -33,8 +33,13 @@ class TwoBotTargetEnv(gym.Env):
     metadata = {"render_modes": []}
 
     def __init__(self, host: str = "127.0.0.1", port: int = 8899, timeout: float = 30.0,
-                 opponent_path: str | None = None):
-        self._opponent = RecurrentPPO.load(opponent_path, device="cpu") if opponent_path else None
+                 opponent_path: str | None = None, opponent_paths=None,
+                 randomize: bool = False):
+        paths = list(opponent_paths or ([] if not opponent_path else [opponent_path]))
+        self._opponents = [RecurrentPPO.load(p, device="cpu") for p in paths]
+        self._opponent = self._opponents[0] if self._opponents else None
+        self.randomize = bool(randomize)
+        self._rng = np.random.default_rng(12345)
         self._sock = socket.create_connection((host, port), timeout=timeout)
         self._file = self._sock.makefile("rwb", buffering=0)
         self.observation_space = spaces.Box(-1.0, 1.0, (OBS_SIZE,), dtype=np.float32)
@@ -57,7 +62,20 @@ class TwoBotTargetEnv(gym.Env):
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
-        r = self._request({"cmd": "reset"})
+        if seed is not None:
+            self._rng = np.random.default_rng(seed)
+        if self._opponents:
+            self._opponent = self._opponents[int(self._rng.integers(0, len(self._opponents)))]
+        req = {"cmd": "reset"}
+        if self.randomize:
+            req["options"] = {
+                "distance": float(self._rng.uniform(2.5, 7.5)),
+                "aHealth": int(self._rng.integers(10, 21)),
+                "bHealth": int(self._rng.integers(10, 21)),
+            }
+        if options:
+            req.setdefault("options", {}).update(options)
+        r = self._request(req)
         self._obsA = _typed_obs(r["obs"], r.get("entities"))
         self._obsB = _typed_obs(r["obsB"], r.get("entitiesB"))
         self._b_state = None

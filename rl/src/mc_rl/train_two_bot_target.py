@@ -36,6 +36,8 @@ def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--port", type=int, default=8899)
     p.add_argument("--opponent", default="runs/typed-target-bc-mixed/ppo4k/checkpoints/ppo_2048_steps.zip")
+    p.add_argument("--opponents", default=None, help="comma-separated frozen opponent pool")
+    p.add_argument("--randomize", action="store_true")
     p.add_argument("--init", default=None)
     p.add_argument("--steps", type=int, default=1024)
     p.add_argument("--n-steps", type=int, default=256)
@@ -44,7 +46,8 @@ def main() -> int:
     p.add_argument("--eval-episodes", type=int, default=10)
     a = p.parse_args()
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
-    env = DummyVecEnv([lambda: TwoBotTargetEnv(port=a.port, opponent_path=a.opponent)])
+    paths = [p.strip() for p in a.opponents.split(",") if p.strip()] if a.opponents else [a.opponent]
+    env = DummyVecEnv([lambda: TwoBotTargetEnv(port=a.port, opponent_paths=paths, randomize=a.randomize)])
     if a.init:
         model = RecurrentPPO.load(a.init, env=env, device="cpu")
         model.learning_rate = 3e-4
