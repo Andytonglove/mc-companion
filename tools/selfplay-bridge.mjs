@@ -110,14 +110,36 @@ async function waitTicks(n) {
   await Promise.race([p, sleep(300)]);
 }
 
+
+async function setupArena() {
+  const x0 = ARENA_X;
+  await rcon(`forceload add ${x0 - 12} -12 ${x0 + 12} 12`);
+  await rcon(`fill ${x0 - 12} 79 -12 ${x0 + 12} 79 12 minecraft:stone`);
+  await rcon(`fill ${x0 - 12} 80 -12 ${x0 + 12} 84 12 minecraft:air`);
+  await rcon('time set midnight');
+  await rcon('gamerule doDaylightCycle false');
+  await rcon('gamerule keepInventory true');
+}
+
 async function reset(opponentId = undefined, stepsOverride = undefined) {
   maxSteps = Number.isFinite(Number(stepsOverride)) ? Number(stepsOverride) : BASE_MAX_STEPS;
   if (opponentId !== undefined && OPPONENTS.length) currentOpponent = OPPONENTS[Number(opponentId) % OPPONENTS.length];
+  await setupArena();
   if (RESET_FUNCTION) {
     await rcon(`function ${RESET_FUNCTION}`);
   } else {
     await rcon(`tp ${A} ${ARENA_X - 3} 80 0`);
     await rcon(`tp ${B} ${ARENA_X + 3} 80 0`);
+    await waitTicks(3);
+    // Chunk load / teleport can fail on a fresh arena; re-issue once and verify.
+    const ax = bots[A]?.entity?.position;
+    if (!ax || Math.abs(ax.x - (ARENA_X - 3)) > 8 || Math.abs(ax.z) > 8) {
+      await rcon(`tp ${A} ${ARENA_X - 3} 80 0`);
+    }
+    const bx = bots[B]?.entity?.position;
+    if (!bx || Math.abs(bx.x - (ARENA_X + 3)) > 8 || Math.abs(bx.z) > 8) {
+      await rcon(`tp ${B} ${ARENA_X + 3} 80 0`);
+    }
     await rcon(`effect give ${A} minecraft:instant_health 1 10 true`);
     await rcon(`effect give ${B} minecraft:instant_health 1 10 true`);
   }
