@@ -63,6 +63,11 @@ def slot_features(
     self_yaw: float = 0.0,
     current_target_id=None,
 ) -> np.ndarray:
+    # An explicit absent slot (dead/empty) is encoded exactly like a slot the
+    # caller simply did not pass: an all-zero row.  The N-bot bridge keeps four
+    # fixed slots and marks missing bots with ``present: false``.
+    if not bool(entity.get("present", True)):
+        return np.zeros(SLOT_SIZE, dtype=np.float32)
     d = float(entity.get("distance", 16.0))
     dx = float(entity.get("dx", 0.0))
     dz = float(entity.get("dz", 0.0))
@@ -116,6 +121,7 @@ def build_multi_obs(
         _clip(float(o[8]) if len(o) > 8 else 0.0),
     ], dtype=np.float32)
     ents = list(entities or [])[:max_entities]
+    present = [e for e in ents if bool(e.get("present", True))]
     slots = np.zeros((max_entities, SLOT_SIZE), dtype=np.float32)
     ally_names = set(allies)
     for i, e in enumerate(ents):
@@ -126,7 +132,7 @@ def build_multi_obs(
             current_target_id=current_target_id,
         )
     team = np.asarray([
-        len(ents),
+        len(present),
         len(allies),
         1.0 if current_target_id is not None else 0.0,
     ], dtype=np.float32)
@@ -138,6 +144,8 @@ def target_mask(entities, *, max_entities=K_ENTITIES):
     m = np.zeros(max_entities + 1, dtype=np.int8)
     m[0] = 1
     for i, e in enumerate(list(entities or [])[:max_entities]):
+        if not bool(e.get("present", True)):
+            continue
         if e.get("isAlly"):
             continue
         health = e.get("health")
