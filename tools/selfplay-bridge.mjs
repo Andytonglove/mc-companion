@@ -128,6 +128,9 @@ async function reset(opponentId = undefined, stepsOverride = undefined) {
   if (RESET_FUNCTION) {
     await rcon(`function ${RESET_FUNCTION}`);
   } else {
+    await rcon(`spawnpoint ${A} ${ARENA_X - 3} 80 0`);
+    await rcon(`spawnpoint ${B} ${ARENA_X + 3} 80 0`);
+    await rcon('gamerule doImmediateRespawn false');
     await rcon(`tp ${A} ${ARENA_X - 3} 80 0`);
     await rcon(`tp ${B} ${ARENA_X + 3} 80 0`);
     await waitTicks(3);
@@ -322,7 +325,9 @@ async function applyAction(name, action, targetId = null) {
 
 async function scriptedB() {
   const bot = bots[B];
-  const target = bot.players?.[A]?.entity;
+  // player cache can lag behind a teleport; prefer the live entity list.
+  const live = Object.values(bot.entities ?? {}).find((e) => e?.username === A && e.position);
+  const target = live ?? bot.players?.[A]?.entity;
   if (!bot.entity || !target) return;
   bot.setControlState('forward', false);
   bot.setControlState('back', false);
