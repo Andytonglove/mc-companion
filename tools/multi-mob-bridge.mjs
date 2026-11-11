@@ -267,31 +267,42 @@ async function setupArena() {
   await rcon('gamerule keepInventory true');
 }
 
-async function spawnTargets(types) {
+async function spawnTargets(types, options = {}) {
+  const count = Math.max(1, Math.min(K, Number(options.targets ?? K)));
+  const targetTypes = Array.from({ length: count }, (_, i) =>
+    options.types?.[i] ?? types?.[i] ?? TARGET_TYPES[i % TARGET_TYPES.length] ?? TARGET_TYPE);
+  const targetHealths = Array.from({ length: count }, (_, i) =>
+    Number(options.healths?.[i] ?? TARGET_HEALTHS[i] ?? 20));
+  const defaultSpots = [[5, 0], [-4, 4], [0, -5], [-5, -4]];
+  const targetSpots = Array.from({ length: count }, (_, i) => {
+    const p = options.positions?.[i];
+    if (Array.isArray(p) && p.length >= 2) return [Number(p[0]), Number(p[1])];
+    return defaultSpots[i % defaultSpots.length];
+  });
   for (let i = 0; i < K; i++) {
     await rcon(`kill @e[tag=${TAG_PREFIX}_t${i}]`);
   }
   await rcon(`execute positioned ${ARENA_X} 80 0 run kill @e[type=minecraft:zombie,distance=..20]`);
   targets = [];
-  const spots = [[5, 0], [-4, 4], [0, -5], [-5, -4]];
   // Summon in a high, unique stash first.  Old zombies (from earlier runs or
   // stale mineflayer cache) stay at y=80, so mapping by y>90 is unambiguous.
   const stash = [[ARENA_X, 95, 0], [ARENA_X + 2, 95, 0], [ARENA_X + 4, 95, 0], [ARENA_X + 6, 95, 0]];
-  for (let i = 0; i < K; i++) {
+  for (let i = 0; i < count; i++) {
     const [x, y, z] = stash[i % stash.length];
-    const type = types?.[i] ?? TARGET_TYPES[i % TARGET_TYPES.length] ?? TARGET_TYPE;
-    const spawnHealth = TARGET_HEALTHS[i] ?? 20;
+    const type = targetTypes[i];
+    const spawnHealth = targetHealths[i];
     await rcon(`summon minecraft:${type} ${x} ${y} ${z} {Tags:["mm_target","${TAG_PREFIX}_t${i}"],PersistenceRequired:1b,Silent:1b,NoAI:1b,NoGravity:1b,Health:${spawnHealth}f,DeathLootTable:"minecraft:empty"}`);
   }
   await waitTicks(10);
-  for (let i = 0; i < K; i++) {
+  for (let i = 0; i < count; i++) {
     const tag = `${TAG_PREFIX}_t${i}`;
     const [sx, sy, sz] = stash[i % stash.length];
+    const type = targetTypes[i];
     let ent = null;
     for (let attempt = 0; attempt < 20 && !ent; attempt++) {
       const candidates = Object.values(bot.entities ?? {})
         .filter((e) => e?.position && e.position.y > 90
-          && String(e.name ?? e.displayName ?? '').toLowerCase().includes(String(types?.[i] ?? TARGET_TYPES[i % TARGET_TYPES.length] ?? TARGET_TYPE).toLowerCase()))
+          && String(e.name ?? e.displayName ?? '').toLowerCase().includes(String(type).toLowerCase()))
         .map((e) => ({ e, d: Math.hypot(e.position.x - sx, e.position.y - sy, e.position.z - sz) }))
         .filter(({ d }) => d < 3.5)
         .sort((a, b) => a.d - b.d);
@@ -299,16 +310,15 @@ async function spawnTargets(types) {
       if (!ent) await waitTicks(2);
     }
     if (!ent) throw new Error(`target ${i} entity id missing (entities=${Object.values(bot.entities ?? {}).length})`);
-    const [sx2, sz2] = spots[i % spots.length];
+    const [sx2, sz2] = targetSpots[i];
     await rcon(`tp @e[tag=${tag},limit=1] ${ARENA_X + sx2} 80 ${sz2}`);
     await rcon(`data merge entity @e[tag=${tag},limit=1] {NoGravity:0b,NoAI:${STATIC_TARGETS ? '1' : '0'}b}`);
     await waitTicks(3);
     const health = parseHealth(await rcon(`data get entity @e[tag=${tag},limit=1] Health`));
     if (health == null) throw new Error(`target ${i} spawn/health failed`);
-    const resolvedType = types?.[i] ?? TARGET_TYPES[i % TARGET_TYPES.length] ?? TARGET_TYPE;
-    targets.push({ index: i, tag, entityId: ent.id, type: resolvedType, health, maxHealth: health });
+    targets.push({ index: i, tag, entityId: ent.id, type, health, maxHealth: health });
   }
-  if (targets.length !== K) throw new Error(`expected ${K} targets, got ${targets.length}`);
+  if (targets.length !== count) throw new Error(`expected ${count} targets, got ${targets.length}`);
   await waitTicks(3);
   startAllyAttackLoop();
 }
@@ -399,7 +409,7 @@ async function reset(options = {}) {
     await rcon(`effect give ${ALLY_NAME} minecraft:instant_health 1 10 true`);
   }
   await waitTicks(3);
-  await spawnTargets(options.types);
+  await spawnTargets(options.types, options);
   return {
     obs: obs40(null, 0),
     entities: entitiesFor(),

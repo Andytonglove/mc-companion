@@ -43,3 +43,32 @@ class TypedTargetLockEnv(TargetLockEnv):
         obs, reward, done, truncated, info = super().step(action)
         typed = np.concatenate([np.asarray(obs, dtype=np.float32), self._type_block()]).astype(np.float32)
         return typed, reward, done, truncated, info
+
+
+class RandomizedTypedTargetLockEnv(TypedTargetLockEnv):
+    """Typed target-lock env with per-episode target count/type/HP/position randomization."""
+
+    def __init__(self, *args, max_targets: int = 3, types=("zombie", "skeleton", "spider"),
+                 min_targets: int = 1, health_range=(8, 20), jitter: float = 1.5, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.max_targets = max(1, min(4, int(max_targets)))
+        self.min_targets = max(1, min(self.max_targets, int(min_targets)))
+        self.types = tuple(types)
+        self.health_range = tuple(health_range)
+        self.jitter = float(jitter)
+
+    def reset(self, **kwargs):
+        seed = kwargs.pop("seed", None)
+        rng = np.random.default_rng(seed)
+        n = int(rng.integers(self.min_targets, self.max_targets + 1))
+        types = [str(rng.choice(self.types)) for _ in range(n)]
+        healths = [int(rng.integers(self.health_range[0], self.health_range[1] + 1)) for _ in range(n)]
+        base = [[5, 0], [-4, 4], [0, -5], [-5, -4]]
+        positions = []
+        for i in range(n):
+            bx, bz = base[i % len(base)]
+            positions.append([bx + float(rng.uniform(-self.jitter, self.jitter)),
+                              bz + float(rng.uniform(-self.jitter, self.jitter))])
+        options = dict(kwargs.pop("options", {}) or {})
+        options.update({"targets": n, "types": types, "healths": healths, "positions": positions})
+        return super().reset(seed=seed, options=options, **kwargs)

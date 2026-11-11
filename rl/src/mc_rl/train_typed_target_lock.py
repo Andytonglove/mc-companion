@@ -14,7 +14,7 @@ from stable_baselines3.common.callbacks import CheckpointCallback
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 
 from mc_rl.train_target_a_ppo import TaskOutcomeReward
-from mc_rl.typed_target_lock import TypedTargetLockEnv
+from mc_rl.typed_target_lock import RandomizedTypedTargetLockEnv, TypedTargetLockEnv
 
 
 class ScaledReward(gym.Wrapper):
@@ -27,9 +27,27 @@ class ScaledReward(gym.Wrapper):
         return obs, reward * self.scale, done, truncated, info
 
 
+def _scenario_specs(value: str) -> dict:
+    out = {}
+    for part in str(value).split(";"):
+        if not part.strip():
+            continue
+        pieces = part.strip().split(":")
+        port = int(pieces[0])
+        max_targets = int(pieces[1]) if len(pieces) > 1 and pieces[1] else 2
+        types = [t for t in (pieces[2].split(",") if len(pieces) > 2 and pieces[2] else ["zombie"]) if t]
+        out[port] = (max_targets, tuple(types))
+    return out
+
+
 def make_env(port: int, args):
+    if args.randomize:
+        max_targets, types = _scenario_specs(args.scenario_specs).get(port, (2, ("zombie",)))
+        base = RandomizedTypedTargetLockEnv(port=port, max_targets=max_targets, types=types)
+    else:
+        base = TypedTargetLockEnv(port=port)
     env = TaskOutcomeReward(
-        TypedTargetLockEnv(port=port),
+        base,
         target_credit=args.target_credit,
         clear_bonus=args.clear_bonus,
         ally_penalty=args.ally_penalty,
@@ -79,6 +97,8 @@ def main() -> int:
     p.add_argument("--eval-episodes", type=int, default=10)
     p.add_argument("--reward-scale", type=float, default=1.0)
     p.add_argument("--init", default=None, help="RecurrentPPO checkpoint (e.g. RNN BC) to warm-start")
+    p.add_argument("--randomize", action="store_true", help="randomize target count/type/HP/position per episode")
+    p.add_argument("--scenario-specs", default="8912:2:zombie;8913:2:zombie,skeleton;8914:2:zombie,skeleton;8915:3:zombie,skeleton,spider")
     args = p.parse_args()
 
     out = Path(args.out)
