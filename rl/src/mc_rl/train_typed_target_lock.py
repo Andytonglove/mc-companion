@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import json
+
+import gymnasium as gym
 from functools import partial
 from pathlib import Path
 
@@ -15,14 +17,25 @@ from mc_rl.train_target_a_ppo import TaskOutcomeReward
 from mc_rl.typed_target_lock import TypedTargetLockEnv
 
 
+class ScaledReward(gym.Wrapper):
+    def __init__(self, env, scale: float = 1.0):
+        super().__init__(env)
+        self.scale = float(scale)
+
+    def step(self, action):
+        obs, reward, done, truncated, info = self.env.step(action)
+        return obs, reward * self.scale, done, truncated, info
+
+
 def make_env(port: int, args):
-    return TaskOutcomeReward(
+    env = TaskOutcomeReward(
         TypedTargetLockEnv(port=port),
         target_credit=args.target_credit,
         clear_bonus=args.clear_bonus,
         ally_penalty=args.ally_penalty,
         target_masked_penalty=args.target_masked_penalty,
     )
+    return ScaledReward(env, args.reward_scale)
 
 
 def evaluate(model, ports, episodes: int, seed: int) -> dict:
@@ -64,6 +77,8 @@ def main() -> int:
     p.add_argument("--seed", type=int, default=60)
     p.add_argument("--checkpoint-every", type=int, default=512)
     p.add_argument("--eval-episodes", type=int, default=10)
+    p.add_argument("--reward-scale", type=float, default=1.0)
+    p.add_argument("--init", default=None, help="RecurrentPPO checkpoint (e.g. RNN BC) to warm-start")
     args = p.parse_args()
 
     out = Path(args.out)
@@ -71,20 +86,26 @@ def main() -> int:
     ports = [int(x) for x in args.ports.split(",") if x.strip()]
     wrappers = [partial(make_env, port, args) for port in ports]
     vec = DummyVecEnv(wrappers) if len(ports) == 1 else SubprocVecEnv(wrappers)
-    model = RecurrentPPO(
-        "MlpLstmPolicy",
-        vec,
-        n_steps=args.n_steps,
-        batch_size=args.batch_size,
-        n_epochs=2,
-        learning_rate=3e-4,
-        gamma=0.99,
-        ent_coef=0.01,
-        policy_kwargs=dict(net_arch=[128, 128], lstm_hidden_size=128, n_lstm_layers=1),
-        seed=args.seed,
-        verbose=1,
-        device="cpu",
-    )
+    if args.init:
+        model = RecurrentPPO.load(args.init, env=vec, device="cpu")
+        model.learning_rate = 3e-4
+        model.ent_coef = 0.01
+        print(f"warm-started from {args.init}", flush=True)
+    else:
+        model = RecurrentPPO(
+            "MlpLstmPolicy",
+            vec,
+            n_steps=args.n_steps,
+            batch_size=args.batch_size,
+            n_epochs=2,
+            learning_rate=3e-4,
+            gamma=0.99,
+            ent_coef=0.01,
+            policy_kwargs=dict(net_arch=[128, 128], lstm_hidden_size=128, n_lstm_layers=1),
+            seed=args.seed,
+            verbose=1,
+            device="cpu",
+        )
     callbacks = []
     if args.checkpoint_every > 0:
         callbacks.append(CheckpointCallback(save_freq=args.checkpoint_every, save_path=str(out / "checkpoints"), name_prefix="ppo"))
