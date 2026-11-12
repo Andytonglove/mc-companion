@@ -1,0 +1,71 @@
+import numpy as np
+import torch
+
+from mc_rl.entity_pointer import (
+    K_ENTITIES, OBS_SIZE, EntityPointerPolicy, masks_from_slot, obs_to_tokens
+)
+
+
+def make_obs(n=4, allies=(2,), present=(0, 1, 2)):
+    obs = np.zeros(OBS_SIZE, dtype=np.float32)
+    obs[0] = 20.0
+    p = 7
+    for i in range(n):
+        slot = 7 + i * 23
+        if i in present:
+            obs[slot + 0] = 1.0
+            obs[slot + 2] = 1.0 if i in allies else 0.0
+            obs[slot + 8] = 2.0 + i
+            obs[slot + 18] = 20.0
+    obs[7 + 4 * 23 + 0] = 2
+    obs[7 + 4 * 23 + 1] = 1
+    return obs
+
+
+def test_obs_to_tokens_shape():
+    obs = make_obs()
+    self_vec, slot, team, types = obs_to_tokens(obs)
+    assert self_vec.shape == (7,)
+    assert slot.shape == (K_ENTITIES, 23)
+    assert team.shape == (3,)
+    assert types.shape == (K_ENTITIES, 58)
+
+
+def test_masks_exclude_missing_and_allies():
+    obs = make_obs()
+    _, slot, _, _ = obs_to_tokens(obs)
+    valid = masks_from_slot(slot)
+    target = masks_from_slot(slot, target_only=True)
+    assert valid.tolist() == [True, True, True, False]
+    assert target.tolist() == [True, True, False, False]
+
+
+def test_policy_shapes_and_masking():
+    torch.manual_seed(0)
+    policy = EntityPointerPolicy(hidden=32, heads=4)
+    obs = torch.from_numpy(np.stack([make_obs(), make_obs()]))
+    out = policy.forward_obs(obs)
+    assert out.target_logits.shape == (2, K_ENTITIES + 1)
+    assert out.value.shape == (2, 1)
+    # entity 3 absent, entity 2 ally -> both masked
+    assert torch.all(out.target_logits[:, 3] < -1e8)   # ally
+    assert torch.all(out.target_logits[:, 4] < -1e8)   # absent
+    assert not torch.isnan(out.target_logits).any()
+
+
+def test_act_returns_8_heads():
+    policy = EntityPointerPolicy(hidden=32, heads=4)
+    action, logp, value = policy.act(torch.from_numpy(make_obs()))
+    assert action.shape == (8,)
+    assert action[0].item() in (0, 1)  # ally 2 / absent 3 are masked
+    assert logp.shape == ()
+    assert value.shape == ()
+
+
+def test_gradient_flows():
+    policy = EntityPointerPolicy(hidden=32, heads=4)
+    obs = torch.from_numpy(make_obs()).unsqueeze(0)
+    out = policy.forward_obs(obs)
+    loss = out.target_logits.sum() + out.value.sum() + sum(l.sum() for l in out.action_logits)
+    loss.backward()
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in policy.parameters())

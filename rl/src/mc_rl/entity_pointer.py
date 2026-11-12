@@ -1,0 +1,179 @@
+"""Entity-token attention + pointer target head for general NvN.
+
+This is the model-side core of the general NvN architecture in
+``docs/NVN_ARCHITECTURE_2026-11-12.md``.  It deliberately does not depend on a
+fixed target-head size: the target is a pointer over the entity tokens, so the
+same policy can score 2, 4 or N entities and mask allies/dead slots.
+
+The current 334-d obs is flattened as:
+    self(7) + K*slot(23) + team(3) + K*type(58)
+``obs_to_tokens`` reconstructs the per-entity tokens.  A future env can feed
+variable N directly; the encoder/pointer below already takes N as an input
+dimension.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+
+import numpy as np
+import torch
+from torch import nn
+
+SELF_SIZE = 7
+SLOT_SIZE = 23
+TEAM_SIZE = 3
+TYPE_SIZE = 58
+K_ENTITIES = 4
+OBS_SIZE = SELF_SIZE + K_ENTITIES * SLOT_SIZE + TEAM_SIZE + K_ENTITIES * TYPE_SIZE
+NON_TARGET_NVEC = (3, 3, 2, 2, 2, 2, 3)  # forward..use after target
+
+
+@dataclass
+class PointerOutput:
+    target_logits: torch.Tensor       # (B, N+1), 0 = no target
+    action_logits: list[torch.Tensor] # seven heads
+    value: torch.Tensor               # (B, 1)
+    embedding: torch.Tensor           # (B, hidden)
+    entity_tokens: torch.Tensor       # (B, N, hidden)
+
+
+def obs_to_tokens(obs: np.ndarray | torch.Tensor, max_entities: int = K_ENTITIES):
+    """Split a flattened typed obs into (self, slot, team, type) blocks."""
+    x = torch.as_tensor(obs, dtype=torch.float32)
+    squeeze = x.ndim == 1
+    if squeeze:
+        x = x.unsqueeze(0)
+    expected = SELF_SIZE + max_entities * SLOT_SIZE + TEAM_SIZE + max_entities * TYPE_SIZE
+    if x.shape[-1] != expected:
+        raise ValueError(f"obs dim {x.shape[-1]} != {expected} for max_entities={max_entities}")
+    p = 0
+    self_vec = x[:, p:p + SELF_SIZE]; p += SELF_SIZE
+    slot = x[:, p:p + max_entities * SLOT_SIZE].reshape(-1, max_entities, SLOT_SIZE); p += max_entities * SLOT_SIZE
+    team = x[:, p:p + TEAM_SIZE]; p += TEAM_SIZE
+    types = x[:, p:p + max_entities * TYPE_SIZE].reshape(-1, max_entities, TYPE_SIZE)
+    if squeeze:
+        return self_vec[0], slot[0], team[0], types[0]
+    return self_vec, slot, team, types
+
+
+def masks_from_slot(slot: torch.Tensor, target_only: bool = False):
+    """valid ``(B,N)`` from slot[...,0]; target mask excludes allies.
+
+    ``slot`` may be (N, SLOT_SIZE) or (B,N,SLOT_SIZE).
+    """
+    single = slot.ndim == 2
+    if single:
+        slot = slot.unsqueeze(0)
+    valid = slot[..., 0] > 0.5
+    if target_only:
+        valid = valid & (slot[..., 2] < 0.5)
+    if single:
+        return valid[0]
+    return valid
+
+
+class EntityAttentionEncoder(nn.Module):
+    """Self token + entity tokens -> masked attention -> pooled embedding."""
+
+    def __init__(self, hidden: int = 128, heads: int = 4, dropout: float = 0.0):
+        super().__init__()
+        if hidden % heads:
+            raise ValueError("hidden must be divisible by heads")
+        self.hidden = hidden
+        self.self_proj = nn.Linear(SELF_SIZE, hidden)
+        self.team_proj = nn.Linear(TEAM_SIZE, hidden)
+        self.entity_proj = nn.Sequential(
+            nn.Linear(SLOT_SIZE + TYPE_SIZE, hidden),
+            nn.LayerNorm(hidden),
+            nn.GELU(),
+        )
+        self.attn = nn.MultiheadAttention(hidden, heads, dropout=dropout, batch_first=True)
+        self.norm = nn.LayerNorm(hidden)
+        self.pool = nn.Sequential(nn.Linear(hidden, hidden), nn.GELU())
+
+    def forward(self, self_vec, slot, team, types, entity_mask=None):
+        if self_vec.ndim == 1:
+            self_vec, slot, team, types = (t.unsqueeze(0) for t in (self_vec, slot, team, types))
+        b, n, _ = slot.shape
+        if entity_mask is None:
+            entity_mask = slot[..., 0] > 0.5
+        entity_mask = entity_mask.to(torch.bool)
+        if entity_mask.ndim == 1:
+            entity_mask = entity_mask.unsqueeze(0)
+        tokens = self.entity_proj(torch.cat([slot, types], dim=-1))
+        self_token = self.self_proj(self_vec) + self.team_proj(team)
+        seq = torch.cat([self_token.unsqueeze(1), tokens], dim=1)
+        # self slot is never masked; absorbed slots are.
+        pad = torch.cat([torch.zeros(b, 1, dtype=torch.bool, device=seq.device), ~entity_mask], dim=1)
+        attn_out, _ = self.attn(seq, seq, seq, key_padding_mask=pad, need_weights=False)
+        attn_out = self.norm(attn_out + seq)
+        self_out = attn_out[:, 0]
+        ent_out = attn_out[:, 1:]
+        w = entity_mask.to(attn_out.dtype).unsqueeze(-1)
+        pooled_ent = (ent_out * w).sum(1) / w.sum(1).clamp_min(1.0)
+        embedding = self.pool(self_out + pooled_ent)
+        return embedding, ent_out
+
+
+class PointerTargetHead(nn.Module):
+    """Pointer over entity tokens; index 0 is the learned "no target" logit."""
+
+    def __init__(self, hidden: int = 128):
+        super().__init__()
+        self.query = nn.Linear(hidden, hidden)
+        self.key = nn.Linear(hidden, hidden)
+        self.no_target = nn.Parameter(torch.zeros(1))
+        self.scale = hidden ** -0.5
+
+    def forward(self, embedding, entity_tokens, target_mask=None):
+        q = self.query(embedding).unsqueeze(1)
+        k = self.key(entity_tokens)
+        scores = (q * k).sum(-1) * self.scale  # (B,N)
+        if target_mask is not None:
+            target_mask = target_mask.to(torch.bool)
+            scores = scores.masked_fill(~target_mask, -1e9)
+        return torch.cat([self.no_target.expand(scores.shape[0], 1), scores], dim=1)
+
+
+class EntityPointerPolicy(nn.Module):
+    """Attention encoder + pointer target + seven non-target action heads."""
+
+    def __init__(self, hidden: int = 128, heads: int = 4, dropout: float = 0.0):
+        super().__init__()
+        self.hidden = hidden
+        self.encoder = EntityAttentionEncoder(hidden=hidden, heads=heads, dropout=dropout)
+        self.target = PointerTargetHead(hidden)
+        self.action_heads = nn.ModuleList([
+            nn.Linear(hidden, n) for n in NON_TARGET_NVEC
+        ])
+        self.critic = nn.Sequential(
+            nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, 1)
+        )
+
+    def forward(self, self_vec, slot, team, types, entity_mask=None, target_mask=None) -> PointerOutput:
+        emb, tokens = self.encoder(self_vec, slot, team, types, entity_mask)
+        target_logits = self.target(emb, tokens, target_mask)
+        action_logits = [head(emb) for head in self.action_heads]
+        return PointerOutput(target_logits, action_logits, self.critic(emb), emb, tokens)
+
+    def forward_obs(self, obs, max_entities: int = K_ENTITIES):
+        self_vec, slot, team, types = obs_to_tokens(obs, max_entities)
+        entity_mask = masks_from_slot(slot)
+        target_mask = masks_from_slot(slot, target_only=True)
+        return self(self_vec, slot, team, types, entity_mask, target_mask)
+
+    @torch.no_grad()
+    def act(self, obs, max_entities: int = K_ENTITIES, deterministic: bool = False):
+        single = torch.as_tensor(obs).ndim == 1
+        out = self.forward_obs(obs, max_entities)
+        target = torch.argmax(out.target_logits, -1) if deterministic else torch.distributions.Categorical(logits=out.target_logits).sample()
+        acts = [torch.argmax(l, -1) if deterministic else torch.distributions.Categorical(logits=l).sample() for l in out.action_logits]
+        action = torch.stack([target] + acts, dim=-1)
+        logp = torch.distributions.Categorical(logits=out.target_logits).log_prob(target)
+        for l, a in zip(out.action_logits, acts):
+            logp = logp + torch.distributions.Categorical(logits=l).log_prob(a)
+        value = out.value.squeeze(-1)
+        if single:
+            return action[0], logp[0], value[0]
+        return action, logp, value
