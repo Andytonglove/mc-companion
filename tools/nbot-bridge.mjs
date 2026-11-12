@@ -49,6 +49,7 @@ const SCRIPT_ATTACK_RANGE = Number(process.env.NB_SCRIPT_ATTACK_RANGE ?? 3.0);
 const SCRIPT_ATTACK_COOLDOWN_MS = Number(process.env.NB_SCRIPT_ATTACK_COOLDOWN_MS ?? 1050);
 const SCRIPT_SPRINT = process.env.NB_SCRIPT_SPRINT !== '0' && process.env.NB_SCRIPT_SPRINT !== 'false';
 const POS_TTL_MS = Number(process.env.NB_POS_TTL_MS ?? 60);
+const A1_SCRIPTED = process.env.NB_A1_SCRIPTED === '1' || process.env.NB_A1_SCRIPTED === 'true';
 
 const NAME = {
   A1: `NbotA1${ARENA_ID}`,
@@ -646,9 +647,14 @@ async function step(action) {
   }
   await refreshPositions();
   const before = snapshotHealth();
-  const { action: nine, target } = targetHeadToNine('A1', action);
-  selectedTargetName = target ?? nearestEnemyName('A1');
-  await applyAction('A1', nine, target);
+  if (A1_SCRIPTED) {
+    selectedTargetName = nearestEnemyName('A1');
+    await scriptedAct('A1');
+  } else {
+    const { action: nine, target } = targetHeadToNine('A1', action);
+    selectedTargetName = target ?? nearestEnemyName('A1');
+    await applyAction('A1', nine, target);
+  }
   for (const key of ['A2', 'B1', 'B2']) await scriptedAct(key);
   await waitTicks(2);
   await refreshPositions();
