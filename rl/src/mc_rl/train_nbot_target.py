@@ -62,6 +62,10 @@ def main() -> int:
     p.add_argument("--seed", type=int, default=71)
     p.add_argument("--eval-episodes", type=int, default=10)
     p.add_argument("--eval-seed", type=int, default=60000)
+    p.add_argument("--learning-rate", type=float, default=3e-4)
+    p.add_argument("--n-epochs", type=int, default=2)
+    p.add_argument("--clip-range", type=float, default=0.2)
+    p.add_argument("--target-kl", type=float, default=None)
     p.add_argument("--randomize", action="store_true")
     p.add_argument("--rand-distance-min", type=float, default=2.5)
     p.add_argument("--rand-distance-max", type=float, default=7.5)
@@ -79,12 +83,18 @@ def main() -> int:
     )])
     if a.init:
         model = RecurrentPPO.load(a.init, env=env, device="cpu")
-        model.learning_rate = 3e-4
-        print(f"warm-started from {a.init}", flush=True)
+        model.learning_rate = a.learning_rate
+        model.n_epochs = a.n_epochs
+        model.clip_range = (lambda _progress: a.clip_range)
+        if a.target_kl is not None:
+            model.target_kl = a.target_kl
+        print(f"warm-started from {a.init} lr={a.learning_rate}", flush=True)
     else:
         model = RecurrentPPO(
-            "MlpLstmPolicy", env, n_steps=a.n_steps, batch_size=128, n_epochs=2,
-            learning_rate=3e-4, gamma=0.99, ent_coef=0.01,
+            "MlpLstmPolicy", env, n_steps=a.n_steps, batch_size=128, n_epochs=a.n_epochs,
+            learning_rate=a.learning_rate, gamma=0.99, ent_coef=0.01,
+            clip_range=(lambda _progress: a.clip_range),
+            target_kl=a.target_kl if a.target_kl is not None else None,
             policy_kwargs=dict(net_arch=[128, 128], lstm_hidden_size=128, n_lstm_layers=1),
             seed=a.seed, device="cpu", verbose=1,
         )
