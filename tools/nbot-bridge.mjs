@@ -83,8 +83,9 @@ for (const key of ALL_BOTS) {
     version: '1.21.6',
     username: NAME[key],
     auth: 'offline',
-    // Deathmatch: keep the bot dead until reset explicitly respawns it.
-    respawn: false,
+    // Auto-respawn at the arena spawnpoint; death is still detected by the
+    // death event / health transition, and reset repositions all bots.
+    respawn: true,
   });
   bot.on('error', (error) => console.error(NAME[key], error.message));
   bot.on('kicked', (reason) => console.error(NAME[key], 'kicked', JSON.stringify(reason)));
