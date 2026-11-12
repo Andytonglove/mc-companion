@@ -1,0 +1,34 @@
+"""Evaluate the entity-attention + pointer policy on the 2v2 N-bot env."""
+from __future__ import annotations
+import argparse, json
+from pathlib import Path
+import torch
+from mc_rl.entity_pointer import EntityPointerPolicy
+from mc_rl.nbot_target_env import NbotTargetEnv
+
+def main() -> int:
+    p=argparse.ArgumentParser()
+    p.add_argument('--checkpoint',required=True)
+    p.add_argument('--port',type=int,default=8920)
+    p.add_argument('--episodes',type=int,default=50)
+    p.add_argument('--seed',type=int,default=210000)
+    p.add_argument('--out',required=True)
+    a=p.parse_args()
+    ckpt=torch.load(a.checkpoint,map_location='cpu')
+    model=EntityPointerPolicy(hidden=ckpt.get('hidden',128),heads=4)
+    model.load_state_dict(ckpt['state_dict'] if 'state_dict' in ckpt else ckpt); model.eval()
+    env=NbotTargetEnv(port=a.port); wins=0; rows=[]
+    try:
+        for i in range(a.episodes):
+            obs,info=env.reset(seed=a.seed+i); done=False; steps=0
+            while not done and steps<240:
+                act,_,_=model.act(torch.as_tensor(obs,dtype=torch.float32),deterministic=True)
+                obs,_,term,trunc,info=env.step(act.numpy()); done=term or trunc; steps+=1
+            win=bool(info.get('won')); wins+=int(win); rows.append({'win':win,'steps':steps,'teamHP':info.get('teamHP')})
+    finally:
+        env.close()
+    out={'checkpoint':a.checkpoint,'episodes':a.episodes,'wins':wins,'rows':rows}
+    Path(a.out).write_text(json.dumps(out,indent=2)); print(json.dumps({'checkpoint':a.checkpoint,'episodes':a.episodes,'wins':wins}))
+    return 0
+
+if __name__=='__main__': raise SystemExit(main())

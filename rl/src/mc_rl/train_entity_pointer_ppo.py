@@ -1,0 +1,104 @@
+"""Minimal PPO for the entity-attention + pointer policy (2v2 334 env).
+
+This is a first integration smoke, not a general NvN trainer: it uses the
+existing NbotTargetEnv (4 slots) and a simple non-recurrent PPO loop.
+"""
+from __future__ import annotations
+import argparse, json
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+
+from mc_rl.entity_pointer import EntityPointerPolicy
+from mc_rl.nbot_target_env import NbotTargetEnv
+
+
+def compute_gae(rewards, values, dones, gamma=0.99, lam=0.95):
+    adv = np.zeros_like(rewards, dtype=np.float32)
+    last = 0.0
+    for t in reversed(range(len(rewards))):
+        next_value = 0.0 if dones[t] else (values[t + 1] if t + 1 < len(values) else 0.0)
+        nonterminal = 0.0 if dones[t] else 1.0
+        delta = rewards[t] + gamma * next_value - values[t]
+        last = delta + gamma * lam * nonterminal * last
+        adv[t] = last
+    return adv, adv + np.asarray(values[:len(adv)], dtype=np.float32)
+
+
+def main() -> int:
+    p = argparse.ArgumentParser()
+    p.add_argument("--port", type=int, default=8920)
+    p.add_argument("--init", default="")
+    p.add_argument("--steps", type=int, default=512)
+    p.add_argument("--rollout", type=int, default=128)
+    p.add_argument("--epochs", type=int, default=3)
+    p.add_argument("--lr", type=float, default=3e-5)
+    p.add_argument("--clip", type=float, default=0.1)
+    p.add_argument("--seed", type=int, default=90)
+    p.add_argument("--out", required=True)
+    p.add_argument("--eval-episodes", type=int, default=10)
+    p.add_argument("--eval-seed", type=int, default=200000)
+    a = p.parse_args()
+    torch.manual_seed(a.seed); np.random.seed(a.seed)
+    env = NbotTargetEnv(port=a.port)
+    model = EntityPointerPolicy(hidden=128, heads=4)
+    if a.init:
+        ckpt = torch.load(a.init, map_location="cpu")
+        model.load_state_dict(ckpt["state_dict"] if "state_dict" in ckpt else ckpt)
+        print(f"loaded {a.init}", flush=True)
+    opt = torch.optim.Adam(model.parameters(), lr=a.lr)
+    total = 0; update = 0
+    while total < a.steps:
+        obs_buf=[]; act_buf=[]; logp_buf=[]; rew_buf=[]; done_buf=[]; val_buf=[]
+        obs, _ = env.reset(seed=a.seed + update)
+        for _ in range(a.rollout):
+            obs_t = torch.as_tensor(obs, dtype=torch.float32)
+            action, logp, value = model.act(obs_t)
+            nobs, reward, term, trunc, info = env.step(action.numpy())
+            obs_buf.append(obs); act_buf.append(action.numpy()); logp_buf.append(float(logp)); rew_buf.append(float(reward)); done_buf.append(bool(term or trunc)); val_buf.append(float(value))
+            total += 1
+            obs = nobs
+            if term or trunc:
+                obs, _ = env.reset(seed=a.seed + update + total)
+        # bootstrap value of the last obs
+        with torch.no_grad():
+            last_value = float(model.forward_obs(torch.as_tensor(obs, dtype=torch.float32)).value.squeeze(-1))
+        adv, ret = compute_gae(np.asarray(rew_buf), np.asarray(val_buf + [last_value]), np.asarray(done_buf))
+        adv_t = torch.as_tensor(adv, dtype=torch.float32); ret_t = torch.as_tensor(ret, dtype=torch.float32)
+        obs_t = torch.as_tensor(np.asarray(obs_buf), dtype=torch.float32)
+        act_t = torch.as_tensor(np.asarray(act_buf), dtype=torch.long)
+        oldlogp_t = torch.as_tensor(np.asarray(logp_buf), dtype=torch.float32)
+        n = len(obs_buf)
+        for _ in range(a.epochs):
+            perm = torch.randperm(n)
+            for start in range(0, n, 64):
+                idx = perm[start:start+64]
+                logp, entropy, value = model.evaluate_obs_actions(obs_t[idx], act_t[idx])
+                ratio = torch.exp(logp - oldlogp_t[idx])
+                pg = -torch.min(ratio * adv_t[idx], torch.clamp(ratio, 1-a.clip, 1+a.clip) * adv_t[idx]).mean()
+                vf = nn.functional.mse_loss(value, ret_t[idx])
+                loss = pg + 0.5 * vf - 0.01 * entropy.mean()
+                opt.zero_grad(); loss.backward(); nn.utils.clip_grad_norm_(model.parameters(), 0.5); opt.step()
+        update += 1
+        print(f"update {update} total {total} reward_sum {sum(rew_buf):.2f}", flush=True)
+    out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
+    torch.save({"state_dict": model.state_dict(), "hidden": 128}, out / "policy.pt")
+    # deterministic eval
+    wins = 0; rows = []
+    for i in range(a.eval_episodes):
+        obs, info = env.reset(seed=a.eval_seed + i); done=False; steps=0
+        while not done and steps < 240:
+            action, _, _ = model.act(torch.as_tensor(obs, dtype=torch.float32), deterministic=True)
+            obs, _, term, trunc, info = env.step(action.numpy()); done=term or trunc; steps += 1
+        win = bool(info.get("won")); wins += int(win); rows.append({"win": win, "steps": steps, "teamHP": info.get("teamHP")})
+    env.close()
+    result = {"episodes": a.eval_episodes, "wins": wins, "rows": rows}
+    (out / "eval.json").write_text(json.dumps(result, indent=2))
+    print("EVAL", json.dumps({"episodes": a.eval_episodes, "wins": wins}), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
