@@ -246,6 +246,21 @@ function nearestEnemyName(key) {
 }
 
 /** Target slot -> living enemy key; ally/empty/dead slots resolve to null. */
+function scriptedTeacherAction(key = 'A1') {
+  const alive = aliveMap();
+  const targetName = nearestEnemyName(key);
+  const slot = targetName ? Math.max(0, slotsFor(key).indexOf(targetName) + 1) : 0;
+  const selfPos = posCache.get(key)?.pos ?? bots[key]?.entity?.position ?? null;
+  const targetPos = targetName ? (posCache.get(targetName)?.pos ?? bots[targetName]?.entity?.position ?? null) : null;
+  const dist = selfPos && targetPos ? Math.hypot(targetPos.x - selfPos.x, targetPos.z - selfPos.z) : 99;
+  const attack = slot > 0 && dist <= 3.0 ? 1 : 0;
+  // Match scriptedAct: only move forward when out of melee range; never
+  // teach "back up while attacking" (that made BC learn to retreat and die).
+  const forward = dist > 1.8 ? 1 : 0;
+  const shield = dist < 2.0 && !attack ? 1 : 0;
+  return [slot, forward, 0, attack, shield, 0, 0, 0];
+}
+
 function resolveTarget(key, slot) {
   const name = targetNameForSlot(key, slot);
   if (!name) return null;
@@ -525,6 +540,7 @@ async function reset(options = {}) {
       teamHPTotal: { A: TEAM_A.reduce((sum, key) => sum + healthOf(key), 0), B: TEAM_B.reduce((sum, key) => sum + healthOf(key), 0) },
       selectedTarget: selectedTargetName ? NAME[selectedTargetName] : null,
       targetMask: targetMaskFor('A1', alive),
+      teacherAction: scriptedTeacherAction('A1'),
     },
   };
 }
@@ -683,6 +699,7 @@ async function step(action) {
     selfPitch: bots.A1?.entity?.pitch ?? 0,
     reward,
     done,
+    teacherAction: scriptedTeacherAction('A1'),
     info: {
       step: stepCount,
       maxSteps,
@@ -703,6 +720,7 @@ async function step(action) {
       timeout,
       selectedTarget: selectedTargetName ? NAME[selectedTargetName] : null,
       targetMask: targetMaskFor('A1', alive),
+      teacherAction: scriptedTeacherAction('A1'),
       attackIssued: Boolean(attackIssued.A1),
       scriptedAttacks: { A2: Boolean(attackIssued.A2), B1: Boolean(attackIssued.B1), B2: Boolean(attackIssued.B2) },
       positions: Object.fromEntries(ALL_BOTS.map((key) => {

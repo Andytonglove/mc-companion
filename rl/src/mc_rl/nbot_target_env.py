@@ -95,6 +95,7 @@ class NbotTargetEnv(gym.Env):
         self.action_space = spaces.MultiDiscrete(ACTION_NVEC)
         self._obs = np.zeros(OBS_SIZE, dtype=np.float32)
         self._mask = np.array([1, 0, 0, 0, 0], dtype=np.int8)
+        self._last_teacher_action = np.zeros(8, dtype=np.int64)
         self._done = False
 
     # -- protocol ---------------------------------------------------------
@@ -133,8 +134,10 @@ class NbotTargetEnv(gym.Env):
         response = self._request(request)
         self._obs = self._build_obs(response)
         self._mask = np.asarray(response.get("targetMask", [1, 0, 0, 0, 0]), dtype=np.int8)
+        info = response.get("info", {})
+        self._last_teacher_action = np.asarray(response.get("teacherAction", info.get("teacherAction", np.zeros(8))), dtype=np.int64)
         self._done = False
-        return self._obs, response.get("info", {})
+        return self._obs, info
 
     def step(self, action):
         if self._done:
@@ -145,8 +148,13 @@ class NbotTargetEnv(gym.Env):
         self._mask = np.asarray(response.get("targetMask", [1, 0, 0, 0, 0]), dtype=np.int8)
         self._done = bool(response.get("done"))
         info = dict(response.get("info", {}) or {})
+        self._last_teacher_action = np.asarray(response.get("teacherAction", info.get("teacherAction", np.zeros(8))), dtype=np.int64)
         reward = team_reward(info) if self.recompute_reward else float(response.get("reward", 0.0))
         return self._obs, reward, self._done, False, info
+
+    @property
+    def last_teacher_action(self) -> np.ndarray:
+        return self._last_teacher_action.copy()
 
     def action_masks(self) -> np.ndarray:
         """Target-head mask: no-target + living enemies; ally and empty masked."""
