@@ -13,6 +13,7 @@ def main() -> int:
     p.add_argument('--b-size',type=int,default=3)
     p.add_argument('--seed',type=int,default=220000)
     p.add_argument('--max-steps',type=int,default=240)
+    p.add_argument('--b-hp',type=int,default=20)
     p.add_argument('--out',required=True)
     a=p.parse_args()
     sizes={'A':a.a_size,'B':a.b_size}
@@ -20,7 +21,10 @@ def main() -> int:
     obs_rows=[]; act_rows=[]; ep_rows=[]
     try:
         for ep in range(a.episodes):
-            obs,info=env.reset(seed=a.seed+ep,options={'sizes':sizes,'controllers':{'A1':'scripted'}})
+            opts={'sizes':sizes,'controllers':{'A1':'scripted'}}
+            if a.b_hp < 20:
+                opts['healths']={f'B{i}':a.b_hp for i in range(1,a.b_size+1)}
+            obs,info=env.reset(seed=a.seed+ep,options=opts)
             done=False; steps=0
             while not done and steps<a.max_steps:
                 action=env.last_teacher_action

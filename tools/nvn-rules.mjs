@@ -98,6 +98,10 @@ export function normalizeRoster(options = {}) {
     throw new Error(`team A must start with the learner ${LEARNER_ID}`);
   }
 
+  const requestedControllers = options.controllers ?? {};
+  for (const entry of all) {
+    if (requestedControllers[entry.id] != null) entry.controller = requestedControllers[entry.id];
+  }
   const controllers = {};
   for (const { id, controller } of all) {
     if (controller === 'learner' && id !== LEARNER_ID) {

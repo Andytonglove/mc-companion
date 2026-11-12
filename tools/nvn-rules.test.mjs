@@ -170,3 +170,9 @@ test('spawn spots split the teams on x and spread evenly on z', () => {
   assert.deepEqual(three.A1, { team: 'A', x: -3, z: 0 });
   assert.equal(teamOf(rosterOf(1, 3), 'B3'), 'B');
 });
+
+test('reset controllers override can script the learner', () => {
+  const roster = normalizeRoster({ sizes: { A: 2, B: 2 }, controllers: { A1: 'scripted' } });
+  assert.equal(roster.controllers.A1, 'scripted');
+  assert.equal(roster.controllers.A2, 'scripted');
+});

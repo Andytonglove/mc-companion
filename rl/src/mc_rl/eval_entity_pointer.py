@@ -18,6 +18,7 @@ def main() -> int:
     p.add_argument('--a-size',type=int,default=2)
     p.add_argument('--b-size',type=int,default=3)
     p.add_argument('--max-entities',type=int,default=4)
+    p.add_argument('--b-hp',type=int,default=20)
     a=p.parse_args()
     ckpt=torch.load(a.checkpoint,map_location='cpu')
     model=EntityPointerPolicy(hidden=ckpt.get('hidden',128),heads=4)
@@ -25,6 +26,8 @@ def main() -> int:
     sizes={'A':a.a_size,'B':a.b_size}
     env=NvnTargetEnv(port=a.port,sizes=sizes) if a.nvn else NbotTargetEnv(port=a.port)
     reset_kwargs={'options':{'sizes':sizes}} if a.nvn else {}
+    if a.nvn and a.b_hp < 20:
+        reset_kwargs['options']['healths']={f'B{i}':a.b_hp for i in range(1,a.b_size+1)}
     wins=0; rows=[]
     try:
         for i in range(a.episodes):
