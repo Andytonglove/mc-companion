@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  ACTION_NVEC,
+  DEFAULT_SIZES,
+  LEARNER_ID,
+  MAX_ENTITIES,
+  MAX_TEAM_SIZE,
+  TARGET_NVEC,
+  normalizeRoster,
+  rosterBots,
+  slotForName,
+  slotsFor,
+  spawnSpots,
+  targetMaskFor,
+  targetNameForSlot,
+  teamOf,
+  teamReward,
+  teamWiped,
+} from './nvn-rules.mjs';
+
+const rosterOf = (a, b) => normalizeRoster({ sizes: { A: a, B: b } });
+
+test('fixed max-7 token / target-head contract', () => {
+  assert.equal(MAX_ENTITIES, 7);
+  assert.equal(MAX_TEAM_SIZE, 4);
+  assert.equal(TARGET_NVEC, 8);
+  assert.deepEqual(ACTION_NVEC, [8, 3, 3, 2, 2, 2, 2, 3]);
+  assert.deepEqual(DEFAULT_SIZES, { A: 2, B: 2 });
+});
+
+test('1v1 .. 4v4 rosters: A1 learner, everything else scripted', () => {
+  for (let a = 1; a <= 4; a += 1) {
+    for (let b = 1; b <= 4; b += 1) {
+      const roster = rosterOf(a, b);
+      assert.deepEqual(roster.sizes, { A: a, B: b });
+      assert.equal(roster.learner, LEARNER_ID);
+      assert.equal(roster.A[0], 'A1');
+      assert.equal(roster.A.length, a);
+      assert.equal(roster.B.length, b);
+      assert.equal(rosterBots(roster).length, a + b);
+      assert.equal(roster.controllers.A1, 'learner');
+      for (const id of rosterBots(roster).filter((name) => name !== 'A1')) {
+        assert.equal(roster.controllers[id], 'scripted');
+      }
+      // Every roster bot except A1 itself sees all other bots in fixed slots.
+      for (const id of rosterBots(roster)) {
+        assert.equal(slotsFor(roster, id).length, Math.min(a + b - 1, MAX_ENTITIES));
+      }
+    }
+  }
+});
+
+test('explicit teams config, frozen controller accepted', () => {
+  const roster = normalizeRoster({
+    teams: {
+      A: ['A1', { id: 'A2' }],
+      B: [{ id: 'B1', controller: 'frozen' }, 'B2', 'B3'],
+    },
+  });
+  assert.deepEqual(roster.A, ['A1', 'A2']);
+  assert.deepEqual(roster.B, ['B1', 'B2', 'B3']);
+  assert.equal(roster.controllers.A1, 'learner');
+  assert.equal(roster.controllers.A2, 'scripted');
+  assert.equal(roster.controllers.B1, 'frozen');
+  assert.equal(roster.controllers.B3, 'scripted');
+});
+
+test('invalid rosters are rejected with a clear error', () => {
+  assert.throws(() => rosterOf(0, 2), /team A size/);
+  assert.throws(() => rosterOf(2, 5), /team B size/);
+  assert.throws(() => rosterOf(2.5, 2), /team A size/);
+  assert.throws(() => normalizeRoster({ teams: { A: ['A2'], B: ['B1'] } }), /must start with the learner/);
+  assert.throws(() => normalizeRoster({ teams: { A: ['A1'], B: ['B1', 'B1'] } }), /duplicate bot id/);
+  assert.throws(() => normalizeRoster({ teams: { A: ['A1'], B: ['A2'] } }), /invalid B-team bot id/);
+  assert.throws(
+    () => normalizeRoster({ teams: { A: ['A1'], B: [{ id: 'B1', controller: 'nope' }] } }),
+    /unknown controller/,
+  );
+  assert.throws(
+    () => normalizeRoster({ teams: { A: ['A1'], B: [{ id: 'B1', controller: 'learner' }] } }),
+    /only A1 may be the learner/,
+  );
+});
+
+test('slots are enemies first, then allies, then padding', () => {
+  assert.deepEqual(slotsFor(rosterOf(1, 1), 'A1'), ['B1']);
+  assert.deepEqual(slotsFor(rosterOf(1, 2), 'A1'), ['B1', 'B2']);
+  assert.deepEqual(slotsFor(rosterOf(2, 2), 'A1'), ['B1', 'B2', 'A2']);
+  assert.deepEqual(slotsFor(rosterOf(2, 3), 'A1'), ['B1', 'B2', 'B3', 'A2']);
+  assert.deepEqual(slotsFor(rosterOf(3, 3), 'A1'), ['B1', 'B2', 'B3', 'A2', 'A3']);
+  assert.deepEqual(slotsFor(rosterOf(4, 4), 'A1'), ['B1', 'B2', 'B3', 'B4', 'A2', 'A3', 'A4']);
+  // The mirrored view for a scripted opponent.
+  assert.deepEqual(slotsFor(rosterOf(2, 3), 'B1'), ['A1', 'A2', 'B2', 'B3']);
+  assert.equal(slotForName(rosterOf(2, 3), 'A1', 'B3'), 3);
+  assert.equal(slotForName(rosterOf(2, 3), 'A1', 'A2'), 4);
+  assert.equal(slotForName(rosterOf(2, 3), 'A1', 'A3'), 0);
+});
+
+test('slot -> bot id (0 = no target, padding/out of range = null)', () => {
+  const roster = rosterOf(2, 3);
+  assert.equal(targetNameForSlot(roster, 'A1', 0), null);
+  assert.equal(targetNameForSlot(roster, 'A1', 1), 'B1');
+  assert.equal(targetNameForSlot(roster, 'A1', 3), 'B3');
+  assert.equal(targetNameForSlot(roster, 'A1', 4), 'A2');
+  assert.equal(targetNameForSlot(roster, 'A1', 5), null);
+  assert.equal(targetNameForSlot(roster, 'A1', 8), null);
+  assert.equal(targetNameForSlot(roster, 'A1', '2'), 'B2');
+});
+
+test('target mask: 8 wide, excludes allies, padding and dead bots', () => {
+  const allAlive = (roster) => Object.fromEntries(rosterBots(roster).map((name) => [name, true]));
+
+  assert.deepEqual(targetMaskFor(rosterOf(1, 1), 'A1', allAlive(rosterOf(1, 1))), [1, 1, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(targetMaskFor(rosterOf(1, 2), 'A1', allAlive(rosterOf(1, 2))), [1, 1, 1, 0, 0, 0, 0, 0]);
+  assert.deepEqual(targetMaskFor(rosterOf(2, 2), 'A1', allAlive(rosterOf(2, 2))), [1, 1, 1, 0, 0, 0, 0, 0]);
+  assert.deepEqual(targetMaskFor(rosterOf(2, 3), 'A1', allAlive(rosterOf(2, 3))), [1, 1, 1, 1, 0, 0, 0, 0]);
+  assert.deepEqual(targetMaskFor(rosterOf(3, 3), 'A1', allAlive(rosterOf(3, 3))), [1, 1, 1, 1, 0, 0, 0, 0]);
+  assert.deepEqual(targetMaskFor(rosterOf(4, 4), 'A1', allAlive(rosterOf(4, 4))), [1, 1, 1, 1, 1, 0, 0, 0]);
+
+  // B1 sees the A team first; its own allies are masked.
+  assert.deepEqual(targetMaskFor(rosterOf(2, 3), 'B1', allAlive(rosterOf(2, 3))), [1, 1, 1, 0, 0, 0, 0, 0]);
+
+  const roster = rosterOf(2, 3);
+  const alive = { ...allAlive(roster), B2: false };
+  assert.deepEqual(targetMaskFor(roster, 'A1', alive), [1, 1, 0, 1, 0, 0, 0, 0]);
+  // Dead allies stay masked; ids missing from the alive map count as dead.
+  assert.deepEqual(targetMaskFor(roster, 'A1', { B1: true, B3: true, A2: false }), [1, 1, 0, 1, 0, 0, 0, 0]);
+});
+
+test('slot identity does not shift when a bot dies', () => {
+  const roster = rosterOf(2, 3);
+  const before = slotsFor(roster, 'A1');
+  const alive = Object.fromEntries(rosterBots(roster).map((name) => [name, true]));
+  targetMaskFor(roster, 'A1', { ...alive, B2: false });
+  assert.deepEqual(slotsFor(roster, 'A1'), before);
+});
+
+test('team wipe helpers cover 1v1 and 2v3', () => {
+  const solo = rosterOf(1, 1);
+  assert.equal(teamWiped(solo, { A1: true, B1: false }, 'A'), false);
+  assert.equal(teamWiped(solo, { A1: true, B1: false }, 'B'), true);
+
+  const roster = rosterOf(2, 3);
+  const alive = Object.fromEntries(rosterBots(roster).map((name) => [name, true]));
+  assert.equal(teamWiped(roster, { ...alive, B1: false }, 'B'), false);
+  assert.equal(teamWiped(roster, { ...alive, B1: false, B2: false, B3: false }, 'B'), true);
+  assert.equal(teamWiped(roster, { ...alive, A1: false }, 'A'), false);
+  assert.equal(teamWiped(roster, { ...alive, A1: false, A2: false }, 'A'), true);
+});
+
+test('dense team reward matches the target-bridge scale', () => {
+  assert.equal(teamReward({}), -0.01);
+  assert.ok(Math.abs(teamReward({ damageEnemies: 4, damageSelf: 2, damageAlly: 1 }) - (4 - 0.6 * 3 - 0.01)) < 1e-9);
+  assert.ok(Math.abs(teamReward({ damageEnemies: 2, won: true }) - (2 - 0.01 + 10)) < 1e-9);
+  assert.ok(Math.abs(teamReward({ damageSelf: 1, lost: true }) - (-0.6 - 0.01 - 5)) < 1e-9);
+});
+
+test('spawn spots split the teams on x and spread evenly on z', () => {
+  const two = spawnSpots(rosterOf(2, 2), { distance: 3.5, arenaX: 1000 });
+  assert.deepEqual(two.A1, { team: 'A', x: 996.5, z: -0.75 });
+  assert.deepEqual(two.A2, { team: 'A', x: 996.5, z: 0.75 });
+  assert.deepEqual(two.B1, { team: 'B', x: 1003.5, z: -0.75 });
+  assert.deepEqual(two.B2, { team: 'B', x: 1003.5, z: 0.75 });
+
+  const three = spawnSpots(rosterOf(1, 3), { distance: 3, arenaX: 0 });
+  assert.deepEqual(three.B1, { team: 'B', x: 3, z: -1.5 });
+  assert.deepEqual(three.B2, { team: 'B', x: 3, z: 0 });
+  assert.deepEqual(three.B3, { team: 'B', x: 3, z: 1.5 });
+  assert.deepEqual(three.A1, { team: 'A', x: -3, z: 0 });
+  assert.equal(teamOf(rosterOf(1, 3), 'B3'), 'B');
+});

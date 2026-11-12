@@ -1,0 +1,215 @@
+/**
+ * Pure rules for the dynamic-roster NvN bridge (`tools/nvn-bridge.mjs`).
+ *
+ * One arena holds 1..4 bots per team (1v1 .. 4v4).  Team A's first bot is the
+ * learner (`A1`); every other bot is scripted.  A `frozen` controller is
+ * accepted as a config value but currently runs the scripted policy until
+ * checkpoint controllers land.
+ *
+ * Target slots are fixed for the whole episode, at most seven:
+ *   all other roster bots, enemies first, then allies, then padding.
+ *   A1 in 2v3 -> [B1, B2, B3, A2, pad, pad, pad].
+ * A dead bot keeps its slot as ``present: false`` (no index shift) and is
+ * masked; an ally stays present (``isAlly``) but is target-masked as well.
+ * That is why the target head is ``MAX_ENTITIES + 1`` wide: index 0 means
+ * "no target".
+ *
+ * Reset options accept either sizes or an explicit roster:
+ *   { sizes: { A: 2, B: 3 } }
+ *   { teams: { A: ['A1', 'A2'], B: [{ id: 'B1' }, { id: 'B2' }] } }
+ */
+
+export const MAX_ENTITIES = 7;
+export const MAX_TEAM_SIZE = 4;
+/** Target head: 0 = no target, 1..7 = entity slots. */
+export const TARGET_NVEC = MAX_ENTITIES + 1;
+/** 8-head target-lock action: target, forward, strafe, attack, shield, jump, sprint, use. */
+export const ACTION_NVEC = [TARGET_NVEC, 3, 3, 2, 2, 2, 2, 3];
+export const DEFAULT_SIZES = Object.freeze({ A: 2, B: 2 });
+export const CONTROLLERS = Object.freeze(['learner', 'scripted', 'frozen']);
+export const LEARNER_ID = 'A1';
+
+const ENTITY_ID = /^([AB])([1-4])$/;
+
+function sizeEntries(letter, count) {
+  const n = Number(count);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_TEAM_SIZE) {
+    throw new Error(`team ${letter} size must be an integer in 1..${MAX_TEAM_SIZE}, got ${String(count)}`);
+  }
+  const entries = [];
+  for (let index = 1; index <= n; index += 1) {
+    entries.push({
+      id: `${letter}${index}`,
+      controller: letter === 'A' && index === 1 ? 'learner' : 'scripted',
+    });
+  }
+  return entries;
+}
+
+function explicitEntries(letter, team) {
+  if (!Array.isArray(team)) throw new Error(`team ${letter} must be an array`);
+  if (team.length < 1 || team.length > MAX_TEAM_SIZE) {
+    throw new Error(`team ${letter} must have 1..${MAX_TEAM_SIZE} bots, got ${team.length}`);
+  }
+  return team.map((raw) => {
+    const entry = typeof raw === 'string' ? { id: raw } : (raw ?? {});
+    const id = String(entry.id ?? '');
+    const match = ENTITY_ID.exec(id);
+    if (!match || match[1] !== letter) {
+      throw new Error(`invalid ${letter}-team bot id: ${JSON.stringify(entry.id)}`);
+    }
+    const controller = String(entry.controller ?? (letter === 'A' && id === LEARNER_ID ? 'learner' : 'scripted'));
+    if (!CONTROLLERS.includes(controller)) {
+      throw new Error(`unknown controller for ${id}: ${controller}`);
+    }
+    return { id, controller };
+  });
+}
+
+/**
+ * Build the canonical roster from reset options.
+ *
+ * @returns {{A: string[], B: string[], learner: string, controllers: Record<string,string>, sizes: {A:number,B:number}}}
+ */
+export function normalizeRoster(options = {}) {
+  let entries;
+  if (options.teams != null) {
+    if (typeof options.teams !== 'object') throw new Error('teams must be an object with A/B arrays');
+    entries = {
+      A: explicitEntries('A', options.teams.A),
+      B: explicitEntries('B', options.teams.B),
+    };
+  } else {
+    const sizes = options.sizes ?? DEFAULT_SIZES;
+    if (typeof sizes !== 'object') throw new Error('sizes must be an object like { A: 2, B: 2 }');
+    entries = {
+      A: sizeEntries('A', sizes.A ?? DEFAULT_SIZES.A),
+      B: sizeEntries('B', sizes.B ?? DEFAULT_SIZES.B),
+    };
+  }
+
+  const all = [...entries.A, ...entries.B];
+  const seen = new Set();
+  for (const { id } of all) {
+    if (seen.has(id)) throw new Error(`duplicate bot id: ${id}`);
+    seen.add(id);
+  }
+  if (entries.A[0]?.id !== LEARNER_ID) {
+    throw new Error(`team A must start with the learner ${LEARNER_ID}`);
+  }
+
+  const controllers = {};
+  for (const { id, controller } of all) {
+    if (controller === 'learner' && id !== LEARNER_ID) {
+      throw new Error(`only ${LEARNER_ID} may be the learner (got ${id})`);
+    }
+    controllers[id] = controller;
+  }
+  if (controllers[LEARNER_ID] === 'learner' && entries.B.some((entry) => entry.controller === 'learner')) {
+    throw new Error('the learner must be on team A');
+  }
+
+  return {
+    A: entries.A.map((entry) => entry.id),
+    B: entries.B.map((entry) => entry.id),
+    learner: LEARNER_ID,
+    controllers,
+    sizes: { A: entries.A.length, B: entries.B.length },
+  };
+}
+
+export function rosterBots(roster) {
+  return [...roster.A, ...roster.B];
+}
+
+export function teamOf(roster, id) {
+  if (roster.A.includes(id)) return 'A';
+  if (roster.B.includes(id)) return 'B';
+  throw new Error(`bot ${id} is not in the roster`);
+}
+
+export function enemiesOf(roster, id) {
+  return teamOf(roster, id) === 'A' ? [...roster.B] : [...roster.A];
+}
+
+export function alliesOf(roster, id) {
+  const team = teamOf(roster, id) === 'A' ? roster.A : roster.B;
+  return team.filter((name) => name !== id);
+}
+
+/**
+ * Fixed entity slots for one bot: enemies in roster order, then allies,
+ * truncated to ``MAX_ENTITIES`` (a 4v4 leaves at most six).
+ */
+export function slotsFor(roster, id) {
+  return [...enemiesOf(roster, id), ...alliesOf(roster, id)].slice(0, MAX_ENTITIES);
+}
+
+/** Target head index -> bot id (0 = no target). Out-of-range -> null. */
+export function targetNameForSlot(roster, id, slot) {
+  const index = Number(slot);
+  if (!Number.isInteger(index) || index <= 0 || index > MAX_ENTITIES) return null;
+  return slotsFor(roster, id)[index - 1] ?? null;
+}
+
+/** 1-based target slot of `name` in `id`'s slot list; 0 when not present. */
+export function slotForName(roster, id, name) {
+  const index = slotsFor(roster, id).indexOf(name);
+  return index < 0 ? 0 : index + 1;
+}
+
+export function isAllyOf(roster, id, other) {
+  return teamOf(roster, id) === teamOf(roster, other);
+}
+
+/**
+ * (MAX_ENTITIES + 1)-wide target mask: no-target is always legal; a slot is
+ * legal only when that bot is alive and is NOT an ally.  Padding is 0.
+ * `alive` maps bot id -> bool (ids missing from the map count as dead).
+ */
+export function targetMaskFor(roster, id, alive) {
+  const mask = new Array(TARGET_NVEC).fill(0);
+  mask[0] = 1;
+  const myTeam = teamOf(roster, id);
+  slotsFor(roster, id).forEach((name, index) => {
+    if (!alive?.[name]) return;
+    if (teamOf(roster, name) === myTeam) return;
+    mask[index + 1] = 1;
+  });
+  return mask;
+}
+
+export function teamWiped(roster, alive, team) {
+  return roster[team].every((name) => !alive?.[name]);
+}
+
+/**
+ * Dense team reward, same scale as the 2v2 target bridge:
+ * damage to enemies - 0.6 * team damage taken - 0.01, +10 win, -5 loss.
+ */
+export function teamReward({ damageEnemies = 0, damageSelf = 0, damageAlly = 0, won = false, lost = false } = {}) {
+  let reward = Number(damageEnemies) - 0.6 * (Number(damageSelf) + Number(damageAlly)) - 0.01;
+  if (won) reward += 10;
+  if (lost) reward -= 5;
+  return reward;
+}
+
+/**
+ * Arena spawn spots: team A on the -x side, team B on the +x side, spread
+ * evenly on z around the arena centre.
+ */
+export function spawnSpots(roster, { distance = 3.5, arenaX = 0, zSpacing = 1.5 } = {}) {
+  const spots = {};
+  for (const team of ['A', 'B']) {
+    const ids = roster[team];
+    const sign = team === 'A' ? -1 : 1;
+    ids.forEach((id, index) => {
+      spots[id] = {
+        team,
+        x: arenaX + sign * distance,
+        z: (index - (ids.length - 1) / 2) * zSpacing,
+      };
+    });
+  }
+  return spots;
+}
