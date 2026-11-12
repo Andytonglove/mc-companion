@@ -22,6 +22,7 @@ def main() -> int:
     p.add_argument("--batch-size", type=int, default=64)
     p.add_argument("--hidden", type=int, default=128)
     p.add_argument("--seed", type=int, default=7)
+    p.add_argument("--max-entities", type=int, default=4)
     a = p.parse_args()
     torch.manual_seed(a.seed)
     data = np.load(a.dataset)
@@ -39,7 +40,7 @@ def main() -> int:
         for start in range(0, len(indices), a.batch_size):
             batch = indices[start:start + a.batch_size]
             x = obs[batch]; y = acts[batch]
-            s, slot, team, types = obs_to_tokens(x)
+            s, slot, team, types = obs_to_tokens(x, a.max_entities)
             mask = masks_from_slot(slot)
             tmask = masks_from_slot(slot, target_only=True)
             if train: opt.zero_grad()
@@ -60,8 +61,8 @@ def main() -> int:
         if epoch % 10 == 0 or epoch == a.epochs - 1:
             print(f"epoch {epoch}/{a.epochs} train_loss={tr_loss:.4f} train_target={tr_acc:.3f} val_loss={va_loss:.4f} val_target={va_acc:.3f}", flush=True)
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
-    torch.save({"state_dict": model.state_dict(), "hidden": a.hidden, "max_entities": K_ENTITIES}, out / "entity_pointer_bc.pt")
-    (out / "metrics.json").write_text(json.dumps({"train_loss": tr_loss, "train_target_acc": tr_acc, "val_loss": va_loss, "val_target_acc": va_acc, "samples": n}, indent=2))
+    torch.save({"state_dict": model.state_dict(), "hidden": a.hidden, "max_entities": a.max_entities}, out / "entity_pointer_bc.pt")
+    (out / "metrics.json").write_text(json.dumps({"train_loss": tr_loss, "train_target_acc": tr_acc, "val_loss": va_loss, "val_target_acc": va_acc, "samples": n, "max_entities": a.max_entities}, indent=2))
     return 0
 
 

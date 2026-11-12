@@ -13,6 +13,7 @@ from torch import nn
 
 from mc_rl.entity_pointer import EntityPointerPolicy
 from mc_rl.nbot_target_env import NbotTargetEnv
+from mc_rl.nvn_target_env import NvnTargetEnv
 
 
 def compute_gae(rewards, values, dones, gamma=0.99, lam=0.95):
@@ -40,9 +41,15 @@ def main() -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--eval-episodes", type=int, default=10)
     p.add_argument("--eval-seed", type=int, default=200000)
+    p.add_argument("--nvn", action="store_true")
+    p.add_argument("--a-size", type=int, default=2)
+    p.add_argument("--b-size", type=int, default=3)
+    p.add_argument("--max-entities", type=int, default=4)
     a = p.parse_args()
     torch.manual_seed(a.seed); np.random.seed(a.seed)
-    env = NbotTargetEnv(port=a.port)
+    sizes = {"A": a.a_size, "B": a.b_size}
+    env = NvnTargetEnv(port=a.port, sizes=sizes) if a.nvn else NbotTargetEnv(port=a.port)
+    reset_kwargs = {"options": {"sizes": sizes}} if a.nvn else {}
     model = EntityPointerPolicy(hidden=128, heads=4)
     if a.init:
         ckpt = torch.load(a.init, map_location="cpu")
@@ -55,16 +62,16 @@ def main() -> int:
         obs, _ = env.reset(seed=a.seed + update)
         for _ in range(a.rollout):
             obs_t = torch.as_tensor(obs, dtype=torch.float32)
-            action, logp, value = model.act(obs_t)
+            action, logp, value = model.act(obs_t, max_entities=a.max_entities)
             nobs, reward, term, trunc, info = env.step(action.numpy())
             obs_buf.append(obs); act_buf.append(action.numpy()); logp_buf.append(float(logp)); rew_buf.append(float(reward)); done_buf.append(bool(term or trunc)); val_buf.append(float(value))
             total += 1
             obs = nobs
             if term or trunc:
-                obs, _ = env.reset(seed=a.seed + update + total)
+                obs, _ = env.reset(seed=a.seed + update + total, **reset_kwargs)
         # bootstrap value of the last obs
         with torch.no_grad():
-            last_value = float(model.forward_obs(torch.as_tensor(obs, dtype=torch.float32)).value.squeeze(-1))
+            last_value = float(model.forward_obs(torch.as_tensor(obs, dtype=torch.float32), max_entities=a.max_entities).value.squeeze(-1))
         adv, ret = compute_gae(np.asarray(rew_buf), np.asarray(val_buf + [last_value]), np.asarray(done_buf))
         adv_t = torch.as_tensor(adv, dtype=torch.float32); ret_t = torch.as_tensor(ret, dtype=torch.float32)
         obs_t = torch.as_tensor(np.asarray(obs_buf), dtype=torch.float32)
@@ -75,7 +82,7 @@ def main() -> int:
             perm = torch.randperm(n)
             for start in range(0, n, 64):
                 idx = perm[start:start+64]
-                logp, entropy, value = model.evaluate_obs_actions(obs_t[idx], act_t[idx])
+                logp, entropy, value = model.evaluate_obs_actions(obs_t[idx], act_t[idx], max_entities=a.max_entities)
                 ratio = torch.exp(logp - oldlogp_t[idx])
                 pg = -torch.min(ratio * adv_t[idx], torch.clamp(ratio, 1-a.clip, 1+a.clip) * adv_t[idx]).mean()
                 vf = nn.functional.mse_loss(value, ret_t[idx])
@@ -88,9 +95,9 @@ def main() -> int:
     # deterministic eval
     wins = 0; rows = []
     for i in range(a.eval_episodes):
-        obs, info = env.reset(seed=a.eval_seed + i); done=False; steps=0
+        obs, info = env.reset(seed=a.eval_seed + i, **reset_kwargs); done=False; steps=0
         while not done and steps < 240:
-            action, _, _ = model.act(torch.as_tensor(obs, dtype=torch.float32), deterministic=True)
+            action, _, _ = model.act(torch.as_tensor(obs, dtype=torch.float32), max_entities=a.max_entities, deterministic=True)
             obs, _, term, trunc, info = env.step(action.numpy()); done=term or trunc; steps += 1
         win = bool(info.get("won")); wins += int(win); rows.append({"win": win, "steps": steps, "teamHP": info.get("teamHP")})
     env.close()

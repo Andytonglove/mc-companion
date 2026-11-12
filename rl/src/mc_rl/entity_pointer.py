@@ -178,12 +178,12 @@ class EntityPointerPolicy(nn.Module):
             return action[0], logp[0], value[0]
         return action, logp, value
 
-    def evaluate_obs_actions(self, obs, actions):
+    def evaluate_obs_actions(self, obs, actions, max_entities: int = K_ENTITIES):
         """PPO helper: log-prob/entropy/value for a batch of 8-head actions."""
         actions = torch.as_tensor(actions, dtype=torch.long)
         if actions.ndim == 1:
             actions = actions.unsqueeze(0)
-        out = self.forward_obs(obs)
+        out = self.forward_obs(obs, max_entities=max_entities)
         target = actions[:, 0]
         logp = torch.distributions.Categorical(logits=out.target_logits).log_prob(target)
         entropy = torch.distributions.Categorical(logits=out.target_logits).entropy()

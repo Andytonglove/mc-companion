@@ -5,6 +5,7 @@ from pathlib import Path
 import torch
 from mc_rl.entity_pointer import EntityPointerPolicy
 from mc_rl.nbot_target_env import NbotTargetEnv
+from mc_rl.nvn_target_env import NvnTargetEnv
 
 def main() -> int:
     p=argparse.ArgumentParser()
@@ -13,16 +14,23 @@ def main() -> int:
     p.add_argument('--episodes',type=int,default=50)
     p.add_argument('--seed',type=int,default=210000)
     p.add_argument('--out',required=True)
+    p.add_argument('--nvn',action='store_true')
+    p.add_argument('--a-size',type=int,default=2)
+    p.add_argument('--b-size',type=int,default=3)
+    p.add_argument('--max-entities',type=int,default=4)
     a=p.parse_args()
     ckpt=torch.load(a.checkpoint,map_location='cpu')
     model=EntityPointerPolicy(hidden=ckpt.get('hidden',128),heads=4)
     model.load_state_dict(ckpt['state_dict'] if 'state_dict' in ckpt else ckpt); model.eval()
-    env=NbotTargetEnv(port=a.port); wins=0; rows=[]
+    sizes={'A':a.a_size,'B':a.b_size}
+    env=NvnTargetEnv(port=a.port,sizes=sizes) if a.nvn else NbotTargetEnv(port=a.port)
+    reset_kwargs={'options':{'sizes':sizes}} if a.nvn else {}
+    wins=0; rows=[]
     try:
         for i in range(a.episodes):
-            obs,info=env.reset(seed=a.seed+i); done=False; steps=0
+            obs,info=env.reset(seed=a.seed+i,**reset_kwargs); done=False; steps=0
             while not done and steps<240:
-                act,_,_=model.act(torch.as_tensor(obs,dtype=torch.float32),deterministic=True)
+                act,_,_=model.act(torch.as_tensor(obs,dtype=torch.float32),max_entities=a.max_entities,deterministic=True)
                 obs,_,term,trunc,info=env.step(act.numpy()); done=term or trunc; steps+=1
             win=bool(info.get('won')); wins+=int(win); rows.append({'win':win,'steps':steps,'teamHP':info.get('teamHP')})
     finally:
