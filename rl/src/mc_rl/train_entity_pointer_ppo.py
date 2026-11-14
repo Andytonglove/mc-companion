@@ -11,7 +11,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from mc_rl.entity_pointer import EntityPointerPolicy
+from mc_rl.entity_pointer import EntityPointerPolicy, RecurrentEntityPointerPolicy
 from mc_rl.nbot_target_env import NbotTargetEnv
 from mc_rl.nvn_target_env import NvnTargetEnv
 
@@ -46,6 +46,7 @@ def main() -> int:
     p.add_argument("--b-size", type=int, default=3)
     p.add_argument("--max-entities", type=int, default=4)
     p.add_argument("--b-hp", type=int, default=20)
+    p.add_argument("--recurrent", action="store_true")
     a = p.parse_args()
     torch.manual_seed(a.seed); np.random.seed(a.seed)
     sizes = {"A": a.a_size, "B": a.b_size}
@@ -53,7 +54,7 @@ def main() -> int:
     reset_kwargs = {"options": {"sizes": sizes}} if a.nvn else {}
     if a.nvn and a.b_hp < 20:
         reset_kwargs["options"]["healths"] = {f"B{i}": a.b_hp for i in range(1, a.b_size + 1)}
-    model = EntityPointerPolicy(hidden=128, heads=4)
+    model = (RecurrentEntityPointerPolicy if a.recurrent else EntityPointerPolicy)(hidden=128, heads=4)
     if a.init:
         ckpt = torch.load(a.init, map_location="cpu")
         model.load_state_dict(ckpt["state_dict"] if "state_dict" in ckpt else ckpt)
@@ -61,20 +62,28 @@ def main() -> int:
     opt = torch.optim.Adam(model.parameters(), lr=a.lr)
     total = 0; update = 0
     while total < a.steps:
-        obs_buf=[]; act_buf=[]; logp_buf=[]; rew_buf=[]; done_buf=[]; val_buf=[]
-        obs, _ = env.reset(seed=a.seed + update)
+        obs_buf=[]; act_buf=[]; logp_buf=[]; rew_buf=[]; done_buf=[]; val_buf=[]; hid_buf=[]
+        hidden = None
+        obs, _ = env.reset(seed=a.seed + update, **reset_kwargs)
         for _ in range(a.rollout):
             obs_t = torch.as_tensor(obs, dtype=torch.float32)
-            action, logp, value = model.act(obs_t, max_entities=a.max_entities)
+            if a.recurrent:
+                action, logp, value, hidden = model.act(obs_t, max_entities=a.max_entities, hidden=hidden)
+            else:
+                action, logp, value = model.act(obs_t, max_entities=a.max_entities)
             nobs, reward, term, trunc, info = env.step(action.numpy())
             obs_buf.append(obs); act_buf.append(action.numpy()); logp_buf.append(float(logp)); rew_buf.append(float(reward)); done_buf.append(bool(term or trunc)); val_buf.append(float(value))
+            if a.recurrent:
+                hid_buf.append((hidden[0].detach(), hidden[1].detach()))
             total += 1
             obs = nobs
             if term or trunc:
                 obs, _ = env.reset(seed=a.seed + update + total, **reset_kwargs)
+                hidden = None
         # bootstrap value of the last obs
         with torch.no_grad():
-            last_value = float(model.forward_obs(torch.as_tensor(obs, dtype=torch.float32), max_entities=a.max_entities).value.squeeze(-1))
+            last = model.forward_obs(torch.as_tensor(obs, dtype=torch.float32), max_entities=a.max_entities, hidden=hidden) if a.recurrent else model.forward_obs(torch.as_tensor(obs, dtype=torch.float32), max_entities=a.max_entities)
+            last_value = float(last.value.squeeze(-1))
         adv, ret = compute_gae(np.asarray(rew_buf), np.asarray(val_buf + [last_value]), np.asarray(done_buf))
         adv_t = torch.as_tensor(adv, dtype=torch.float32); ret_t = torch.as_tensor(ret, dtype=torch.float32)
         obs_t = torch.as_tensor(np.asarray(obs_buf), dtype=torch.float32)
@@ -85,7 +94,12 @@ def main() -> int:
             perm = torch.randperm(n)
             for start in range(0, n, 64):
                 idx = perm[start:start+64]
-                logp, entropy, value = model.evaluate_obs_actions(obs_t[idx], act_t[idx], max_entities=a.max_entities)
+                if a.recurrent:
+                    hb = (torch.stack([hid_buf[i][0][0] for i in idx]),
+                          torch.stack([hid_buf[i][1][0] for i in idx]))
+                    logp, entropy, value, _ = model.evaluate_obs_actions(obs_t[idx], act_t[idx], max_entities=a.max_entities, hidden=hb)
+                else:
+                    logp, entropy, value = model.evaluate_obs_actions(obs_t[idx], act_t[idx], max_entities=a.max_entities)
                 ratio = torch.exp(logp - oldlogp_t[idx])
                 pg = -torch.min(ratio * adv_t[idx], torch.clamp(ratio, 1-a.clip, 1+a.clip) * adv_t[idx]).mean()
                 vf = nn.functional.mse_loss(value, ret_t[idx])
@@ -98,9 +112,12 @@ def main() -> int:
     # deterministic eval
     wins = 0; rows = []
     for i in range(a.eval_episodes):
-        obs, info = env.reset(seed=a.eval_seed + i, **reset_kwargs); done=False; steps=0
+        obs, info = env.reset(seed=a.eval_seed + i, **reset_kwargs); done=False; steps=0; hidden=None
         while not done and steps < 240:
-            action, _, _ = model.act(torch.as_tensor(obs, dtype=torch.float32), max_entities=a.max_entities, deterministic=True)
+            if a.recurrent:
+                action, _, _, hidden = model.act(torch.as_tensor(obs, dtype=torch.float32), max_entities=a.max_entities, deterministic=True, hidden=hidden)
+            else:
+                action, _, _ = model.act(torch.as_tensor(obs, dtype=torch.float32), max_entities=a.max_entities, deterministic=True)
             obs, _, term, trunc, info = env.step(action.numpy()); done=term or trunc; steps += 1
         win = bool(info.get("won")); wins += int(win); rows.append({"win": win, "steps": steps, "teamHP": info.get("teamHP")})
     env.close()
