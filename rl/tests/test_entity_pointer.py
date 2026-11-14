@@ -69,3 +69,18 @@ def test_gradient_flows():
     loss = out.target_logits.sum() + out.value.sum() + sum(l.sum() for l in out.action_logits)
     loss.backward()
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in policy.parameters())
+
+
+def test_recurrent_pointer_shapes_and_memory():
+    from mc_rl.entity_pointer import RecurrentEntityPointerPolicy
+    torch.manual_seed(0)
+    policy = RecurrentEntityPointerPolicy(hidden=32, heads=4)
+    obs = torch.from_numpy(make_obs()).unsqueeze(0)
+    out1 = policy.forward_obs(obs)
+    out2 = policy.forward_obs(obs, hidden=out1.hidden)
+    assert out1.target_logits.shape == (1, K_ENTITIES + 1)
+    assert out1.hidden[0].shape == (1, 32)
+    assert not torch.allclose(out1.hidden[0], out2.hidden[0])
+    action, logp, value, hidden = policy.act(obs[0], hidden=out1.hidden)
+    assert action.shape == (8,)
+    assert hidden[0].shape == (1, 32)

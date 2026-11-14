@@ -192,3 +192,86 @@ class EntityPointerPolicy(nn.Module):
             logp = logp + dist.log_prob(actions[:, i + 1])
             entropy = entropy + dist.entropy()
         return logp, entropy, out.value.squeeze(-1)
+
+
+@dataclass
+class RecurrentPointerOutput:
+    target_logits: torch.Tensor
+    action_logits: list[torch.Tensor]
+    value: torch.Tensor
+    embedding: torch.Tensor
+    entity_tokens: torch.Tensor
+    hidden: tuple[torch.Tensor, torch.Tensor]
+
+
+class RecurrentEntityPointerPolicy(nn.Module):
+    """Entity attention + pointer + LSTM temporal memory.
+
+    Keeps the variable-N entity token encoder and pointer target head from the
+    feedforward model, then adds a one-layer LSTM cell between the pooled
+    embedding and the action/critic heads.  This is the pointer counterpart of
+    the earlier RecurrentPPO/MlpLstmPolicy models.
+    """
+
+    def __init__(self, hidden: int = 128, heads: int = 4, dropout: float = 0.0):
+        super().__init__()
+        self.hidden = hidden
+        self.encoder = EntityAttentionEncoder(hidden=hidden, heads=heads, dropout=dropout)
+        self.rnn = nn.LSTMCell(hidden, hidden)
+        self.target = PointerTargetHead(hidden)
+        self.action_heads = nn.ModuleList([nn.Linear(hidden, n) for n in NON_TARGET_NVEC])
+        self.critic = nn.Sequential(nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, 1))
+
+    def zero_hidden(self, batch: int = 1, device=None):
+        device = device or next(self.parameters()).device
+        return (torch.zeros(batch, self.hidden, device=device),
+                torch.zeros(batch, self.hidden, device=device))
+
+    def forward(self, self_vec, slot, team, types, entity_mask=None, target_mask=None, hidden=None):
+        if self_vec.ndim == 1:
+            self_vec, slot, team, types = (t.unsqueeze(0) for t in (self_vec, slot, team, types))
+        b = slot.shape[0]
+        if hidden is None:
+            hidden = self.zero_hidden(b, slot.device)
+        emb, tokens = self.encoder(self_vec, slot, team, types, entity_mask)
+        h, c = self.rnn(emb, hidden)
+        hidden = (h, c)
+        target_logits = self.target(h, tokens, target_mask)
+        action_logits = [head(h) for head in self.action_heads]
+        return RecurrentPointerOutput(target_logits, action_logits, self.critic(h), h, tokens, hidden)
+
+    def forward_obs(self, obs, max_entities: int = K_ENTITIES, hidden=None):
+        self_vec, slot, team, types = obs_to_tokens(obs, max_entities)
+        entity_mask = masks_from_slot(slot)
+        target_mask = masks_from_slot(slot, target_only=True)
+        return self(self_vec, slot, team, types, entity_mask, target_mask, hidden)
+
+    @torch.no_grad()
+    def act(self, obs, max_entities: int = K_ENTITIES, deterministic: bool = False, hidden=None):
+        single = torch.as_tensor(obs).ndim == 1
+        out = self.forward_obs(obs, max_entities, hidden)
+        target = torch.argmax(out.target_logits, -1) if deterministic else torch.distributions.Categorical(logits=out.target_logits).sample()
+        acts = [torch.argmax(l, -1) if deterministic else torch.distributions.Categorical(logits=l).sample() for l in out.action_logits]
+        action = torch.stack([target] + acts, dim=-1)
+        logp = torch.distributions.Categorical(logits=out.target_logits).log_prob(target)
+        for l, a in zip(out.action_logits, acts):
+            logp = logp + torch.distributions.Categorical(logits=l).log_prob(a)
+        value = out.value.squeeze(-1)
+        hidden = out.hidden
+        if single:
+            return action[0], logp[0], value[0], (hidden[0][0:1].detach(), hidden[1][0:1].detach())
+        return action, logp, value, (hidden[0].detach(), hidden[1].detach())
+
+    def evaluate_obs_actions(self, obs, actions, max_entities: int = K_ENTITIES, hidden=None):
+        actions = torch.as_tensor(actions, dtype=torch.long)
+        if actions.ndim == 1:
+            actions = actions.unsqueeze(0)
+        out = self.forward_obs(obs, max_entities, hidden)
+        target = actions[:, 0]
+        logp = torch.distributions.Categorical(logits=out.target_logits).log_prob(target)
+        entropy = torch.distributions.Categorical(logits=out.target_logits).entropy()
+        for i, logits in enumerate(out.action_logits):
+            dist = torch.distributions.Categorical(logits=logits)
+            logp = logp + dist.log_prob(actions[:, i + 1])
+            entropy = entropy + dist.entropy()
+        return logp, entropy, out.value.squeeze(-1), out.hidden
