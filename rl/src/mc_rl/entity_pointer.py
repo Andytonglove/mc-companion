@@ -275,3 +275,80 @@ class RecurrentEntityPointerPolicy(nn.Module):
             logp = logp + dist.log_prob(actions[:, i + 1])
             entropy = entropy + dist.entropy()
         return logp, entropy, out.value.squeeze(-1), out.hidden
+
+
+class FlatRecurrentPointerPolicy(nn.Module):
+    """Control model: flattened 334 obs -> MLP -> LSTM -> 5-way target + 7 heads.
+
+    This is the 63%-style architecture, exposed with the same act/evaluate
+    interface as the entity-pointer policies so the same custom BC/PPO code can
+    train it.  It exists to isolate "custom training" from "attention/pointer".
+    """
+
+    TARGET_N = 5
+
+    def __init__(self, hidden: int = 128, heads: int = 4, obs_size: int = 334):
+        super().__init__()
+        self.hidden = hidden
+        self.obs_size = obs_size
+        self.mlp = nn.Sequential(
+            nn.Linear(obs_size, hidden), nn.GELU(),
+            nn.Linear(hidden, hidden), nn.GELU(),
+        )
+        self.rnn = nn.LSTMCell(hidden, hidden)
+        self.target = nn.Linear(hidden, self.TARGET_N)
+        self.action_heads = nn.ModuleList([nn.Linear(hidden, n) for n in NON_TARGET_NVEC])
+        self.critic = nn.Sequential(nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, 1))
+
+    def zero_hidden(self, batch: int = 1, device=None):
+        device = device or next(self.parameters()).device
+        return (torch.zeros(batch, self.hidden, device=device),
+                torch.zeros(batch, self.hidden, device=device))
+
+    def forward_obs(self, obs, max_entities: int = K_ENTITIES, hidden=None):
+        x = torch.as_tensor(obs, dtype=torch.float32)
+        single = x.ndim == 1
+        if single:
+            x = x.unsqueeze(0)
+        if x.shape[-1] != self.obs_size:
+            raise ValueError(f"flat policy expects {self.obs_size}, got {x.shape[-1]}")
+        if hidden is None:
+            hidden = self.zero_hidden(x.shape[0], x.device)
+        emb = self.mlp(x)
+        h, c = self.rnn(emb, hidden)
+        hidden = (h, c)
+        target_logits = self.target(h)
+        action_logits = [head(h) for head in self.action_heads]
+        tokens = torch.zeros(x.shape[0], 0, self.hidden, device=x.device)
+        # reuse RecurrentPointerOutput shape contract
+        return RecurrentPointerOutput(target_logits, action_logits, self.critic(h), h, tokens, hidden)
+
+    @torch.no_grad()
+    def act(self, obs, max_entities: int = K_ENTITIES, deterministic: bool = False, hidden=None):
+        single = torch.as_tensor(obs).ndim == 1
+        out = self.forward_obs(obs, max_entities, hidden)
+        target = torch.argmax(out.target_logits, -1) if deterministic else torch.distributions.Categorical(logits=out.target_logits).sample()
+        acts = [torch.argmax(l, -1) if deterministic else torch.distributions.Categorical(logits=l).sample() for l in out.action_logits]
+        action = torch.stack([target] + acts, dim=-1)
+        logp = torch.distributions.Categorical(logits=out.target_logits).log_prob(target)
+        for l, a in zip(out.action_logits, acts):
+            logp = logp + torch.distributions.Categorical(logits=l).log_prob(a)
+        value = out.value.squeeze(-1)
+        hidden = out.hidden
+        if single:
+            return action[0], logp[0], value[0], (hidden[0][0:1].detach(), hidden[1][0:1].detach())
+        return action, logp, value, (hidden[0].detach(), hidden[1].detach())
+
+    def evaluate_obs_actions(self, obs, actions, max_entities: int = K_ENTITIES, hidden=None):
+        actions = torch.as_tensor(actions, dtype=torch.long)
+        if actions.ndim == 1:
+            actions = actions.unsqueeze(0)
+        out = self.forward_obs(obs, max_entities, hidden)
+        target = actions[:, 0]
+        logp = torch.distributions.Categorical(logits=out.target_logits).log_prob(target)
+        entropy = torch.distributions.Categorical(logits=out.target_logits).entropy()
+        for i, logits in enumerate(out.action_logits):
+            dist = torch.distributions.Categorical(logits=logits)
+            logp = logp + dist.log_prob(actions[:, i + 1])
+            entropy = entropy + dist.entropy()
+        return logp, entropy, out.value.squeeze(-1), out.hidden

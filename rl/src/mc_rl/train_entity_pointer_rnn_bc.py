@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch import nn
-from mc_rl.entity_pointer import RecurrentEntityPointerPolicy
+from mc_rl.entity_pointer import RecurrentEntityPointerPolicy, FlatRecurrentPointerPolicy
 
 def main() -> int:
     p=argparse.ArgumentParser()
@@ -18,6 +18,7 @@ def main() -> int:
     p.add_argument('--attack-weight',type=float,default=2.0)
     p.add_argument('--seed',type=int,default=12)
     p.add_argument('--truncate',type=int,default=16)
+    p.add_argument('--flat',action='store_true')
     a=p.parse_args()
     torch.manual_seed(a.seed); np.random.seed(a.seed)
     d=np.load(a.dataset); obs=torch.as_tensor(d['observations'],dtype=torch.float32)
@@ -25,12 +26,13 @@ def main() -> int:
     episodes=[np.where(ep_ids==e)[0] for e in np.unique(ep_ids)]
     rng=np.random.default_rng(a.seed); rng.shuffle(episodes)
     split=max(1,int(len(episodes)*0.8)); train_eps=episodes[:split]; val_eps=episodes[split:]
-    model=RecurrentEntityPointerPolicy(hidden=a.hidden,heads=4)
+    cls=FlatRecurrentPointerPolicy if a.flat else RecurrentEntityPointerPolicy
+    model=cls(hidden=a.hidden,heads=4)
     opt=torch.optim.Adam(model.parameters(),lr=3e-4); ce=nn.CrossEntropyLoss()
     def run(eps, train):
         total=0.0; n=0; correct=0; hc=[0]*8
         for ep in eps:
-            hidden=None; loss_ep=torch.zeros(())
+            hidden=None; loss_seg=torch.zeros(())
             for t,idx in enumerate(ep):
                 x=obs[idx].unsqueeze(0); y=acts[idx]
                 out=model.forward_obs(x,a.max_entities,hidden)
@@ -39,10 +41,19 @@ def main() -> int:
                     w=a.forward_weight if i==0 else (a.attack_weight if i==3 else 1.0)
                     loss=loss+w*ce(logits,y[i+1:i+2])
                 if train:
-                    (loss/ max(len(ep),1)).backward()
-                    if (t+1)%a.truncate==0 or t==len(ep)-1:
+                    # Keep the graph across the segment so the LSTM gets real
+                    # BPTT; only detach at the truncation boundary.
+                    loss_seg = loss_seg + loss
+                    boundary = (t+1) % a.truncate == 0 or t == len(ep)-1
+                    if boundary:
+                        (loss_seg / max(len(ep),1)).backward()
                         nn.utils.clip_grad_norm_(model.parameters(),0.5); opt.step(); opt.zero_grad()
-                hidden=(out.hidden[0].detach(),out.hidden[1].detach())
+                        loss_seg = torch.zeros(())
+                        hidden=(out.hidden[0].detach(),out.hidden[1].detach())
+                    else:
+                        hidden=out.hidden
+                else:
+                    hidden=out.hidden
                 total+=float(loss); n+=1
                 correct+=int((out.target_logits.argmax(-1)==y[0]).sum())
                 hc[0]+=int((out.target_logits.argmax(-1)==y[0]).sum())
