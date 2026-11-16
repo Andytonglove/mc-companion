@@ -1,0 +1,170 @@
+# 通用 NvN 长期 TODO / 实验路线（2026-11-16）
+
+> 本文是长期执行清单。之后按阶段推进；不得跳过 gate。  
+> 任何阶段结果都必须写回本文（状态、命令、产物、50/100 种子数字）。  
+> 遇到问题先核对本文的 gate 和已知约束，再决定是否改路线。
+
+## 0. 当前事实（基线）
+
+| 项目 | 结果 | 产物 |
+|---|---:|---|
+| 2v2 flat + LSTM（63% 模型） | 189/300（63%） | `rl/runs/nbot-2v2-low-lr/policy.zip` |
+| 2v2 SB3 BC（同数据，无 PPO） | 30/50（60%） | `rl/runs/nbot-2v2-rnn/controlA/rnn_bc.zip` |
+| 2v2 自定义 flat BC（无 BPTT） | 9/50（18%） | `rl/runs/nbot-2v2-rnn/controlC/rnn_bc.pt` |
+| 2v2 自定义 flat BC（BPTT） | 20/50（40%） | `rl/runs/nbot-2v2-rnn/controlC-bptt/rnn_bc.pt` |
+| 2v2 pointer（BPTT） | 13/50（26%） | `rl/runs/nbot-2v2-rnn/pointer-bptt/rnn_bc.pt` |
+| 1v2 B=12 RNN BC（旧 BC，无 BPTT） | 21/50（42%） | `rl/runs/nvn-1v2-b12-rnn-bc/rnn_bc.pt` |
+| 2v3 B=12 BC / PPO | 49/50、50/50 | `rl/runs/nvn-2v3-b12-*` |
+| 1v2 满血 teacher | 0/10 | — |
+| 2v3 满血 teacher | 0/10 | — |
+
+结论：
+
+- 2v2 固定 4 槽：flat + LSTM 最好；attention/pointer 反而掉点。
+- 自定义 recurrent BC 必须真 BPTT；不能每步 detach hidden。
+- 满血 1v2/2v3 是场景失衡，不是模型容量；B=12 是课程档位。
+
+## 1. 总原则
+
+1. 所有结论至少 **50 种子**；最终阶段用 **100 种子**。
+2. 先过 gate 再扩规模；不允许“牺牲 2v2 换 N”。
+3. 2v2 63% 模型是 **anchor/teacher/opponent**，不是最终 NvN 模型。
+4. 通用 NvN 第一版用 **变长 flat + mask + LSTM**，不先上 attention/pointer。
+5. 只有 4v4+ 或真正任意 N 才考虑 attention/pointer。
+6. 每个实验必须记录：配置、种子、命令、产物、结果、失败原因。
+7. 遇到失败，先查：teacher 同条件胜率、数据量、BPTT/训练实现、评估种子数。
+
+## 2. 阶段与 TODO
+
+### Phase 0：冻结基线（TODO）
+
+- [ ] 确认 `rl/runs/nbot-2v2-low-lr/policy.zip` 为 2v2 anchor。
+- [ ] 固定 2v2 评估脚本与种子集合（50/100）。
+- [ ] 把 anchor 作为 teacher/opponent 的加载路径写进实验配置。
+- [ ] 不再用当前 pointer 替换 2v2 anchor。
+
+**Gate 0**：anchor 在固定 50 种子上 ≥60%。
+
+### Phase 1：Variable Flat LSTM（TODO）
+
+目标：1v1..4v4 共用策略，最大 7 槽，先保住 2v2。
+
+- [ ] 实现 `VariableFlatLSTM`：
+  - 输入 577 = 7 + 7×23 + 3 + 7×58；
+  - target = 8（0=no target，1..7=slot）；
+  - 其余 7 个动作头不变；
+  - 无效槽/队友 mask；
+  - LSTM 128，MLP 128×2。
+- [ ] 先只训练 2v2（4 槽有效，其余 mask）。
+- [ ] 评估 2v2 50 种子。
+- [ ] 与 anchor 63% 对比。
+
+**Gate 1**：2v2 ≥60/100（或 50 种子 ≥30/50）。  
+未过 gate：不进入 Phase 2，先修训练/结构。
+
+### Phase 2：混合 NvN 训练（TODO）
+
+目标：一个共享策略覆盖 1v1、1v2 B12、2v2、2v3 B12。
+
+- [ ] 数据混合：
+  - 1v1 teacher demos；
+  - 1v2 B=12 teacher demos；
+  - 2v2 teacher demos；
+  - 2v3 B=12 teacher demos。
+- [ ] obs 加队伍规模/角色/是否有队友 embedding。
+- [ ] BC 冷启动（真 BPTT）。
+- [ ] 低 lr PPO（lr 1e-5/3e-5，512–2048 步）。
+- [ ] 每配置 50 种子矩阵：
+  - 1v1；
+  - 1v2 B=12；
+  - 2v2；
+  - 2v3 B=12。
+
+**Gate 2**：
+
+- 2v2 ≥60%（不能为 N 牺牲 2v2）；
+- 1v1 ≥80%；
+- 1v2 B=12 ≥40%；
+- 2v3 B=12 ≥70%。
+
+任一不达标：先分析该配置 teacher/数据/训练，不扩 3v3。
+
+### Phase 3：League / 对手池（TODO）
+
+目标：突破单一 teacher 上限，接近 AlphaStar 的 league 思路（小规模）。
+
+- [ ] 对手池：
+  - scripted teacher；
+  - 2v2 anchor 63%；
+  - 历史 checkpoint；
+  - 当前 main。
+- [ ] main exploiter：专打当前 main。
+- [ ] league exploiter：打历史 checkpoint。
+- [ ] PFSP：按胜率采样对手。
+- [ ] 每轮 50 种子评估，保存 best。
+- [ ] 固定 held-out 对手池。
+
+**Gate 3**：2v2 对 held-out pool ≥65/100，且 1v2/2v3 不退化。
+
+### Phase 4：3v3 / 4v4（TODO）
+
+目标：扩到 5/7 槽。
+
+- [ ] 3v3：5 槽（3 敌人 + 2 队友）；
+- [ ] 4v4：7 槽（4 敌人 + 3 队友）；
+- [ ] 先做 teacher 基线：
+  - teacher ≥8/10 才训练；
+  - 否则先改队伍/资源/出生点。
+- [ ] 2v3/3v3 共用策略；
+- [ ] 每配置 50–100 种子。
+
+**Gate 4**：3v3 teacher ≥8/10；否则不训练 3v3。
+
+### Phase 5：Attention + Pointer（TODO，可选）
+
+只在以下条件满足时做：
+
+- 4v4 已稳定；或
+- 需要 5v5+；或
+- 变长 flat 到瓶颈。
+
+- [ ] entity token encoder；
+- [ ] transformer/attention；
+- [ ] pointer target；
+- [ ] 动作头 concat slot 特征，不只 pooled；
+- [ ] 真 BPTT；
+- [ ] 与 Phase 1/2 的 flat 模型同数据对比；
+- [ ] 50/100 种子。
+
+**Gate 5**：pointer 在 2v2 不低于 flat -5 点；否则 pointer 只用于大 N，不替换 small N。
+
+## 3. 明确不做
+
+- [ ] 不对固定 4 槽 2v2 继续堆 attention/pointer。
+- [ ] 不做每步 detach hidden 的 recurrent BC。
+- [ ] 不用 20 局结论。
+- [ ] 不跳过 2v2 gate 直接 3v3/4v4。
+- [ ] 不把满血 1v2/2v3 的 0 胜归因于模型容量（先测 teacher）。
+- [ ] 不删除 63% anchor。
+
+## 4. 实验记录模板
+
+每次实验追加到本文末尾：
+
+```text
+日期：
+阶段：
+配置：
+种子：
+命令：
+产物：
+结果：
+gate 是否通过：
+失败原因/下一步：
+```
+
+## 5. 当前下一步
+
+**Phase 1.0：实现 VariableFlatLSTM（577 obs / 7 槽 / target 8），先做 2v2 gate。**
+
+在 gate 通过前，不做 3v3/4v4/league。
