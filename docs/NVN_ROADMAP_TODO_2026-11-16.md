@@ -199,3 +199,14 @@ Gate：FAIL（1v2 < 40%）
 下一步：Gate 2-fix：1v2-only 复现 + 平衡采样 + config embedding
 禁止：进入 Phase 3
 ```
+
+
+### 2026-11-17 · Phase 2-fix（仍 FAIL）
+
+```text
+1v2-only：0/20
+1v2 merged：9/50（18%）
+结论：不是单纯混合干扰；flat 577 在 1v2 不行
+Gate：仍 FAIL；不进入 Phase 3
+下一步：1v2 adapter/expert 或 pointer 专用 1v2；DAgger 100+
+```
