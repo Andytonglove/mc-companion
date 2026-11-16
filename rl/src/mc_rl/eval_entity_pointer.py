@@ -29,7 +29,7 @@ def main() -> int:
         cls=RecurrentEntityPointerPolicy
     else:
         cls=EntityPointerPolicy
-    model=cls(hidden=ckpt.get('hidden',128),heads=4)
+    model=cls(hidden=ckpt.get('hidden',128),heads=4,obs_size=ckpt.get('obs_size',334),target_n=ckpt.get('target_n',5)) if a.flat else cls(hidden=ckpt.get('hidden',128),heads=4)
     model.load_state_dict(ckpt['state_dict'] if 'state_dict' in ckpt else ckpt); model.eval()
     sizes={'A':a.a_size,'B':a.b_size}
     env=NvnTargetEnv(port=a.port,sizes=sizes) if a.nvn else NbotTargetEnv(port=a.port)

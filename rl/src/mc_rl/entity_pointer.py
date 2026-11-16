@@ -285,18 +285,17 @@ class FlatRecurrentPointerPolicy(nn.Module):
     train it.  It exists to isolate "custom training" from "attention/pointer".
     """
 
-    TARGET_N = 5
-
-    def __init__(self, hidden: int = 128, heads: int = 4, obs_size: int = 334):
+    def __init__(self, hidden: int = 128, heads: int = 4, obs_size: int = 334, target_n: int = 5):
         super().__init__()
         self.hidden = hidden
         self.obs_size = obs_size
+        self.target_n = target_n
         self.mlp = nn.Sequential(
             nn.Linear(obs_size, hidden), nn.GELU(),
             nn.Linear(hidden, hidden), nn.GELU(),
         )
         self.rnn = nn.LSTMCell(hidden, hidden)
-        self.target = nn.Linear(hidden, self.TARGET_N)
+        self.target = nn.Linear(hidden, self.target_n)
         self.action_heads = nn.ModuleList([nn.Linear(hidden, n) for n in NON_TARGET_NVEC])
         self.critic = nn.Sequential(nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, 1))
 

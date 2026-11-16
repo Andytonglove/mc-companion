@@ -84,3 +84,13 @@ def test_recurrent_pointer_shapes_and_memory():
     action, logp, value, hidden = policy.act(obs[0], hidden=out1.hidden)
     assert action.shape == (8,)
     assert hidden[0].shape == (1, 32)
+
+
+def test_flat_recurrent_577_target8():
+    from mc_rl.entity_pointer import FlatRecurrentPointerPolicy
+    policy = FlatRecurrentPointerPolicy(hidden=32, heads=4, obs_size=577, target_n=8)
+    obs = torch.zeros(577)
+    action, logp, value, hidden = policy.act(obs, max_entities=7)
+    assert action.shape == (8,)
+    assert int(action[0]) < 8
+    assert hidden[0].shape == (1, 32)

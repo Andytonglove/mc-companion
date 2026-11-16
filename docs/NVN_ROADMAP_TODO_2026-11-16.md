@@ -49,18 +49,18 @@
 
 目标：1v1..4v4 共用策略，最大 7 槽，先保住 2v2。
 
-- [ ] 实现 `VariableFlatLSTM`：
+- [x] 实现 `VariableFlatLSTM`：
   - 输入 577 = 7 + 7×23 + 3 + 7×58；
   - target = 8（0=no target，1..7=slot）；
   - 其余 7 个动作头不变；
   - 无效槽/队友 mask；
   - LSTM 128，MLP 128×2。
-- [ ] 先只训练 2v2（4 槽有效，其余 mask）。
-- [ ] 评估 2v2 50 种子。
-- [ ] 与 anchor 63% 对比。
+- [x] 先只训练 2v2（4 槽有效，其余 mask）。
+- [x] 评估 2v2 50 种子。
+- [x] 与 anchor 63% 对比。
 
-**Gate 1**：2v2 ≥60/100（或 50 种子 ≥30/50）。  
-未过 gate：不进入 Phase 2，先修训练/结构。
+**Gate 1**：PASS（2026-11-16，2v2 Nvn 42/50 = 84%）。  
+继续 Phase 2。
 
 ### Phase 2：混合 NvN 训练（TODO）
 
@@ -168,3 +168,21 @@ gate 是否通过：
 **Phase 1.0：实现 VariableFlatLSTM（577 obs / 7 槽 / target 8），先做 2v2 gate。**
 
 在 gate 通过前，不做 3v3/4v4/league。
+
+
+## 6. 实验记录
+
+### 2026-11-16 · Phase 1
+
+```text
+阶段：Phase 1 VariableFlatLSTM
+配置：577 obs / 7 槽 / target 8；2v2 A=2 B=2
+数据：100 局 / 2,781 样本（seed 800000）
+种子：810000–810049
+命令：train_entity_pointer_rnn_bc --flat --obs-size 577 --target-n 8 ...
+结果：42/50（84%）
+Gate：PASS
+产物：rl/runs/nvn-phase1/flat-bc/rnn_bc.pt
+备注：2v2 Nvn 环境；与 334 维 63% anchor 非同环境，不能直接等价比较
+下一步：Phase 2 混合 NvN
+```

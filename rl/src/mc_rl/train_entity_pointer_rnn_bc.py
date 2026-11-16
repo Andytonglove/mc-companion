@@ -19,6 +19,8 @@ def main() -> int:
     p.add_argument('--seed',type=int,default=12)
     p.add_argument('--truncate',type=int,default=16)
     p.add_argument('--flat',action='store_true')
+    p.add_argument('--target-n',type=int,default=5)
+    p.add_argument('--obs-size',type=int,default=334)
     a=p.parse_args()
     torch.manual_seed(a.seed); np.random.seed(a.seed)
     d=np.load(a.dataset); obs=torch.as_tensor(d['observations'],dtype=torch.float32)
@@ -27,7 +29,7 @@ def main() -> int:
     rng=np.random.default_rng(a.seed); rng.shuffle(episodes)
     split=max(1,int(len(episodes)*0.8)); train_eps=episodes[:split]; val_eps=episodes[split:]
     cls=FlatRecurrentPointerPolicy if a.flat else RecurrentEntityPointerPolicy
-    model=cls(hidden=a.hidden,heads=4)
+    model=cls(hidden=a.hidden,heads=4,obs_size=a.obs_size,target_n=a.target_n) if a.flat else cls(hidden=a.hidden,heads=4)
     opt=torch.optim.Adam(model.parameters(),lr=3e-4); ce=nn.CrossEntropyLoss()
     def run(eps, train):
         total=0.0; n=0; correct=0; hc=[0]*8
@@ -65,7 +67,7 @@ def main() -> int:
         if epoch%10==0 or epoch==a.epochs-1:
             print(f"epoch {epoch}/{a.epochs} train={tr[0]:.3f} target={tr[1]:.3f} val={va[0]:.3f} target={va[1]:.3f} forward={va[2][1]:.3f} attack={va[2][4]:.3f}",flush=True)
     out=Path(a.out); out.mkdir(parents=True,exist_ok=True)
-    torch.save({'state_dict':model.state_dict(),'hidden':a.hidden,'max_entities':a.max_entities},out/'rnn_bc.pt')
+    torch.save({'state_dict':model.state_dict(),'hidden':a.hidden,'max_entities':a.max_entities,'obs_size':a.obs_size,'target_n':a.target_n},out/'rnn_bc.pt')
     (out/'metrics.json').write_text(json.dumps({'train_target':tr[1],'val_target':va[1],'val_forward':va[2][1],'val_attack':va[2][4],'episodes':len(episodes)},indent=2))
     return 0
 
