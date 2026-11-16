@@ -186,3 +186,16 @@ Gate：PASS
 备注：2v2 Nvn 环境；与 334 维 63% anchor 非同环境，不能直接等价比较
 下一步：Phase 2 混合 NvN
 ```
+
+
+### 2026-11-16 · Phase 2（Gate FAIL）
+
+```text
+阶段：Phase 2 混合 NvN
+配置：1v1 50局 / 1v2B12 50局 / 2v2 100局 / 2v3B12 20局 = 5593样本
+种子：830000（1v1）、831000（1v2）、832000（2v2）
+结果：1v1 50/50；1v2B12 0/50；2v2 39/50；2v3 未完成
+Gate：FAIL（1v2 < 40%）
+下一步：Gate 2-fix：1v2-only 复现 + 平衡采样 + config embedding
+禁止：进入 Phase 3
+```
