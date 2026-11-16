@@ -42,3 +42,36 @@ Gate 2 失败是 1v2 0/50。先验证：是混合干扰，还是 1v2 数据/flat
 - `rl/runs/nvn-phase2/1v2-only-bc/`：0/20
 - `rl/runs/nvn-phase2/1v2-merged/bc/`：9/50
 - 旧 entity-pointer 1v2：21/50（42%，旧口径）
+
+## C. 1v2 pointer（真 BPTT）
+
+- 数据：1v2 合并 5,234 样本 / 220 局；
+- entity attention + LSTM + pointer，真 BPTT；
+- val target 98.6 / forward 98.0；
+- 20 种子：6/20；
+- 追加 30 种子：12/30；
+- **合计 50 种子：18/50（36%）**。
+
+## D. 1v2 pointer + DAgger 100
+
+- 起点 C（36%）；
+- DAgger 100 局 / 2,400 样本；
+- 合并 7,634 样本 / 320 局；
+- val target 98.9 / forward 97.7；
+- 20 种子：10/20；
+- 追加 30 种子：14/30；
+- **合计 50 种子：24/50（48%）**。
+
+## 更新结论
+
+1. **1v2 不是完全学不会**：1v2 专用 pointer + DAgger 达到 **48/50**。
+2. flat 577 在 1v2 只有 18%，说明 1v2 需要 **pointer 的 target 结构**（或专用 expert）。
+3. 但“单一共享模型”还没达成：
+   - 1v1 flat 100%；
+   - 2v2 flat 78%；
+   - 1v2 需要 pointer expert 48%；
+   - 混合 flat 的 1v2 是 0%。
+4. Phase 2 的 **单模型 Gate** 仍未通过；1v2 专用 expert 已通过单配置 gate。
+5. 下一步必须在两种路线中选一：
+   - **A. config-conditioned mixture**：flat（1v1/2v2）+ pointer（1v2）路由；
+   - **B. 单一 pointer 共享模型**：用 pointer 同时覆盖 1v1/2v2/1v2，需要把 2v2 从 26% 拉起来。

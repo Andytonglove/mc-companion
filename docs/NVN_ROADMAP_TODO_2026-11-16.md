@@ -210,3 +210,13 @@ Gate：FAIL（1v2 < 40%）
 Gate：仍 FAIL；不进入 Phase 3
 下一步：1v2 adapter/expert 或 pointer 专用 1v2；DAgger 100+
 ```
+
+
+### 2026-11-17 · 1v2 专用 pointer 突破
+
+```text
+1v2 pointer（BPTT）：18/50（36%）
+1v2 pointer + DAgger100：24/50（48%）
+结论：1v2 可由专用 pointer 解决；单共享模型仍未过 Gate2
+下一步：A config-conditioned mixture 或 B 单一 pointer 共享
+```
