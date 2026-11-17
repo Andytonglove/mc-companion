@@ -98,6 +98,7 @@ let recentDealt = 0;
 let stepCount = 0;
 let maxSteps = BASE_MAX_STEPS;
 let selectedTargetName = null;
+let bBehavior = 'standard';
 let lastPhysicsAt = Date.now();
 
 for (const key of ALL_BOTS) {
@@ -513,12 +514,28 @@ async function deactivate(key) {
   await rcon(`tp ${NAME[key]} ${ARENA_X + 10} ${SPAWN_Y} ${-10}`);
 }
 
-async function applyLoadout(key) {
+async function applyLoadout(key, options = {}) {
   const name = NAME[key];
+  // B-team gear is the curriculum knob; A team keeps the standard kit.
+  const gear = (teamOf(roster, key) === 'B' ? (options.bGear ?? 'default') : 'default');
+  const presets = {
+    none:    { sword: 'wooden_sword',  shield: false, armor: null },
+    leather: { sword: 'stone_sword',   shield: true,  armor: 'leather' },
+    default: { sword: 'iron_sword',    shield: true,  armor: null },
+    iron:    { sword: 'iron_sword',    shield: true,  armor: 'iron' },
+    diamond: { sword: 'diamond_sword', shield: true,  armor: 'diamond' },
+  };
+  const kit = presets[gear] ?? presets.default;
   await rcon(`gamemode survival ${name}`);
   await rcon(`clear ${name}`);
-  await rcon(`give ${name} minecraft:iron_sword 1`);
-  await rcon(`item replace entity ${name} weapon.offhand with minecraft:shield 1`);
+  await rcon(`give ${name} minecraft:${kit.sword} 1`);
+  if (kit.shield) await rcon(`item replace entity ${name} weapon.offhand with minecraft:shield 1`);
+  if (kit.armor) {
+    const piece = { head: 'helmet', chest: 'chestplate', legs: 'leggings', feet: 'boots' };
+    for (const [slot, suffix] of Object.entries(piece)) {
+      await rcon(`item replace entity ${name} armor.${slot} with minecraft:${kit.armor}_${suffix} 1`);
+    }
+  }
   await rcon(`effect clear ${name}`);
   await rcon(`effect give ${name} minecraft:instant_health 1 10 true`);
 }
@@ -538,6 +555,7 @@ async function reset(options = {}) {
   activeKeys = rosterBots(roster);
   learner = roster.learner;
   maxSteps = Number.isFinite(Number(options.maxSteps)) ? Number(options.maxSteps) : BASE_MAX_STEPS;
+  bBehavior = String(options.bBehavior ?? 'standard');
   stepCount = 0;
   recentDealt = 0;
   selectedTargetName = null;
@@ -577,7 +595,7 @@ async function reset(options = {}) {
   }
   await waitTicks(2);
   await refreshPositions(activeKeys);
-  for (const key of activeKeys) await applyLoadout(key);
+  for (const key of activeKeys) await applyLoadout(key, options);
   await waitTicks(2);
   const healths = resolveHealths(options);
   for (const key of activeKeys) {
@@ -683,17 +701,20 @@ async function applyAction(key, action, targetName) {
 async function scriptedAct(key) {
   const bot = bots[key];
   if (!bot?.entity || isDead(key)) return;
+  const behavior = teamOf(roster, key) === 'B' ? bBehavior : 'standard';
   bot.setControlState('forward', false);
   bot.setControlState('back', false);
   bot.setControlState('left', false);
   bot.setControlState('right', false);
   bot.setControlState('jump', false);
   bot.setControlState('sprint', false);
+  if (behavior === 'passive') return;
   const selfPos = posCache.get(key)?.pos ?? bot.entity.position;
   let best = null;
   let bestDistance = Infinity;
   for (const enemy of enemiesOf(roster, key)) {
     if (isDead(enemy)) continue;
+    if (behavior === 'focus' && enemy !== learner) continue;
     const pos = posCache.get(enemy)?.pos ?? bots[enemy]?.entity?.position ?? null;
     if (!pos) continue;
     const distance = Math.hypot(pos.x - selfPos.x, pos.z - selfPos.z);
@@ -705,10 +726,14 @@ async function scriptedAct(key) {
   if (!targetPos || !targetEntity) return;
   const aim = makeVec(targetPos, Math.min(0.55 * (targetEntity.height ?? 1.8), 1.8));
   if (aim) { try { await bot.lookAt(aim, true); } catch {} }
-  bot.setControlState('forward', bestDistance > 2.4);
-  bot.setControlState('sprint', SCRIPT_SPRINT && bestDistance > 3.2);
+  const forwardThreshold = behavior === 'aggressive' ? 1.6 : 2.4;
+  bot.setControlState('forward', bestDistance > forwardThreshold);
+  bot.setControlState('sprint', SCRIPT_SPRINT && bestDistance > (behavior === 'aggressive' ? 2.2 : 3.2));
+  if (behavior === 'chase') return;
   const now = Date.now();
-  if (bestDistance > SCRIPT_ATTACK_RANGE || now - lastAttackAt[key] < SCRIPT_ATTACK_COOLDOWN_MS) return;
+  const attackRange = behavior === 'aggressive' ? 3.5 : SCRIPT_ATTACK_RANGE;
+  const attackCooldown = behavior === 'aggressive' ? 750 : SCRIPT_ATTACK_COOLDOWN_MS;
+  if (bestDistance > attackRange || now - lastAttackAt[key] < attackCooldown) return;
   const tick = stepCount * ACTION_TICKS;
   const attackPos = makeVec(targetPos, 0) ?? targetPos;
   const legality = checkAttack({

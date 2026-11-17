@@ -21,7 +21,9 @@ class Stage:
     eval_episodes: int = 20
     min_win_rate: float = 0.8
     max_retries: int = 2
-    b_behavior: str = "standard"  # reserved for bridge behavior curriculum
+    b_behavior: str = "standard"
+    b_gear: str = "default"
+    distance: float = 3.5
     note: str = ""
 
     def ppo_args(self, init: str, out: str, steps: int | None = None,
@@ -37,6 +39,9 @@ class Stage:
             "--lr", str(self.lr),
             "--out", out,
             "--eval-episodes", str(eval_episodes or self.eval_episodes),
+            "--b-behavior", self.b_behavior,
+            "--b-gear", self.b_gear,
+            "--distance", str(self.distance),
         ]
         return args
 
@@ -61,20 +66,28 @@ DEFAULT_1V2_STAGES: tuple[Stage, ...] = (
     Stage("2v2", a_size=2, b_size=2, b_hp=20, eval_episodes=20, min_win_rate=0.80,
           note="add ally; coordination"),
     Stage("1v2_b8", a_size=1, b_size=2, b_hp=8, eval_episodes=20, min_win_rate=0.90,
-          note="1v2 easiest HP"),
+          b_behavior="passive", b_gear="none", distance=5.0,
+          note="easiest: passive B, no gear, far spawn"),
     Stage("1v2_b10", a_size=1, b_size=2, b_hp=10, eval_episodes=20, min_win_rate=0.80,
-          note="1v2 HP step"),
+          b_behavior="chase", b_gear="leather", distance=4.5,
+          note="B chases but does not attack"),
     Stage("1v2_b11", a_size=1, b_size=2, b_hp=11, eval_episodes=20, min_win_rate=0.60,
-          note="1v2 hard bridge"),
+          b_behavior="standard", b_gear="default", distance=4.0,
+          note="B attacks; standard kit"),
     Stage("1v2_b12", a_size=1, b_size=2, b_hp=12, eval_episodes=50, min_win_rate=0.40,
-          note="target: current 1v2 gate"),
+          b_behavior="standard", b_gear="default", distance=3.5,
+          note="target: standard 1v2 B12"),
+    Stage("1v2_b12_hard", a_size=1, b_size=2, b_hp=12, eval_episodes=50, min_win_rate=0.30,
+          b_behavior="aggressive", b_gear="iron", distance=2.8,
+          note="hard: aggressive B, iron armor, close spawn"),
     Stage("2v3_b12", a_size=2, b_size=3, b_hp=12, eval_episodes=20, min_win_rate=0.80,
+          b_behavior="standard", b_gear="default", distance=3.5,
           note="optional: larger team"),
 )
 
 
 def stage_table(stages: Iterable[Stage] = DEFAULT_1V2_STAGES) -> str:
-    rows = ["| stage | team | B HP | eval | gate |", "|---|---|---:|---:|---:|"]
+    rows = ["| stage | team | B HP | B behavior | B gear | dist | eval | gate |", "|---|---|---:|---|---|---:|---:|---:|"]
     for s in stages:
-        rows.append(f"| {s.name} | {s.a_size}v{s.b_size} | {s.b_hp} | {s.eval_episodes} | {s.min_win_rate:.0%} |")
+        rows.append(f"| {s.name} | {s.a_size}v{s.b_size} | {s.b_hp} | {s.b_behavior} | {s.b_gear} | {s.distance} | {s.eval_episodes} | {s.min_win_rate:.0%} |")
     return "\n".join(rows)

@@ -113,3 +113,6 @@ def test_curriculum_gate_and_args():
     assert '--a-size' in args and '1' in args
     assert '--b-hp' in args and '12' in args
     assert '--eval-episodes' in args and '50' in args
+    assert '--b-behavior' in args and 'standard' in args
+    assert '--b-gear' in args and 'default' in args
+    assert '--distance' in args and '3.5' in args

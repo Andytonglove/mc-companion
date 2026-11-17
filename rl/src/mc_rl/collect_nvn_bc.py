@@ -14,6 +14,9 @@ def main() -> int:
     p.add_argument('--seed',type=int,default=220000)
     p.add_argument('--max-steps',type=int,default=240)
     p.add_argument('--b-hp',type=int,default=20)
+    p.add_argument('--b-behavior',default='standard')
+    p.add_argument('--b-gear',default='default')
+    p.add_argument('--distance',type=float,default=3.5)
     p.add_argument('--out',required=True)
     a=p.parse_args()
     sizes={'A':a.a_size,'B':a.b_size}
@@ -21,7 +24,7 @@ def main() -> int:
     obs_rows=[]; act_rows=[]; ep_rows=[]
     try:
         for ep in range(a.episodes):
-            opts={'sizes':sizes,'controllers':{'A1':'scripted'}}
+            opts={'sizes':sizes,'controllers':{'A1':'scripted'},'bBehavior':a.b_behavior,'bGear':a.b_gear,'distance':a.distance}
             if a.b_hp < 20:
                 opts['healths']={f'B{i}':a.b_hp for i in range(1,a.b_size+1)}
             obs,info=env.reset(seed=a.seed+ep,options=opts)

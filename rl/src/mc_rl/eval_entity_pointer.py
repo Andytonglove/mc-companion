@@ -21,6 +21,9 @@ def main() -> int:
     p.add_argument('--b-hp',type=int,default=20)
     p.add_argument('--recurrent',action='store_true')
     p.add_argument('--flat',action='store_true')
+    p.add_argument('--b-behavior',default='standard')
+    p.add_argument('--b-gear',default='default')
+    p.add_argument('--distance',type=float,default=3.5)
     a=p.parse_args()
     ckpt=torch.load(a.checkpoint,map_location='cpu')
     if a.flat:
@@ -33,7 +36,7 @@ def main() -> int:
     model.load_state_dict(ckpt['state_dict'] if 'state_dict' in ckpt else ckpt); model.eval()
     sizes={'A':a.a_size,'B':a.b_size}
     env=NvnTargetEnv(port=a.port,sizes=sizes) if a.nvn else NbotTargetEnv(port=a.port)
-    reset_kwargs={'options':{'sizes':sizes}} if a.nvn else {}
+    reset_kwargs={'options':{'sizes':sizes,'bBehavior':a.b_behavior,'bGear':a.b_gear,'distance':a.distance}} if a.nvn else {}
     if a.nvn and a.b_hp < 20:
         reset_kwargs['options']['healths']={f'B{i}':a.b_hp for i in range(1,a.b_size+1)}
     wins=0; rows=[]

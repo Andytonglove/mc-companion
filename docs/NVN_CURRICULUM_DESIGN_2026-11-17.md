@@ -19,15 +19,16 @@
 
 ## 阶段表
 
-| stage | 队伍 | B HP | eval | gate |
-|---|---|---:|---:|---:|
-| 1v1 | 1v1 | 20 | 20 | 80% |
-| 2v2 | 2v2 | 20 | 20 | 80% |
-| 1v2_b8 | 1v2 | 8 | 20 | 90% |
-| 1v2_b10 | 1v2 | 10 | 20 | 80% |
-| 1v2_b11 | 1v2 | 11 | 20 | 60% |
-| 1v2_b12 | 1v2 | 12 | 50 | 40% |
-| 2v3_b12 | 2v3 | 12 | 20 | 80% |
+| stage | 队伍 | B HP | B 行为 | B 装备 | 出生距 | eval | gate |
+|---|---|---:|---|---|---:|---:|---:|
+| 1v1 | 1v1 | 20 | standard | default | 3.5 | 20 | 80% |
+| 2v2 | 2v2 | 20 | standard | default | 3.5 | 20 | 80% |
+| 1v2_b8 | 1v2 | 8 | passive | none | 5.0 | 20 | 90% |
+| 1v2_b10 | 1v2 | 10 | chase | leather | 4.5 | 20 | 80% |
+| 1v2_b11 | 1v2 | 11 | standard | default | 4.0 | 20 | 60% |
+| 1v2_b12 | 1v2 | 12 | standard | default | 3.5 | 50 | 40% |
+| 1v2_b12_hard | 1v2 | 12 | aggressive | iron | 2.8 | 50 | 30% |
+| 2v3_b12 | 2v3 | 12 | standard | default | 3.5 | 20 | 80% |
 
 ## 晋级规则
 
@@ -69,21 +70,22 @@ cd rl
 
 ## 课程维度
 
-当前已接入：
+当前已接入 bridge 与 Python 参数：
 
 - 队伍构成：1v1 / 2v2 / 1v2 / 2v3；
 - B 队血量：8 / 10 / 11 / 12；
-- A 队血量固定 20；
+- B 行为：`passive` / `chase` / `standard` / `aggressive` / `focus`；
+- B 装备：`none` / `leather` / `default` / `iron` / `diamond`；
+- 出生距离：2.2–9；
+- A 队装备固定；
 - gate、重试、warm-start。
 
-保留但尚未接入 bridge：
+尚未接入：
 
-- `b_behavior`：passive / chase / standard / aggressive；
-- B 队装备/护甲；
-- B 队协作/集火；
-- 出生距离；
+- B 队显式集火/包抄 AI（`focus` 只是强制打 A1，不是包抄）；
 - A1 资源加成；
-- 旧场景 replay / 混合采样。
+- 旧场景 replay / 混合采样；
+- 教师按 B 难度重新生成示范。
 
 这些是下一轮需要补的“真实难度维度”，不能只靠 HP。
 
@@ -111,3 +113,12 @@ cd rl
 3. 加旧场景 replay，避免顺序覆盖；
 4. 用 50 种子跑完整 gate 链；
 5. 如果 B12 仍不过，接受 A mixture 或明确 1v2 不支持。
+
+
+## 2026-11-17 冒烟验证
+
+- 1v2 B8 / B 被动 / 无装备 / 距离 5.0：**3/3**；
+- 1v2 B12 / B aggressive / 铁甲 / 距离 2.8：**0/3**；
+- 说明行为、装备、出生距离三个旋钮已生效。
+
+注意：这是冒烟，不是 50 种子成绩。
