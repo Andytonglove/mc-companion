@@ -121,6 +121,14 @@ FROM_SCRATCH_STAGES: tuple[Stage, ...] = (
           eval_episodes=50, min_win_rate=0.40,
           b_behavior="standard", b_gear="default", distance=3.5,
           note="target from scratch"),
+    Stage("scratch_2v2", a_size=2, b_size=2, b_hp=20, steps=8192, lr=5e-5,
+          eval_episodes=50, min_win_rate=0.60,
+          b_behavior="standard", b_gear="default", distance=3.5,
+          note="generalize to ally"),
+    Stage("scratch_2v3_b12", a_size=2, b_size=3, b_hp=12, steps=8192, lr=5e-5,
+          eval_episodes=50, min_win_rate=0.70,
+          b_behavior="standard", b_gear="default", distance=3.5,
+          note="generalize to 2v3"),
 )
 
 SUITES = {"default": DEFAULT_1V2_STAGES, "from_scratch": FROM_SCRATCH_STAGES}

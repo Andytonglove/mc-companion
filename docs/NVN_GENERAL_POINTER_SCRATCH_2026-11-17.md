@@ -38,6 +38,8 @@ entity attention + LSTM + pointer
 | scratch_1v2_b8 | 1v2 B8，chase/none |
 | scratch_1v2_b10 | 1v2 B10，standard/leather |
 | scratch_1v2_b12 | 1v2 B12，standard/default |
+| scratch_2v2 | 2v2，standard/default |
+| scratch_2v3_b12 | 2v3 B12，standard/default |
 
 ## 成功标准
 
