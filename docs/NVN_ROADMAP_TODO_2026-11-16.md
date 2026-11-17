@@ -271,3 +271,13 @@ routed smoke：1v1/2v2/2v3 通过，1v2 0/1（路由可用）
 测试：151 passed；dry-run 通过
 下一步：接入 b_behavior / replay / DAgger
 ```
+
+
+### 2026-11-17 · from-scratch PPO suite
+
+```text
+新增 FROM_SCRATCH_STAGES + --suite from_scratch，--init "" 可空
+已验证：scratch_1v1_passive 2048步 20/20（无 teacher）
+未验证：1v1 standard、1v2 B12 从零
+结论：teacher 非必需，但从零成本更高；gate 链先跑
+```

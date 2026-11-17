@@ -122,3 +122,51 @@ cd rl
 - 说明行为、装备、出生距离三个旋钮已生效。
 
 注意：这是冒烟，不是 50 种子成绩。
+
+## 从零 PPO（不用 teacher）
+
+teacher 不是必须的；它只是 BC 冷启动/样本效率工具。
+
+已加入 `FROM_SCRATCH_STAGES` 与 `--suite from_scratch`：
+
+| stage | 队伍 | B HP | B 行为 | B 装备 | 距离 | eval | gate |
+|---|---|---:|---|---|---:|---:|---:|
+| scratch_1v1_passive | 1v1 | 20 | passive | none | 5.0 | 20 | 90% |
+| scratch_1v1_chase | 1v1 | 20 | chase | none | 4.5 | 20 | 80% |
+| scratch_1v1_standard | 1v1 | 20 | standard | default | 3.5 | 20 | 70% |
+| scratch_1v2_b8 | 1v2 | 8 | chase | none | 4.5 | 20 | 80% |
+| scratch_1v2_b10 | 1v2 | 10 | standard | leather | 4.0 | 20 | 70% |
+| scratch_1v2_b12 | 1v2 | 12 | standard | default | 3.5 | 50 | 40% |
+
+运行：
+
+```bash
+cd rl
+.venv/bin/python -B -m mc_rl.train_nvn_curriculum \
+  --suite from_scratch \
+  --init "" \
+  --out runs/nvn-scratch-curriculum
+```
+
+### 已验证
+
+- 从零 PPO，1v1 / B 被动 / 无装备 / 距离 5.0：
+  - 2048 步，lr 3e-4；
+  - **20/20**。
+- 说明不用 teacher，PPO 可以在最简场景学会接近/攻击。
+
+### 尚未验证
+
+- 1v1 standard 及之后阶段未完成（实验卡住/终止）；
+- 1v2 B12 从零 PPO 尚未验证；
+- 不能因为 1v1 passive 20/20 就宣称“从零可做完整 1v2”。
+
+### 结论
+
+- **teacher 不是必需**；
+- 从零 PPO 可行，但需要：
+  - 极简起始场景（passive/无装备/远距离）；
+  - 足够步数（2048+，不是 256）；
+  - gate 通过才升级；
+  - 密集奖励/动作 mask/更长训练。
+- 对 1v2 B12，teacher/DAgger 仍是更省样本的路线；从零路线成本更高。

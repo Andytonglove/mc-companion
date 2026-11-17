@@ -7,7 +7,7 @@ run stops (BLOCKED) instead of silently moving to a harder stage.
 from __future__ import annotations
 import argparse, json, subprocess, sys
 from pathlib import Path
-from mc_rl.curriculum import DEFAULT_1V2_STAGES, Stage, should_promote, stage_table
+from mc_rl.curriculum import DEFAULT_1V2_STAGES, FROM_SCRATCH_STAGES, SUITES, Stage, should_promote, stage_table
 
 
 def run_stage(stage: Stage, init: str, out_dir: Path, steps: int, episodes: int) -> dict:
@@ -23,15 +23,17 @@ def run_stage(stage: Stage, init: str, out_dir: Path, steps: int, episodes: int)
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--init", required=True, help="starting checkpoint")
+    p.add_argument("--init", default="", help="starting checkpoint; empty = from scratch")
     p.add_argument("--out", required=True)
-    p.add_argument("--stages", default=",".join(s.name for s in DEFAULT_1V2_STAGES))
+    p.add_argument("--suite", choices=sorted(SUITES), default="default")
+    p.add_argument("--stages", default="")
     p.add_argument("--steps-override", type=int, default=0)
     p.add_argument("--episodes-override", type=int, default=0)
     p.add_argument("--dry-run", action="store_true")
     a = p.parse_args()
-    wanted = set(a.stages.split(","))
-    stages = [s for s in DEFAULT_1V2_STAGES if s.name in wanted]
+    suite = SUITES[a.suite]
+    wanted = set(a.stages.split(",")) if a.stages else {s.name for s in suite}
+    stages = [s for s in suite if s.name in wanted]
     if a.dry_run:
         print(stage_table(stages)); return 0
     out_dir = Path(a.out); out_dir.mkdir(parents=True, exist_ok=True)

@@ -116,3 +116,7 @@ def test_curriculum_gate_and_args():
     assert '--b-behavior' in args and 'standard' in args
     assert '--b-gear' in args and 'default' in args
     assert '--distance' in args and '3.5' in args
+    from mc_rl.curriculum import FROM_SCRATCH_STAGES
+    assert FROM_SCRATCH_STAGES[0].b_behavior == 'passive'
+    assert FROM_SCRATCH_STAGES[0].b_gear == 'none'
+    assert FROM_SCRATCH_STAGES[0].distance == 5.0

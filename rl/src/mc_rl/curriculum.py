@@ -91,3 +91,36 @@ def stage_table(stages: Iterable[Stage] = DEFAULT_1V2_STAGES) -> str:
     for s in stages:
         rows.append(f"| {s.name} | {s.a_size}v{s.b_size} | {s.b_hp} | {s.b_behavior} | {s.b_gear} | {s.distance} | {s.eval_episodes} | {s.min_win_rate:.0%} |")
     return "\n".join(rows)
+
+
+# From-scratch suite: no BC/teacher checkpoint.  The first stage is deliberately
+# trivial (passive opponent, no gear, far spawn) so PPO can discover
+# approach -> attack before facing a moving opponent.
+FROM_SCRATCH_STAGES: tuple[Stage, ...] = (
+    Stage("scratch_1v1_passive", a_size=1, b_size=1, b_hp=20, steps=2048, lr=3e-4,
+          eval_episodes=20, min_win_rate=0.90,
+          b_behavior="passive", b_gear="none", distance=5.0,
+          note="from scratch: opponent stands still"),
+    Stage("scratch_1v1_chase", a_size=1, b_size=1, b_hp=20, steps=2048, lr=1e-4,
+          eval_episodes=20, min_win_rate=0.80,
+          b_behavior="chase", b_gear="none", distance=4.5,
+          note="opponent chases but does not attack"),
+    Stage("scratch_1v1_standard", a_size=1, b_size=1, b_hp=20, steps=4096, lr=1e-4,
+          eval_episodes=20, min_win_rate=0.70,
+          b_behavior="standard", b_gear="default", distance=3.5,
+          note="full 1v1"),
+    Stage("scratch_1v2_b8", a_size=1, b_size=2, b_hp=8, steps=4096, lr=1e-4,
+          eval_episodes=20, min_win_rate=0.80,
+          b_behavior="chase", b_gear="none", distance=4.5,
+          note="first 1v2"),
+    Stage("scratch_1v2_b10", a_size=1, b_size=2, b_hp=10, steps=4096, lr=1e-4,
+          eval_episodes=20, min_win_rate=0.70,
+          b_behavior="standard", b_gear="leather", distance=4.0,
+          note="1v2 standard-ish"),
+    Stage("scratch_1v2_b12", a_size=1, b_size=2, b_hp=12, steps=8192, lr=5e-5,
+          eval_episodes=50, min_win_rate=0.40,
+          b_behavior="standard", b_gear="default", distance=3.5,
+          note="target from scratch"),
+)
+
+SUITES = {"default": DEFAULT_1V2_STAGES, "from_scratch": FROM_SCRATCH_STAGES}
