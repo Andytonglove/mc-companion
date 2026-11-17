@@ -19,6 +19,8 @@ def main() -> int:
     p.add_argument('--seed',type=int,default=12)
     p.add_argument('--truncate',type=int,default=16)
     p.add_argument('--flat',action='store_true')
+    p.add_argument('--init',default='')
+    p.add_argument('--lr',type=float,default=3e-4)
     p.add_argument('--target-n',type=int,default=5)
     p.add_argument('--obs-size',type=int,default=334)
     a=p.parse_args()
@@ -30,7 +32,9 @@ def main() -> int:
     split=max(1,int(len(episodes)*0.8)); train_eps=episodes[:split]; val_eps=episodes[split:]
     cls=FlatRecurrentPointerPolicy if a.flat else RecurrentEntityPointerPolicy
     model=cls(hidden=a.hidden,heads=4,obs_size=a.obs_size,target_n=a.target_n) if a.flat else cls(hidden=a.hidden,heads=4)
-    opt=torch.optim.Adam(model.parameters(),lr=3e-4); ce=nn.CrossEntropyLoss()
+    if a.init:
+        ck=torch.load(a.init,map_location='cpu'); model.load_state_dict(ck['state_dict'] if 'state_dict' in ck else ck)
+    opt=torch.optim.Adam(model.parameters(),lr=a.lr); ce=nn.CrossEntropyLoss()
     def run(eps, train):
         total=0.0; n=0; correct=0; hc=[0]*8
         for ep in eps:

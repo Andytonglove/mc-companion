@@ -240,3 +240,13 @@ routed smoke：1v1/2v2/2v3 通过，1v2 0/1（路由可用）
 状态：A 接受为阶段性阶段 agent；单模型 Gate2 仍 open
 下一步：以 A 为教师蒸馏单一 pointer（B）
 ```
+
+
+### 2026-11-17 · Phase 2-B（single pointer distill, FAIL）
+
+```text
+单pointer平衡蒸馏：1v1 20/20；1v2 1/20；2v2 19/20；2v3 19/20
+从1v2 expert低lr微调：1v2 0/20
+结论：B 单一共享 pointer 不成立；1v2 知识被覆盖
+下一步：config token/conditional pointer 或 1v2 adapter；否则接受 A
+```
