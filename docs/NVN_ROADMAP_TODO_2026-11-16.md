@@ -260,3 +260,14 @@ routed smoke：1v1/2v2/2v3 通过，1v2 0/1（路由可用）
 结论：短 PPO 课程不能跨 B11/B12；1v2 best 仍 24/50（DAgger expert）
 下一步：延长 B10/B11 步数或教师 DAgger；否则接受 A
 ```
+
+
+### 2026-11-17 · gate-based curriculum v2
+
+```text
+新增 curriculum.py + train_nvn_curriculum.py
+阶段：1v1 → 2v2 → 1v2_b8 → b10 → b11 → b12 → 2v3_b12
+规则：eval gate 通过才晋级；失败重试（步数翻倍）；仍失败 BLOCKED
+测试：151 passed；dry-run 通过
+下一步：接入 b_behavior / replay / DAgger
+```

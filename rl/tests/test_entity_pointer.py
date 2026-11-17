@@ -102,3 +102,14 @@ def test_routed_agent_route():
     assert RoutedAgent.route({'A': 1, 'B': 2}) == 'pointer'
     assert RoutedAgent.route({'A': 2, 'B': 2}) == 'flat'
     assert RoutedAgent.route({'A': 2, 'B': 3}) == 'flat'
+
+
+def test_curriculum_gate_and_args():
+    from mc_rl.curriculum import DEFAULT_1V2_STAGES, should_promote, stage_by_name
+    assert should_promote(16, 20, 0.8)
+    assert not should_promote(15, 20, 0.8)
+    stage = stage_by_name('1v2_b12', DEFAULT_1V2_STAGES)
+    args = stage.ppo_args('init.pt', 'out', steps=512, eval_episodes=50)
+    assert '--a-size' in args and '1' in args
+    assert '--b-hp' in args and '12' in args
+    assert '--eval-episodes' in args and '50' in args
