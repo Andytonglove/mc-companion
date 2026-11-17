@@ -94,3 +94,11 @@ def test_flat_recurrent_577_target8():
     assert action.shape == (8,)
     assert int(action[0]) < 8
     assert hidden[0].shape == (1, 32)
+
+
+def test_routed_agent_route():
+    from mc_rl.routed_nvn import RoutedAgent
+    assert RoutedAgent.route({'A': 1, 'B': 1}) == 'flat'
+    assert RoutedAgent.route({'A': 1, 'B': 2}) == 'pointer'
+    assert RoutedAgent.route({'A': 2, 'B': 2}) == 'flat'
+    assert RoutedAgent.route({'A': 2, 'B': 3}) == 'flat'

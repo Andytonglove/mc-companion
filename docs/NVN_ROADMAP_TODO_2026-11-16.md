@@ -220,3 +220,13 @@ Gate：仍 FAIL；不进入 Phase 3
 结论：1v2 可由专用 pointer 解决；单共享模型仍未过 Gate2
 下一步：A config-conditioned mixture 或 B 单一 pointer 共享
 ```
+
+
+### 2026-11-17 · Phase 2-A config mixture
+
+```text
+路由：1v2 -> pointer；1v1/2v2/2v3 -> flat
+组合：1v1 50/50；1v2 24/50；2v2 39/50
+状态：A 可用（mixture），不是单模型
+下一步：接受 A 或蒸馏单一 pointer
+```
