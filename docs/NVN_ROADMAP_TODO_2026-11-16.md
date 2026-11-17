@@ -230,3 +230,13 @@ Gate：仍 FAIL；不进入 Phase 3
 状态：A 可用（mixture），不是单模型
 下一步：接受 A 或蒸馏单一 pointer
 ```
+
+
+### 2026-11-17 · Phase 2-A accepted
+
+```text
+1v1 50/50；1v2 24/50；2v2 39/50；2v3 B12 49/50
+routed smoke：1v1/2v2/2v3 通过，1v2 0/1（路由可用）
+状态：A 接受为阶段性阶段 agent；单模型 Gate2 仍 open
+下一步：以 A 为教师蒸馏单一 pointer（B）
+```

@@ -59,3 +59,36 @@
   - `rl/runs/nvn-phase2/mixed/bc/eval-1v1-50.json`
   - `rl/runs/nvn-phase2/1v2-pointer-dagger/bc/eval-20.json` + `eval-30.json`
   - `rl/runs/nvn-phase2/mixed/bc/eval-2v2-50.json`
+
+## 2v3 B12 补充
+
+- flat expert，50 种子：**49/50（98%）**。
+- 分块：10/10 + 39/40。
+
+## 端到端路由 smoke
+
+用 `eval_routed_nvn` 验证路由：
+
+| 配置 | smoke |
+|---|---:|
+| 1v1 | 1/1 |
+| 1v2 | 0/1 |
+| 2v2 | 1/1 |
+| 2v3 | 1/1 |
+
+说明：
+
+- 路由本身可用；
+- smoke 只验证选对 expert，不是正式成绩；
+- 正式成绩仍以各配置 50 种子为准。
+
+## A 的阶段性成绩
+
+| 配置 | 胜率 |
+|---|---:|
+| 1v1 | 50/50（100%） |
+| 1v2 B12 | 24/50（48%） |
+| 2v2 | 39/50（78%） |
+| 2v3 B12 | 49/50（98%） |
+
+接受 A 作为阶段性 NvN agent；它仍是 mixture，不是单一共享模型。
