@@ -281,3 +281,13 @@ routed smoke：1v1/2v2/2v3 通过，1v2 0/1（路由可用）
 未验证：1v1 standard、1v2 B12 从零
 结论：teacher 非必需，但从零成本更高；gate 链先跑
 ```
+
+
+### 2026-11-17 · general pointer from scratch（首轮）
+
+```text
+同一 RecurrentEntityPointerPolicy，无 teacher
+1v1 passive 20/20 -> 1v1 standard 4/5 -> 1v2 B8 5/5 -> B10 5/5 -> B12 8/10
+2v2 尝试因 RCON 卡住未完成
+状态：初证可行；需 50 种子 + 2v2/2v3
+```
