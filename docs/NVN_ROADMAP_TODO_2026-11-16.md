@@ -250,3 +250,13 @@ routed smoke：1v1/2v2/2v3 通过，1v2 0/1（路由可用）
 结论：B 单一共享 pointer 不成立；1v2 知识被覆盖
 下一步：config token/conditional pointer 或 1v2 adapter；否则接受 A
 ```
+
+
+### 2026-11-17 · 课程 PPO
+
+```text
+场景课程：1v1 10/10 -> 2v2 8/10 -> 1v2 1/10；2v3 10/10
+1v2 难度课程：B8 10/10 -> B10 7/10 -> B11 2/10 -> B12 1/10
+结论：短 PPO 课程不能跨 B11/B12；1v2 best 仍 24/50（DAgger expert）
+下一步：延长 B10/B11 步数或教师 DAgger；否则接受 A
+```
