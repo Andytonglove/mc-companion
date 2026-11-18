@@ -173,3 +173,46 @@ B HP = 12
 2. 训练时混合 standard + hard B，避免只适应标准脚本；
 3. 5v5 需扩 max slots / obs；
 4. 100 种子确认 standard 3v3/4v4。
+
+## Hard B 课程微调（2026-11-18）
+
+### 先测 teacher：hard 难度是否合法
+
+用 scripted teacher 评估：
+
+| 配置 | teacher |
+|---|---:|
+| aggressive / iron / 2.8 | **0/10** |
+| aggressive / none / 3.5 | **10/10** |
+| aggressive / leather / 3.2 | **10/10** |
+| aggressive / iron / 3.2 | **0/10** |
+
+结论：
+
+- `aggressive + iron + 2.8` **teacher 都赢不了**，不是有效训练目标；
+- `aggressive + leather + 3.2` 是 teacher 可赢的 hard 档，适合先做课程。
+
+### 在 aggressive/leather/3.2 上微调
+
+- 起点：`1v2-b12` pointer；
+- 2048 步，lr 3e-5；
+- 1v2 hard 评估：**20/20 + 30/30 = 50/50（100%）**。
+
+### 但标准场景遗忘
+
+| 配置 | 微调后 |
+|---|---:|
+| 1v2 hard（aggressive/leather/3.2） | 50/50（100%） |
+| 2v2 standard | **10/20（50%）** |
+
+- 微调前 2v2 standard 是 40/50（80%）；
+- 说明 hard-only 微调造成 **灾难性遗忘**；
+- 不能直接替换通用模型。
+
+## 结论
+
+1. hard B 不是“不能学”，而是 **iron/2.8 这档 teacher 都 0/10，场景不合法**。
+2. 合法 hard 档 `aggressive/leather/3.2` 微调后 1v2 **50/50**。
+3. 但 hard-only 微调把 2v2 从 80% 拉到 50%，发生遗忘。
+4. 下一步必须 **standard + hard 混合训练**，而不是单独 hard 微调。
+5. `iron/2.8` 只能作为“超难/不可赢”标记，不作为课程目标。

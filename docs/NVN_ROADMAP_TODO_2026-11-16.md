@@ -322,3 +322,13 @@ standard B12：3v3 50/50、4v4 49/50
 hard B（aggressive/iron/2.8）：3v3 6/20、4v4 6/20
 结论：实体数量泛化成立，对手强度泛化不足；下一步 hard B 课程微调
 ```
+
+
+### 2026-11-18 · hard B 课程微调
+
+```text
+teacher 校验：aggressive/iron/2.8 0/10（不合法）；aggressive/leather/3.2 10/10
+1v2 hard 微调：50/50（100%）
+但 2v2 standard 10/20（50%），从 80% 遗忘
+结论：hard-only 微调不可用；下一步 standard+hard 混合
+```
