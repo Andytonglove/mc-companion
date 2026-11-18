@@ -313,3 +313,12 @@ Gate 全 PASS
 4v4 B12 zero-shot 49/50
 状态：架构泛化初证；hard B/5v5/满血未测
 ```
+
+
+### 2026-11-18 · hard B 泛化测试
+
+```text
+standard B12：3v3 50/50、4v4 49/50
+hard B（aggressive/iron/2.8）：3v3 6/20、4v4 6/20
+结论：实体数量泛化成立，对手强度泛化不足；下一步 hard B 课程微调
+```

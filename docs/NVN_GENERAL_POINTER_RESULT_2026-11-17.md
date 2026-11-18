@@ -135,3 +135,41 @@ runs/nvn-general-pointer/1v2-b12/policy.pt
 3. 换不同对手行为/装备的 held-out 池；
 4. 用 100 种子确认 3v3/4v4；
 5. 满血 1v2/2v3 仍作为单独失败项。
+
+## Hard B 泛化（2026-11-18）
+
+同一 `1v2-b12` 权重，对手改为：
+
+```text
+B behavior = aggressive
+B gear = iron
+distance = 2.8
+B HP = 12
+```
+
+| 配置 | 20 种子 |
+|---|---:|
+| 3v3 B12 hard | **6/20（30%）** |
+| 4v4 B12 hard | **6/20（30%）** |
+
+标准 B：
+
+| 配置 | 50 种子 |
+|---|---:|
+| 3v3 B12 standard | 50/50（100%） |
+| 4v4 B12 standard | 49/50（98%） |
+
+## 结论
+
+1. 标准脚本 B 下，3v3/4v4 zero-shot 很强；
+2. **hard B（aggressive + 铁甲 + 近出生）下掉到 30%**；
+3. 说明当前泛化主要是“同分布实体数量泛化”，不是“对手强度泛化”；
+4. 模型没见过 aggressive/iron/近距离，属于 OOD；
+5. 下一步应把 hard B 加入课程/微调，而不是继续只测标准 B。
+
+## 下一步
+
+1. 用 hard B 做 1v2/2v2/3v3 课程微调；
+2. 训练时混合 standard + hard B，避免只适应标准脚本；
+3. 5v5 需扩 max slots / obs；
+4. 100 种子确认 standard 3v3/4v4。
