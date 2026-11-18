@@ -120,3 +120,20 @@ def test_curriculum_gate_and_args():
     assert FROM_SCRATCH_STAGES[0].b_behavior == 'passive'
     assert FROM_SCRATCH_STAGES[0].b_gear == 'none'
     assert FROM_SCRATCH_STAGES[0].distance == 5.0
+
+
+def test_pfsp_pool_prioritizes_weak_opponent():
+    from mc_rl.opponent_pool import PFSPPool, STANDARD_POOL
+    pool = PFSPPool(STANDARD_POOL, alpha=1.0, eps=0.01)
+    weak = STANDARD_POOL[0]
+    strong = STANDARD_POOL[1]
+    for _ in range(10):
+        pool.update(weak, True)   # learner wins -> low weight
+    for _ in range(10):
+        pool.update(strong, False)  # learner loses -> high weight
+    p = pool.probabilities()
+    assert p[STANDARD_POOL.index(strong)] > p[STANDARD_POOL.index(weak)]
+    assert abs(float(p.sum()) - 1.0) < 1e-6
+    opts = STANDARD_POOL[0].options()
+    assert opts['sizes'] == {'A': 1, 'B': 2}
+    assert opts['healths'] == {'B1': 12, 'B2': 12}

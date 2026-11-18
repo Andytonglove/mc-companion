@@ -12,6 +12,7 @@ import torch
 from torch import nn
 
 from mc_rl.entity_pointer import EntityPointerPolicy, RecurrentEntityPointerPolicy
+from mc_rl.opponent_pool import PFSPPool
 from mc_rl.nbot_target_env import NbotTargetEnv
 from mc_rl.nvn_target_env import NvnTargetEnv
 
@@ -50,6 +51,8 @@ def main() -> int:
     p.add_argument("--b-behavior", default="standard")
     p.add_argument("--b-gear", default="default")
     p.add_argument("--distance", type=float, default=3.5)
+    p.add_argument("--opponent-pool", action="store_true")
+    p.add_argument("--pfsp-alpha", type=float, default=1.0)
     a = p.parse_args()
     torch.manual_seed(a.seed); np.random.seed(a.seed)
     sizes = {"A": a.a_size, "B": a.b_size}
@@ -63,11 +66,21 @@ def main() -> int:
         model.load_state_dict(ckpt["state_dict"] if "state_dict" in ckpt else ckpt)
         print(f"loaded {a.init}", flush=True)
     opt = torch.optim.Adam(model.parameters(), lr=a.lr)
+    pool = PFSPPool(alpha=a.pfsp_alpha) if (a.nvn and a.opponent_pool) else None
+    pool_rng = np.random.default_rng(a.seed + 12345)
+    current_profile = None
+    def reset_training(seed: int):
+        nonlocal current_profile
+        if pool is not None:
+            current_profile = pool.sample(pool_rng)
+            return env.reset(seed=seed, options=current_profile.options())
+        current_profile = None
+        return env.reset(seed=seed, **reset_kwargs)
     total = 0; update = 0
     while total < a.steps:
         obs_buf=[]; act_buf=[]; logp_buf=[]; rew_buf=[]; done_buf=[]; val_buf=[]; hid_buf=[]
         hidden = None
-        obs, _ = env.reset(seed=a.seed + update, **reset_kwargs)
+        obs, _ = reset_training(a.seed + update)
         for _ in range(a.rollout):
             obs_t = torch.as_tensor(obs, dtype=torch.float32)
             if a.recurrent:
@@ -81,7 +94,9 @@ def main() -> int:
             total += 1
             obs = nobs
             if term or trunc:
-                obs, _ = env.reset(seed=a.seed + update + total, **reset_kwargs)
+                if pool is not None and current_profile is not None:
+                    pool.update(current_profile, bool(info.get("won")))
+                obs, _ = reset_training(a.seed + update + total)
                 hidden = None
         # bootstrap value of the last obs
         with torch.no_grad():
@@ -112,6 +127,8 @@ def main() -> int:
         print(f"update {update} total {total} reward_sum {sum(rew_buf):.2f}", flush=True)
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     torch.save({"state_dict": model.state_dict(), "hidden": 128}, out / "policy.pt")
+    if pool is not None:
+        pool.save(str(out / "opponent_pool.json"))
     # deterministic eval
     wins = 0; rows = []
     for i in range(a.eval_episodes):
