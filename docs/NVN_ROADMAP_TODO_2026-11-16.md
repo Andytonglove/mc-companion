@@ -291,3 +291,14 @@ routed smoke：1v1/2v2/2v3 通过，1v2 0/1（路由可用）
 2v2 尝试因 RCON 卡住未完成
 状态：初证可行；需 50 种子 + 2v2/2v3
 ```
+
+
+### 2026-11-18 · general pointer passes 50-seed gate
+
+```text
+同一 1v2-b12 pointer 权重，无 teacher：
+1v1 49/50；1v2 B12 44/50；2v2 37/50；2v3 B12 47/50
+2v2/2v3 为 zero-shot
+Gate 全 PASS
+下一步：换种子块复核、3v3/4v4、长评估分段
+```

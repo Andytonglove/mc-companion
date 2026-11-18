@@ -49,3 +49,46 @@
 - `rl/runs/nvn-general-pointer/1v2-b10/`
 - `rl/runs/nvn-general-pointer/1v2-b12/`
 - 2v2：`rl/runs/nvn-general-pointer/2v2/`（未完成）
+
+## 50 种子复核（2026-11-18）
+
+使用同一个 `1v2-b12` pointer 权重（`runs/nvn-general-pointer/1v2-b12/policy.pt`），不再训练：
+
+| 配置 | 50 种子 | 说明 |
+|---|---:|---|
+| 1v1 | **49/50（98%）** | zero-shot |
+| 1v2 B12 | **44/50（88%）** | 训练链目标 |
+| 2v2 | **37/50（74%）** | zero-shot，含 A2 队友 |
+| 2v3 B12 | **47/50（94%）** | zero-shot，含 A2 队友 |
+
+Gate：
+
+```text
+1v1 ≥70%      PASS
+1v2 B12 ≥40%  PASS
+2v2 ≥60%      PASS
+2v3 B12 ≥70%  PASS
+```
+
+## 结论（更新）
+
+1. **同一个 pointer 权重**，无 teacher/BC，通过全部 50 种子 gate。
+2. 训练链只覆盖 1v1/1v2，2v2/2v3 是 **zero-shot 泛化**。
+3. 架构级目标初步成立：
+   ```text
+   RecurrentEntityPointerPolicy
+   entity attention + LSTM + pointer
+   577 obs / 7 槽 / target 8
+   ```
+4. 1v2 88%、2v2 74%、2v3 94%、1v1 98% 是当前最好单模型结果。
+5. 2v2 74% 仍低于 63% anchor 的 63? 不，74% 更高；但 2v2 是 577 环境，和 334 anchor 不同环境。
+6. 仍需独立环境/更多种子复核；不能外推到 3v3/4v4/满血 1v2。
+
+## 剩余风险
+
+- 2v2 74% 是 50 种子，但 2v2 对局环境与 334 anchor 不同；
+- 1v2 88% 高得异常，需换种子块/对手行为复核；
+- 2v3 94% 是 B12 课程档，不是满血；
+- 同一权重对 2v2/2v3 是 zero-shot，没有在这些配置上训练；
+- 3v3/4v4 未测；
+- RCON 偶发 timeout，长评估要分段。
