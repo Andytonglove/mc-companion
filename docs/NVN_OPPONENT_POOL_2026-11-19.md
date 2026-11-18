@@ -94,3 +94,43 @@ cd rl
 - 当前池是**脚本对手池**，不是 learned population；
 - 历史 checkpoint 作为对手需要 bridge 支持 B 队 learner controller，尚未接入；
 - 先把脚本池 + PFSP 跑通，再接 checkpoint pool。
+
+## 首轮 PFSP 微调结果（2026-11-19）
+
+设置：
+
+- 起点：`1v2-b12` pointer；
+- 池：standard_1v2 / hard_none_1v2 / hard_leather_1v2 / standard_2v2；
+- 2048 步，lr 3e-5，alpha 1.0；
+- 池内统计（训练结束）：
+
+| profile | games | wins | win rate |
+|---|---:|---:|---:|
+| standard_1v2 | 65 | 4 | 6% |
+| hard_none_1v2 | 3 | 3 | 100% |
+| hard_leather_1v2 | 6 | 6 | 100% |
+| standard_2v2 | 2 | 0 | 0% |
+
+固定评估：
+
+```text
+1v2 standard：1/10
+```
+
+## 结论
+
+1. PFSP 按预期把采样集中到弱项（standard_1v2 65/76）。
+2. 但 2048 步 PPO 在该分布上把 standard 1v2 从 44/50 打到 1/10，**训练崩溃**。
+3. 不是 PFSP 公式错，而是：
+   - 学习率/步数不适合这种混合池；
+   - 没有 replay/DAgger，快速覆盖；
+   - standard_1v2 的 win rate 统计一开始就低，导致过度采样。
+4. 该模型不能替换 B12 通用模型。
+
+## 修正方向
+
+1. 降低 lr（1e-5）并缩短单次更新；
+2. PFSP 加概率下限/温度（避免 85% 采样单一 profile）；
+3. 加 replay：每轮保留 standard 样本；
+4. 先只混 standard_1v2 + standard_2v2，再加 hard；
+5. 训练中周期评估 standard，掉点就回滚。

@@ -332,3 +332,13 @@ teacher 校验：aggressive/iron/2.8 0/10（不合法）；aggressive/leather/3.
 但 2v2 standard 10/20（50%），从 80% 遗忘
 结论：hard-only 微调不可用；下一步 standard+hard 混合
 ```
+
+
+### 2026-11-19 · opponent pool + PFSP 首轮
+
+```text
+池：standard_1v2/hard_none/hard_leather/standard_2v2
+PFSP 2048步：standard 1v2 评估 1/10；训练崩溃
+统计：standard_1v2 65/76 采样，win rate 6%
+结论：PFSP 公式生效但训练不稳；需降 lr/温度/replay
+```
