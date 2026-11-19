@@ -100,6 +100,7 @@ let stepCount = 0;
 let maxSteps = BASE_MAX_STEPS;
 let selectedTargetName = null;
 let bBehavior = 'standard';
+let teamTermination = false;
 let lastPhysicsAt = Date.now();
 
 for (const key of ALL_BOTS) {
@@ -609,6 +610,7 @@ async function reset(options = {}) {
   learner = roster.learner;
   maxSteps = Number.isFinite(Number(options.maxSteps)) ? Number(options.maxSteps) : BASE_MAX_STEPS;
   bBehavior = String(options.bBehavior ?? 'standard');
+  teamTermination = Boolean(options.teamTermination ?? false);
   stepCount = 0;
   recentDealt = 0;
   selectedTargetName = null;
@@ -852,14 +854,19 @@ async function step(action, actionA2 = null) {
     selectedTargetName = nearestEnemyName(learner);
     await scriptedAct(learner);
   } else {
-    const { action: nine, target } = targetHeadToNine(learner, actionForLearner(action));
-    selectedTargetName = target ?? nearestEnemyName(learner);
-    lastTarget[learner] = selectedTargetName;
-    await applyAction(learner, nine, target);
+    if (isDead(learner)) {
+      selectedTargetName = nearestEnemyName(learner);
+    } else {
+      const { action: nine, target } = targetHeadToNine(learner, actionForLearner(action));
+      selectedTargetName = target ?? nearestEnemyName(learner);
+      lastTarget[learner] = selectedTargetName;
+      await applyAction(learner, nine, target);
+    }
   }
   for (const key of activeKeys) {
     if (key === learner) continue;
     if (actionA2 && key === 'A2' && (roster.controllers[key] ?? 'scripted') === 'learner') {
+      if (isDead(key)) continue;
       const parsed = targetHeadToNine(key, actionA2);
       lastTarget[key] = parsed.target ?? nearestEnemyName(key);
       await applyAction(key, parsed.action, parsed.target);
@@ -882,7 +889,7 @@ async function step(action, actionA2 = null) {
   const aTeamWiped = teamWiped(roster, alive, 'A');
   const bTeamWiped = teamWiped(roster, alive, 'B');
   const won = bTeamWiped;
-  const lost = aTeamWiped || (isDead(learner) && !bTeamWiped);
+  const lost = teamTermination ? aTeamWiped : (aTeamWiped || (isDead(learner) && !bTeamWiped));
   const reward = teamReward({ damageEnemies, damageSelf, damageAlly, won, lost });
   const timeout = stepCount >= maxSteps;
   const done = won || lost || timeout;

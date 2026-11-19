@@ -179,10 +179,13 @@ class EntityPointerPolicy(nn.Module):
     """Attention encoder + pointer target + seven non-target action heads."""
 
     def __init__(self, hidden: int = 128, heads: int = 4, dropout: float = 0.0,
-                 obs_v2: bool = False):
+                 obs_v2: bool = False, identity_size: int = 0):
         super().__init__()
         self.hidden = hidden
         self.obs_v2 = bool(obs_v2)
+        self.identity_proj = nn.Linear(identity_size, hidden) if identity_size else None
+        if self.identity_proj is not None:
+            nn.init.zeros_(self.identity_proj.weight); nn.init.zeros_(self.identity_proj.bias)
         self.encoder = EntityAttentionEncoder(hidden=hidden, heads=heads, dropout=dropout, obs_v2=obs_v2)
         self.target = PointerTargetHead(hidden)
         self.action_heads = nn.ModuleList([
@@ -193,13 +196,17 @@ class EntityPointerPolicy(nn.Module):
         )
 
     def forward(self, self_vec, slot, team, types, entity_mask=None, target_mask=None,
-                equipment=None, special=None) -> PointerOutput:
+                equipment=None, special=None, identity=None) -> PointerOutput:
+        if identity is not None and identity.ndim == 1:
+            identity = identity.unsqueeze(0)
         emb, tokens = self.encoder(self_vec, slot, team, types, entity_mask, equipment, special)
+        if self.identity_proj is not None and identity is not None:
+            emb = emb + self.identity_proj(identity)
         target_logits = self.target(emb, tokens, target_mask)
         action_logits = [head(emb) for head in self.action_heads]
         return PointerOutput(target_logits, action_logits, self.critic(emb), emb, tokens)
 
-    def forward_obs(self, obs, max_entities: int = K_ENTITIES):
+    def forward_obs(self, obs, max_entities: int = K_ENTITIES, identity=None):
         if self.obs_v2:
             self_vec, slot, team, types, equipment, special = obs_to_tokens_v2(obs, max_entities)
         else:
@@ -207,12 +214,12 @@ class EntityPointerPolicy(nn.Module):
             equipment = special = None
         entity_mask = masks_from_slot(slot)
         target_mask = masks_from_slot(slot, target_only=True)
-        return self(self_vec, slot, team, types, entity_mask, target_mask, equipment, special)
+        return self(self_vec, slot, team, types, entity_mask, target_mask, equipment, special, identity)
 
     @torch.no_grad()
-    def act(self, obs, max_entities: int = K_ENTITIES, deterministic: bool = False):
+    def act(self, obs, max_entities: int = K_ENTITIES, deterministic: bool = False, identity=None):
         single = torch.as_tensor(obs).ndim == 1
-        out = self.forward_obs(obs, max_entities)
+        out = self.forward_obs(obs, max_entities, identity=identity)
         target = torch.argmax(out.target_logits, -1) if deterministic else torch.distributions.Categorical(logits=out.target_logits).sample()
         acts = [torch.argmax(l, -1) if deterministic else torch.distributions.Categorical(logits=l).sample() for l in out.action_logits]
         action = torch.stack([target] + acts, dim=-1)
@@ -260,10 +267,13 @@ class RecurrentEntityPointerPolicy(nn.Module):
     """
 
     def __init__(self, hidden: int = 128, heads: int = 4, dropout: float = 0.0,
-                 obs_v2: bool = False):
+                 obs_v2: bool = False, identity_size: int = 0):
         super().__init__()
         self.hidden = hidden
         self.obs_v2 = bool(obs_v2)
+        self.identity_proj = nn.Linear(identity_size, hidden) if identity_size else None
+        if self.identity_proj is not None:
+            nn.init.zeros_(self.identity_proj.weight); nn.init.zeros_(self.identity_proj.bias)
         self.encoder = EntityAttentionEncoder(hidden=hidden, heads=heads, dropout=dropout, obs_v2=obs_v2)
         self.rnn = nn.LSTMCell(hidden, hidden)
         self.target = PointerTargetHead(hidden)
@@ -276,24 +286,28 @@ class RecurrentEntityPointerPolicy(nn.Module):
                 torch.zeros(batch, self.hidden, device=device))
 
     def forward(self, self_vec, slot, team, types, entity_mask=None, target_mask=None, hidden=None,
-                equipment=None, special=None):
+                equipment=None, special=None, identity=None):
         if self_vec.ndim == 1:
             self_vec, slot, team, types = (t.unsqueeze(0) for t in (self_vec, slot, team, types))
             if equipment is not None:
                 equipment = equipment.unsqueeze(0)
             if special is not None:
                 special = special.unsqueeze(0)
+            if identity is not None:
+                identity = identity.unsqueeze(0)
         b = slot.shape[0]
         if hidden is None:
             hidden = self.zero_hidden(b, slot.device)
         emb, tokens = self.encoder(self_vec, slot, team, types, entity_mask, equipment, special)
+        if self.identity_proj is not None and identity is not None:
+            emb = emb + self.identity_proj(identity)
         h, c = self.rnn(emb, hidden)
         hidden = (h, c)
         target_logits = self.target(h, tokens, target_mask)
         action_logits = [head(h) for head in self.action_heads]
         return RecurrentPointerOutput(target_logits, action_logits, self.critic(h), h, tokens, hidden)
 
-    def forward_obs(self, obs, max_entities: int = K_ENTITIES, hidden=None):
+    def forward_obs(self, obs, max_entities: int = K_ENTITIES, hidden=None, identity=None):
         if self.obs_v2:
             self_vec, slot, team, types, equipment, special = obs_to_tokens_v2(obs, max_entities)
         else:
@@ -301,12 +315,12 @@ class RecurrentEntityPointerPolicy(nn.Module):
             equipment = special = None
         entity_mask = masks_from_slot(slot)
         target_mask = masks_from_slot(slot, target_only=True)
-        return self(self_vec, slot, team, types, entity_mask, target_mask, hidden, equipment, special)
+        return self(self_vec, slot, team, types, entity_mask, target_mask, hidden, equipment, special, identity)
 
     @torch.no_grad()
-    def act(self, obs, max_entities: int = K_ENTITIES, deterministic: bool = False, hidden=None):
+    def act(self, obs, max_entities: int = K_ENTITIES, deterministic: bool = False, hidden=None, identity=None):
         single = torch.as_tensor(obs).ndim == 1
-        out = self.forward_obs(obs, max_entities, hidden)
+        out = self.forward_obs(obs, max_entities, hidden, identity=identity)
         target = torch.argmax(out.target_logits, -1) if deterministic else torch.distributions.Categorical(logits=out.target_logits).sample()
         acts = [torch.argmax(l, -1) if deterministic else torch.distributions.Categorical(logits=l).sample() for l in out.action_logits]
         action = torch.stack([target] + acts, dim=-1)
@@ -361,7 +375,7 @@ class FlatRecurrentPointerPolicy(nn.Module):
         return (torch.zeros(batch, self.hidden, device=device),
                 torch.zeros(batch, self.hidden, device=device))
 
-    def forward_obs(self, obs, max_entities: int = K_ENTITIES, hidden=None):
+    def forward_obs(self, obs, max_entities: int = K_ENTITIES, hidden=None, identity=None):
         x = torch.as_tensor(obs, dtype=torch.float32)
         single = x.ndim == 1
         if single:
@@ -380,9 +394,9 @@ class FlatRecurrentPointerPolicy(nn.Module):
         return RecurrentPointerOutput(target_logits, action_logits, self.critic(h), h, tokens, hidden)
 
     @torch.no_grad()
-    def act(self, obs, max_entities: int = K_ENTITIES, deterministic: bool = False, hidden=None):
+    def act(self, obs, max_entities: int = K_ENTITIES, deterministic: bool = False, hidden=None, identity=None):
         single = torch.as_tensor(obs).ndim == 1
-        out = self.forward_obs(obs, max_entities, hidden)
+        out = self.forward_obs(obs, max_entities, hidden, identity=identity)
         target = torch.argmax(out.target_logits, -1) if deterministic else torch.distributions.Categorical(logits=out.target_logits).sample()
         acts = [torch.argmax(l, -1) if deterministic else torch.distributions.Categorical(logits=l).sample() for l in out.action_logits]
         action = torch.stack([target] + acts, dim=-1)

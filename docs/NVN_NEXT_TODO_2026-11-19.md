@@ -377,3 +377,71 @@ P5 真实专服
 - 不要用 teacher 0/10 的 hard 配置训练。
 - 不要在没有 centralized critic 的情况下继续调 dual PPO。
 - 不要把 v1/v2 数字混在一起。
+
+---
+
+## P0 执行记录（2026-11-20）
+
+### 状态
+
+| 任务 | 状态 |
+|---|---|
+| P0-1 队伍级终止 | done |
+| P0-2 Centralized critic | done |
+| P0-3 Agent identity（zero-init） | done |
+| P0-4 MAPPO trainer | done |
+| P0-5 2v2 50 种子 | **failed** |
+
+### 实现
+
+- bridge `teamTermination`：
+  - A1 死亡不结束；
+  - A 队全灭 / B 队全灭 / timeout 才结束；
+  - A1 死后不再发送动作。
+- `NvnDualEnv` 默认 `teamTermination=True`；
+- `CentralizedCritic(o1,o2,team_stats)`；
+- `RecurrentEntityPointerPolicy(identity_size=2)`：
+  - A1 `[1,0]`，A2 `[0,1]`；
+  - identity projection **zero-init**，初始不破坏旧 policy；
+- `train_mappo_dual.py`。
+
+### 结果
+
+| 实验 | 2v2 |
+|---|---:|
+| MAPPO 512（identity 随机初始化） | 2/10 |
+| MAPPO 2048（identity 随机初始化） | 4/20 |
+| MAPPO 512（identity zero-init） | 7/20 |
+| MAPPO 2048（identity zero-init，lr 3e-5） | **7/20（35%）** |
+
+### 判定
+
+```text
+P0 未通过：2v2 35%，低于基线 62%。
+```
+
+### 卡点
+
+1. MAPPO 没有把双 learner 拉到基线以上；
+2. 延长训练 512→2048 没有提升（7/20 不变）；
+3. identity 修正只把 2–4/20 提到 7/20，仍远低于 62%；
+4. 说明问题不只是“缺 centralized critic”，而是：
+   - 共享 actor 的 A1/A2 行为仍然同质；
+   - 2v2 需要协同动作/角色分化；
+   - 当前 team reward 不足以教会分工；
+   - 可能还缺 BC/DAgger 冷启动或协同 reward。
+
+### 当前决定
+
+```text
+不替换 v2 基线（1v2 82%，2v2 62%）。
+P0 标记 failed，暂停继续堆 MAPPO 步数。
+下一步需要先解决“双 actor 协同/分工”问题，而不是继续调 PPO 超参。
+```
+
+### 可选下一步（需要选择）
+
+A. 先做协同 reward（集火/分担/救援），再跑 MAPPO；
+B. 先做 A2 的 BC/DAgger 冷启动，再做 MAPPO；
+C. 先做 latent role / role selector，让双 actor 分化；
+D. 回退到“脚本 A2”路线，先扩装备/怪物池。

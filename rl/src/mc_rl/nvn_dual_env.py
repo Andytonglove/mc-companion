@@ -27,7 +27,9 @@ class NvnDualEnv(NvnTargetEnv):
         )
 
     def reset(self, *, seed=None, options=None):
-        obs, info = super().reset(seed=seed, options=options)
+        opts = dict(options or {})
+        opts.setdefault("teamTermination", True)
+        obs, info = super().reset(seed=seed, options=opts)
         a2 = self._a2_obs(self.last_response)
         return np.stack([obs, a2]), info
 
