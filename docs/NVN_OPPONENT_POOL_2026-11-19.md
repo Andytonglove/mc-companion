@@ -190,3 +190,46 @@ probability: standard_1v2 0.57, 其他 0.14（floor 生效）
 2. 加 replay/周期评估，防止 2v2 下滑；
 3. 把 `standard_2v2` 采样比例提高；
 4. 再加 3v3/4v4 profile。
+
+## 2048 步长跑（2026-11-19）
+
+设置：
+
+- 起点：`pfsp-ft3`（512 步修正版）；
+- 2048 步，lr 1e-5，alpha 0.5，floor 0.15，warmup 512；
+- 同一对手池。
+
+结果：
+
+| 配置 | 评估 |
+|---|---:|
+| 1v2 standard | **3/10（30%）** |
+| 1v2 hard leather | **10/10（100%）** |
+| 2v2 standard | **6/10（60%）** |
+
+池统计（训练结束）：
+
+| profile | games | wins | win rate |
+|---|---:|---:|---:|
+| standard_1v2 | 31 | 0 | 0% |
+| hard_none_1v2 | 6 | 6 | 100% |
+| hard_leather_1v2 | 6 | 6 | 100% |
+| standard_2v2 | 8 | 6 | 75% |
+
+概率：standard_1v2 0.47，hard 各 0.14，2v2 0.25。
+
+## 结论
+
+1. 512 步短跑：standard 92%、hard 100%、2v2 65%；
+2. 2048 步长跑：standard 30%、hard 100%、2v2 60%；
+3. **延长训练过拟合 hard，standard 崩溃**；
+4. PFSP 公式+floor 仍不能阻止策略向 hard 偏移；
+5. 不能继续“固定步数长跑”，必须加**周期评估 + best checkpoint + 早停**。
+
+## 下一步（必须）
+
+1. `--eval-every N`：每隔 N 步评估 standard；
+2. 保存 best（按 standard 1v2 + 2v2 综合）；
+3. standard 掉点立即回滚/停止；
+4. 加 replay/DAgger；
+5. 不要用 2048 步连续训练直接当结果。

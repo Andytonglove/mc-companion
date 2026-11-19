@@ -351,3 +351,13 @@ lr1e-5, alpha0.5, floor0.15, standard warmup256, 512步
 1v2 standard 23/25；hard leather 20/20；2v2 13/20
 未崩溃；但小样本，需 2048+步/50种子
 ```
+
+
+### 2026-11-19 · PFSP 2048 长跑
+
+```text
+短跑512：standard 92%、hard 100%、2v2 65%
+长跑2048：standard 30%、hard 100%、2v2 60%
+池统计：standard 0/31，hard 6/6，2v2 6/8
+结论：长跑过拟合 hard；需 eval-every/best/early-stop/replay
+```
