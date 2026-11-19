@@ -104,8 +104,9 @@ export function normalizeRoster(options = {}) {
   }
   const controllers = {};
   for (const { id, controller } of all) {
-    if (controller === 'learner' && id !== LEARNER_ID) {
-      throw new Error(`only ${LEARNER_ID} may be the learner (got ${id})`);
+    // A1 is the primary learner; A2 may share the same policy for dual-learner 2v2.
+    if (controller === 'learner' && id !== LEARNER_ID && id !== 'A2') {
+      throw new Error(`only ${LEARNER_ID} or A2 may be the learner (got ${id})`);
     }
     controllers[id] = controller;
   }

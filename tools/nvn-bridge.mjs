@@ -664,6 +664,7 @@ async function reset(options = {}) {
     lastAttackTick[key] = -Infinity;
     lastAttackAt[key] = -1e9;
     lastSwingAt[key] = -1e9;
+    lastTarget[key] = undefined;
     attackIssued[key] = false;
     recentDamage[key] = 0;
   }
@@ -677,6 +678,7 @@ async function reset(options = {}) {
     targetMask: mask,
     selfYaw: bots[learner]?.entity?.yaw ?? 0,
     selfPitch: bots[learner]?.entity?.pitch ?? 0,
+    ...dualEntityObs(),
     info: {
       step: 0,
       maxSteps,
@@ -824,7 +826,18 @@ function actionForLearner(action) {
   return [];
 }
 
-async function step(action) {
+function dualEntityObs() {
+  if (!roster.A.includes('A2')) return {};
+  return {
+    obsA2: obsFor('A2', nearestEnemyName('A2')),
+    entitiesA2: entitiesFor('A2'),
+    targetMaskA2: targetMaskFor(roster, 'A2', aliveMap()),
+    selfYawA2: bots.A2?.entity?.yaw ?? 0,
+    selfPitchA2: bots.A2?.entity?.pitch ?? 0,
+  };
+}
+
+async function step(action, actionA2 = null) {
   stepCount += 1;
   recentDealt = 0;
   for (const key of activeKeys) {
@@ -846,7 +859,13 @@ async function step(action) {
   }
   for (const key of activeKeys) {
     if (key === learner) continue;
-    await scriptedAct(key);
+    if (actionA2 && key === 'A2' && (roster.controllers[key] ?? 'scripted') === 'learner') {
+      const parsed = targetHeadToNine(key, actionA2);
+      lastTarget[key] = parsed.target ?? nearestEnemyName(key);
+      await applyAction(key, parsed.action, parsed.target);
+    } else {
+      await scriptedAct(key);
+    }
   }
   await waitTicks(2);
   await refreshPositions(activeKeys);
@@ -879,6 +898,7 @@ async function step(action) {
     targetMask: mask,
     selfYaw: bots[learner]?.entity?.yaw ?? 0,
     selfPitch: bots[learner]?.entity?.pitch ?? 0,
+    ...dualEntityObs(),
     reward,
     done,
     teacherAction: scriptedTeacherAction(learner),
@@ -939,7 +959,7 @@ const server = net.createServer((socket) => {
           const response = await reset(request.options ?? {});
           socket.write(`${JSON.stringify(response)}\n`);
         } else if (request.cmd === 'step') {
-          const response = await step(request.action ?? []);
+          const response = await step(request.action ?? [], request.actionA2 ?? null);
           socket.write(`${JSON.stringify(response)}\n`);
         } else if (request.cmd === 'status') {
           socket.write(`${JSON.stringify({

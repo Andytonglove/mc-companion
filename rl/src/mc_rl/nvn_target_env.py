@@ -152,6 +152,7 @@ class NvnTargetEnv(gym.Env):
         return response
 
     def _ingest(self, response) -> dict:
+        self.last_response = response
         self._obs = build_nvn_obs(
             response.get("obs", []),
             response.get("entities"),
