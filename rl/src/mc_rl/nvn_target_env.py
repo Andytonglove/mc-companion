@@ -41,7 +41,10 @@ import numpy as np
 from gymnasium import spaces
 
 from mc_rl.entity_archetypes import VECTOR_SIZE, archetype_vector
-from mc_rl.multi_entity import SELF_SIZE, SLOT_SIZE, TEAM_SIZE, build_multi_obs
+from mc_rl.multi_entity import (
+    EQUIPMENT_SIZE, SPECIAL_SIZE, SELF_SIZE, SLOT_SIZE, TEAM_SIZE, build_multi_obs,
+    equipment_features, special_features,
+)
 
 MAX_ENTITIES = 7
 MAX_TEAM_SIZE = 4
@@ -49,7 +52,8 @@ TARGET_NVEC = MAX_ENTITIES + 1
 """8-head target-lock action: target, forward, strafe, attack, shield, jump, sprint, use."""
 ACTION_NVEC = (TARGET_NVEC, 3, 3, 2, 2, 2, 2, 3)
 TYPE_SIZE = VECTOR_SIZE
-OBS_SIZE = SELF_SIZE + MAX_ENTITIES * SLOT_SIZE + TEAM_SIZE + MAX_ENTITIES * TYPE_SIZE  # 577
+OBS_SIZE = SELF_SIZE + MAX_ENTITIES * SLOT_SIZE + TEAM_SIZE + MAX_ENTITIES * TYPE_SIZE  # 577 (v1)
+V2_OBS_SIZE = OBS_SIZE + MAX_ENTITIES * (EQUIPMENT_SIZE + SPECIAL_SIZE)  # 717
 DEFAULT_PORT = 8930
 DEFAULT_SIZES = {"A": 2, "B": 2}
 EMPTY_MASK = (1,) + (0,) * MAX_ENTITIES
@@ -69,7 +73,7 @@ def team_reward(info: dict) -> float:
     return float(reward)
 
 
-def build_nvn_obs(raw, entities, self_yaw: float = 0.0) -> np.ndarray:
+def build_nvn_obs(raw, entities, self_yaw: float = 0.0, obs_v2: bool = False) -> np.ndarray:
     """577-d obs: 7-slot multi-entity block + 7 archetype vectors.
 
     ``raw`` is the bridge's 40-d combat obs of the learner.  Absent slots
@@ -86,6 +90,8 @@ def build_nvn_obs(raw, entities, self_yaw: float = 0.0) -> np.ndarray:
         self_yaw=self_yaw,
     )
     types = np.zeros((MAX_ENTITIES, TYPE_SIZE), dtype=np.float32)
+    gear = np.zeros((MAX_ENTITIES, EQUIPMENT_SIZE), dtype=np.float32)
+    special = np.zeros((MAX_ENTITIES, SPECIAL_SIZE), dtype=np.float32)
     for index, entity in enumerate(ents):
         if not bool(entity.get("present", True)):
             continue
@@ -94,7 +100,13 @@ def build_nvn_obs(raw, entities, self_yaw: float = 0.0) -> np.ndarray:
         # the "other/cow" archetype.
         kind = entity.get("kind") or entity.get("type") or "player"
         types[index] = archetype_vector(kind)
-    return np.concatenate([base, types.reshape(-1)]).astype(np.float32)
+        if obs_v2:
+            gear[index] = equipment_features(entity)
+            special[index] = special_features(entity)
+    blocks = [base, types.reshape(-1)]
+    if obs_v2:
+        blocks += [gear.reshape(-1), special.reshape(-1)]
+    return np.concatenate(blocks).astype(np.float32)
 
 
 class NvnTargetEnv(gym.Env):
@@ -109,15 +121,18 @@ class NvnTargetEnv(gym.Env):
         timeout: float = 60.0,
         sizes: dict | None = None,
         learner: str | None = None,
+        obs_v2: bool = False,
     ):
+        self.obs_v2 = bool(obs_v2)
         self.default_sizes = dict(sizes) if sizes else dict(DEFAULT_SIZES)
         self._fixed_learner = learner
         self._sock = socket.create_connection((host, port), timeout=timeout)
         self._sock.settimeout(timeout)
         self._file = self._sock.makefile("rwb", buffering=0)
-        self.observation_space = spaces.Box(-1.0, 1.0, (OBS_SIZE,), dtype=np.float32)
+        self.observation_space = spaces.Box(
+            -1.0, 1.0, (V2_OBS_SIZE if self.obs_v2 else OBS_SIZE,), dtype=np.float32)
         self.action_space = spaces.MultiDiscrete(np.asarray(ACTION_NVEC, dtype=np.int64))
-        self._obs = np.zeros(OBS_SIZE, dtype=np.float32)
+        self._obs = np.zeros(V2_OBS_SIZE if self.obs_v2 else OBS_SIZE, dtype=np.float32)
         self._mask = np.asarray(EMPTY_MASK, dtype=np.int8)
         self._last_teacher_action = np.zeros(len(ACTION_NVEC), dtype=np.int64)
         self._roster: dict = {}
@@ -141,6 +156,7 @@ class NvnTargetEnv(gym.Env):
             response.get("obs", []),
             response.get("entities"),
             self_yaw=float(response.get("selfYaw", 0.0) or 0.0),
+            obs_v2=self.obs_v2,
         )
         mask = np.asarray(response.get("targetMask", EMPTY_MASK), dtype=np.int8)
         if mask.shape != (TARGET_NVEC,):

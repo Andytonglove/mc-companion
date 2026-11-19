@@ -147,3 +147,35 @@ def test_pfsp_probability_floor_prevents_collapse():
     p = pool.probabilities()
     assert p.max() < 0.80
     assert (p >= 0.10).all()
+
+
+def make_v2_obs():
+    from mc_rl.entity_pointer import V2_OBS_SIZE
+    obs = np.zeros(V2_OBS_SIZE, dtype=np.float32)
+    obs[0] = 20.0
+    # first entity slot present, target
+    obs[7 + 0] = 1.0
+    obs[7 + 8] = 2.0
+    obs[7 + 18] = 20.0
+    # gear block starts after self + slots + team + types
+    gear_start = 7 + 7 * 23 + 3 + 7 * 58
+    obs[gear_start + 0] = 1.0       # weapon tier 0
+    obs[gear_start + 5 + 0] = 1.0   # armor tier 0
+    return obs
+
+
+def test_obs_v2_shape_and_model():
+    from mc_rl.entity_pointer import V2_OBS_SIZE, obs_to_tokens_v2, RecurrentEntityPointerPolicy
+    obs = make_v2_obs()
+    assert obs.shape == (V2_OBS_SIZE,)
+    self_vec, slot, team, types, equip, special = obs_to_tokens_v2(obs, max_entities=7)
+    assert self_vec.shape == (7,)
+    assert slot.shape == (7, 23)
+    assert types.shape == (7, 58)
+    assert equip.shape == (7, 12)
+    assert special.shape == (7, 8)
+    policy = RecurrentEntityPointerPolicy(hidden=32, heads=4, obs_v2=True)
+    out = policy.forward_obs(obs, max_entities=7)
+    assert out.target_logits.shape == (1, 8)
+    action, _, _, _ = policy.act(obs, max_entities=7)
+    assert action.shape == (8,)

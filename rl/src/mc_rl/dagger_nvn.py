@@ -19,13 +19,14 @@ def main() -> int:
     p.add_argument('--max-steps',type=int,default=120)
     p.add_argument('--out',required=True)
     p.add_argument('--recurrent',action='store_true')
+    p.add_argument('--obs-v2',action='store_true')
     a=p.parse_args()
     ck=torch.load(a.init,map_location='cpu')
     cls=RecurrentEntityPointerPolicy if a.recurrent else EntityPointerPolicy
     m=cls(hidden=ck.get('hidden',128),heads=4)
     m.load_state_dict(ck['state_dict']); m.eval()
     sizes={'A':a.a_size,'B':a.b_size}
-    env=NvnTargetEnv(port=a.port,sizes=sizes)
+    env=NvnTargetEnv(port=a.port,sizes=sizes,obs_v2=a.obs_v2)
     obs_rows=[]; act_rows=[]; ep_rows=[]
     for ep in range(a.episodes):
         opts={'sizes':sizes,'maxSteps':a.max_steps}

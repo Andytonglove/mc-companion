@@ -342,6 +342,38 @@ function targetHeadToNine(key, action) {
   };
 }
 
+
+const ITEM_TIERS = [
+  ['netherite', 5], ['diamond', 4], ['iron', 3], ['stone', 2], ['golden', 1], ['wooden', 1],
+];
+
+function itemTier(name) {
+  const n = String(name ?? '').replace('minecraft:', '');
+  for (const [needle, tier] of ITEM_TIERS) if (n.includes(needle)) return tier;
+  return 0;
+}
+
+function equipmentOf(key) {
+  const bot = bots[key];
+  const slots = bot?.inventory?.slots ?? [];
+  const held = bot?.heldItem?.name ?? slots?.[36]?.name ?? '';
+  const armorNames = [5, 6, 7, 8].map((index) => slots?.[index]?.name ?? '');
+  const armorTier = Math.max(0, ...armorNames.map(itemTier));
+  const offhand = slots?.[45]?.name ?? '';
+  const inventoryNames = slots.map((slot) => slot?.name ?? '').join(' ');
+  return {
+    weaponTier: itemTier(held),
+    armorTier,
+    shield: String(offhand).includes('shield') || String(held).includes('shield') ? 1 : 0,
+    bow: /bow|crossbow/.test(held) ? 1 : 0,
+    potion: /potion/.test(inventoryNames) ? 1 : 0,
+  };
+}
+
+function emptyEquipment() {
+  return { weaponTier: 0, armorTier: 0, shield: 0, bow: 0, potion: 0 };
+}
+
 function buildEntitySlot(key, slotName) {
   const self = bots[key]?.entity?.position ?? null;
   const ally = slotName ? teamOf(roster, slotName) === teamOf(roster, key) : false;
@@ -356,6 +388,7 @@ function buildEntitySlot(key, slotName) {
       isTarget: Boolean(slotName) && !ally,
       x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 0, distance: 16,
       vx: 0, vy: 0, vz: 0, height: 1.8, health: 0, visible: 0, threat: 0,
+      ...emptyEquipment(),
     };
   }
   const pos = posCache.get(slotName)?.pos ?? bots[slotName]?.entity?.position ?? null;
@@ -372,6 +405,7 @@ function buildEntitySlot(key, slotName) {
       isTarget: !ally,
       x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 0, distance: 16,
       vx: 0, vy: 0, vz: 0, height: 1.8, health: 0, visible: 0, threat: 0,
+      ...emptyEquipment(),
     };
   }
   const dx = pos.x - self.x;
@@ -396,6 +430,7 @@ function buildEntitySlot(key, slotName) {
     health: healthOf(slotName),
     visible: hasLineOfSight(bots[key], { position: aimPos, height: entity?.height ?? 1.8 }) ? 1 : 0,
     threat: !ally && distance < 4 ? 1 : 0,
+    ...equipmentOf(slotName),
   };
 }
 

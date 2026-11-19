@@ -194,3 +194,41 @@ class EntityTracker:
         gone = [eid for eid in self.seen if eid not in current and eid in self.last]
         self.last = current
         return damages, kills, gone
+
+
+# ---- obs v2 per-entity equipment/special blocks (not part of the 40-d slot) ----
+WEAPON_TIERS = 5   # none / wood-gold / stone / iron / diamond-netherite
+ARMOR_TIERS = 4    # none / leather / iron / diamond-netherite
+EQUIPMENT_SIZE = WEAPON_TIERS + ARMOR_TIERS + 3  # + shield/bow/potion
+SPECIAL_SIZE = 8
+
+
+def equipment_features(entity: dict) -> np.ndarray:
+    """12-d equipment vector: weapon tier, armor tier, shield, bow, potion."""
+    if not bool(entity.get("present", True)):
+        return np.zeros(EQUIPMENT_SIZE, dtype=np.float32)
+    out = np.zeros(EQUIPMENT_SIZE, dtype=np.float32)
+    weapon = int(entity.get("weaponTier", 0) or 0)
+    armor = int(entity.get("armorTier", 0) or 0)
+    out[min(max(weapon, 0), WEAPON_TIERS - 1)] = 1.0
+    out[WEAPON_TIERS + min(max(armor, 0), ARMOR_TIERS - 1)] = 1.0
+    out[WEAPON_TIERS + ARMOR_TIERS] = float(bool(entity.get("shield", 0)))
+    out[WEAPON_TIERS + ARMOR_TIERS + 1] = float(bool(entity.get("bow", 0)))
+    out[WEAPON_TIERS + ARMOR_TIERS + 2] = float(bool(entity.get("potion", 0)))
+    return out
+
+
+def special_features(entity: dict) -> np.ndarray:
+    """8-d special-state vector (creeper fuse, bow drawn, projectile, ...)."""
+    if not bool(entity.get("present", True)):
+        return np.zeros(SPECIAL_SIZE, dtype=np.float32)
+    return np.asarray([
+        float(bool(entity.get("creeperFuse", 0))),
+        float(bool(entity.get("bowDrawn", 0))),
+        float(bool(entity.get("projectileNearby", 0))),
+        float(bool(entity.get("potionEffectActive", 0))),
+        float(bool(entity.get("aggroOnLearner", entity.get("threat", 0)))),
+        float(bool(entity.get("focusGroup", 0))),
+        float(bool(entity.get("visible", 1))),
+        float(entity.get("attackCooldown", 1.0) or 0.0),
+    ], dtype=np.float32)

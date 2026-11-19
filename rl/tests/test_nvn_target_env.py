@@ -13,7 +13,9 @@ from mc_rl.entity_pointer import (
     masks_from_slot,
     obs_to_tokens,
 )
-from mc_rl.multi_entity import SELF_SIZE, SLOT_SIZE, TEAM_SIZE, build_multi_obs
+from mc_rl.multi_entity import (
+    EQUIPMENT_SIZE, SPECIAL_SIZE, SELF_SIZE, SLOT_SIZE, TEAM_SIZE, build_multi_obs,
+)
 from mc_rl.nvn_target_env import (
     ACTION_NVEC,
     MAX_ENTITIES,
@@ -334,3 +336,20 @@ def test_entity_pointer_consumes_577_obs():
         assert env.action_masks()[1:].tolist() == [1, 1, 1, 0, 0, 0, 0]
     finally:
         env.close()
+
+
+def test_obs_v2_size_and_equipment_block():
+    from mc_rl.nvn_target_env import V2_OBS_SIZE
+    entities = scene({"A": 2, "B": 2})[0]
+    obs = build_nvn_obs(raw_obs(), entities, self_yaw=0.25, obs_v2=True)
+    assert obs.shape == (V2_OBS_SIZE,)
+    assert V2_OBS_SIZE == 717
+    base_size = SELF_SIZE + MAX_ENTITIES * SLOT_SIZE + TEAM_SIZE
+    type_size = MAX_ENTITIES * TYPE_SIZE
+    gear_size = MAX_ENTITIES * EQUIPMENT_SIZE
+    gear = obs[base_size + type_size:base_size + type_size + gear_size].reshape(MAX_ENTITIES, EQUIPMENT_SIZE)
+    special = obs[base_size + type_size + gear_size:].reshape(MAX_ENTITIES, SPECIAL_SIZE)
+    assert gear.shape == (MAX_ENTITIES, EQUIPMENT_SIZE)
+    assert special.shape == (MAX_ENTITIES, SPECIAL_SIZE)
+    assert gear[0].sum() > 0  # B1 present
+    assert special[0].sum() > 0

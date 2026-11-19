@@ -17,10 +17,11 @@ def main() -> int:
     p.add_argument('--b-behavior',default='standard')
     p.add_argument('--b-gear',default='default')
     p.add_argument('--distance',type=float,default=3.5)
+    p.add_argument('--obs-v2',action='store_true')
     p.add_argument('--out',required=True)
     a=p.parse_args()
     sizes={'A':a.a_size,'B':a.b_size}
-    env=NvnTargetEnv(port=a.port,sizes=sizes)
+    env=NvnTargetEnv(port=a.port,sizes=sizes,obs_v2=a.obs_v2)
     obs_rows=[]; act_rows=[]; ep_rows=[]
     try:
         for ep in range(a.episodes):
