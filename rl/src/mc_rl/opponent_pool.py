@@ -50,10 +50,14 @@ STANDARD_POOL: tuple[OpponentProfile, ...] = (
 
 
 class PFSPPool:
-    def __init__(self, profiles=STANDARD_POOL, alpha: float = 1.0, eps: float = 0.05):
+    def __init__(self, profiles=STANDARD_POOL, alpha: float = 1.0, eps: float = 0.05,
+                 floor: float = 0.0):
         self.profiles = tuple(profiles)
         self.alpha = float(alpha)
         self.eps = float(eps)
+        self.floor = float(floor)
+        if not 0.0 <= self.floor < 1.0:
+            raise ValueError("floor must be in [0, 1)")
         self.wins = {p.name: 0 for p in self.profiles}
         self.games = {p.name: 0 for p in self.profiles}
 
@@ -64,7 +68,13 @@ class PFSPPool:
     def probabilities(self) -> np.ndarray:
         w = np.array([(1.0 - self.win_rate(p.name) + self.eps) ** self.alpha for p in self.profiles], dtype=np.float64)
         w = np.maximum(w, 1e-6)
-        return w / w.sum()
+        p = w / w.sum()
+        # Probability floor prevents a single weak profile from consuming the
+        # whole batch and collapsing the policy.
+        if self.floor > 0:
+            p = np.maximum(p, self.floor)
+            p = p / p.sum()
+        return p
 
     def sample(self, rng: np.random.Generator) -> OpponentProfile:
         p = self.probabilities()
@@ -77,7 +87,7 @@ class PFSPPool:
             self.wins[profile.name] += 1
 
     def state(self) -> dict:
-        return {"alpha": self.alpha, "eps": self.eps,
+        return {"alpha": self.alpha, "eps": self.eps, "floor": self.floor,
                 "profiles": [asdict(p) for p in self.profiles],
                 "wins": self.wins, "games": self.games,
                 "win_rate": {p.name: self.win_rate(p.name) for p in self.profiles},

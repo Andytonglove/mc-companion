@@ -342,3 +342,12 @@ PFSP 2048步：standard 1v2 评估 1/10；训练崩溃
 统计：standard_1v2 65/76 采样，win rate 6%
 结论：PFSP 公式生效但训练不稳；需降 lr/温度/replay
 ```
+
+
+### 2026-11-19 · PFSP 修正版
+
+```text
+lr1e-5, alpha0.5, floor0.15, standard warmup256, 512步
+1v2 standard 23/25；hard leather 20/20；2v2 13/20
+未崩溃；但小样本，需 2048+步/50种子
+```

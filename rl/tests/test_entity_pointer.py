@@ -137,3 +137,13 @@ def test_pfsp_pool_prioritizes_weak_opponent():
     opts = STANDARD_POOL[0].options()
     assert opts['sizes'] == {'A': 1, 'B': 2}
     assert opts['healths'] == {'B1': 12, 'B2': 12}
+
+
+def test_pfsp_probability_floor_prevents_collapse():
+    from mc_rl.opponent_pool import PFSPPool, STANDARD_POOL
+    pool = PFSPPool(STANDARD_POOL, alpha=1.0, eps=0.01, floor=0.15)
+    for _ in range(20):
+        pool.update(STANDARD_POOL[0], True)  # learner dominates standard
+    p = pool.probabilities()
+    assert p.max() < 0.80
+    assert (p >= 0.10).all()

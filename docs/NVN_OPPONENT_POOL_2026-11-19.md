@@ -134,3 +134,59 @@ cd rl
 3. 加 replay：每轮保留 standard 样本；
 4. 先只混 standard_1v2 + standard_2v2，再加 hard；
 5. 训练中周期评估 standard，掉点就回滚。
+
+## 修正版 PFSP（2026-11-19）
+
+修正项：
+
+- lr：3e-5 → **1e-5**；
+- PFSP alpha：1.0 → **0.5**；
+- 新增 `--pfsp-floor 0.15`，防止单一 profile 吃掉 batch；
+- 新增 `--standard-warmup-steps 256`，先用 standard 1v2 稳定，再进池；
+- 总步数 512（warmup 256 + pool 256），只做筛查。
+
+命令：
+
+```bash
+.venv/bin/python -B -m mc_rl.train_entity_pointer_ppo \
+  --recurrent --nvn --port 8930 \
+  --a-size 1 --b-size 2 --b-hp 12 --max-entities 7 \
+  --opponent-pool --pfsp-alpha 0.5 --pfsp-floor 0.15 \
+  --standard-warmup-steps 256 \
+  --init runs/nvn-general-pointer/1v2-b12/policy.pt \
+  --steps 512 --lr 1e-5 \
+  --out runs/nvn-general-pointer/pfsp-ft3
+```
+
+结果（短筛查）：
+
+| 配置 | 胜 |
+|---|---:|
+| 1v2 standard | **23/25（92%）** |
+| 1v2 hard leather | **20/20（100%）** |
+| 2v2 standard | **13/20（65%）** |
+
+池统计：
+
+```text
+standard_1v2   2 games
+hard_none      1
+hard_leather   3
+standard_2v2   1
+probability: standard_1v2 0.57, 其他 0.14（floor 生效）
+```
+
+## 解释
+
+- 没有出现上一轮 1/10 的崩溃；
+- standard 保持 92%，hard 100%，2v2 65%；
+- 但这是 **25/20/20 局筛查**，不是 50 种子；
+- 训练只 512 步、池只走了 7 局，统计很小；
+- 不能当最终结论，只能说明修正方向有效。
+
+## 下一步
+
+1. 用 2048+ 步、50 种子重跑；
+2. 加 replay/周期评估，防止 2v2 下滑；
+3. 把 `standard_2v2` 采样比例提高；
+4. 再加 3v3/4v4 profile。

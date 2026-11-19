@@ -53,6 +53,8 @@ def main() -> int:
     p.add_argument("--distance", type=float, default=3.5)
     p.add_argument("--opponent-pool", action="store_true")
     p.add_argument("--pfsp-alpha", type=float, default=1.0)
+    p.add_argument("--pfsp-floor", type=float, default=0.0)
+    p.add_argument("--standard-warmup-steps", type=int, default=0)
     a = p.parse_args()
     torch.manual_seed(a.seed); np.random.seed(a.seed)
     sizes = {"A": a.a_size, "B": a.b_size}
@@ -66,12 +68,12 @@ def main() -> int:
         model.load_state_dict(ckpt["state_dict"] if "state_dict" in ckpt else ckpt)
         print(f"loaded {a.init}", flush=True)
     opt = torch.optim.Adam(model.parameters(), lr=a.lr)
-    pool = PFSPPool(alpha=a.pfsp_alpha) if (a.nvn and a.opponent_pool) else None
+    pool = PFSPPool(alpha=a.pfsp_alpha, floor=a.pfsp_floor) if (a.nvn and a.opponent_pool) else None
     pool_rng = np.random.default_rng(a.seed + 12345)
     current_profile = None
     def reset_training(seed: int):
         nonlocal current_profile
-        if pool is not None:
+        if pool is not None and total >= a.standard_warmup_steps:
             current_profile = pool.sample(pool_rng)
             return env.reset(seed=seed, options=current_profile.options())
         current_profile = None
