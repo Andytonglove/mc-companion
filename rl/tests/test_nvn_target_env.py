@@ -251,6 +251,14 @@ def test_team_block_and_type_block_layout():
     assert np.abs(types[3]).sum() > 0  # A2 present
     assert not types[4].any()           # padding
     assert not types[6].any()
+    # Slot type flags use kind, so player slots are "other" class, not zombie.
+    slot0 = obs[SELF_SIZE:SELF_SIZE + SLOT_SIZE]
+    assert slot0[4] == 0.0 and slot0[5] == 0.0 and slot0[6] == 0.0
+    assert slot0[7] == 1.0  # typeOther for a player entity
+    # Bots must encode as "player", not the fallback "other"/"cow".
+    from mc_rl.entity_archetypes import CLASS_INDEX, CLASS_SIZE
+    for idx in (0, 3):
+        assert int(types[idx][:CLASS_SIZE].argmax()) == CLASS_INDEX["player"]
 
 
 def test_step_masks_dead_enemy_and_ally_slots():

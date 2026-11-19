@@ -88,7 +88,7 @@ def slot_features(
         1.0 if entity.get("isPlayer") else 0.0,
         1.0 if is_ally else 0.0,
         1.0 if entity.get("isTarget", True) else 0.0,
-        *_type_flags(entity.get("name", "")),
+        *_type_flags(entity.get("kind") or entity.get("name", "")),
         _clip(d / 16.0), _clip(dx / 16.0), _clip(dz / 16.0), _clip(dy / 4.0),
         _clip(math.sin(bearing)), _clip(math.cos(bearing)),
         _clip(float(entity.get("vx", 0.0)) / 0.6),

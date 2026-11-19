@@ -89,7 +89,11 @@ def build_nvn_obs(raw, entities, self_yaw: float = 0.0) -> np.ndarray:
     for index, entity in enumerate(ents):
         if not bool(entity.get("present", True)):
             continue
-        types[index] = archetype_vector(entity.get("name"))
+        # Use the actual entity kind (player/zombie/skeleton/...), not the
+        # display name (NvnB1...), which previously collapsed every bot to
+        # the "other/cow" archetype.
+        kind = entity.get("kind") or entity.get("type") or "player"
+        types[index] = archetype_vector(kind)
     return np.concatenate([base, types.reshape(-1)]).astype(np.float32)
 
 
