@@ -88,6 +88,7 @@ const lastHealth = Object.fromEntries(ALL_BOTS.map((key) => [key, 20]));
 const lastAttackTick = Object.fromEntries(ALL_BOTS.map((key) => [key, -Infinity]));
 const lastAttackAt = Object.fromEntries(ALL_BOTS.map((key) => [key, -1e9]));
 const lastSwingAt = Object.fromEntries(ALL_BOTS.map((key) => [key, -1e9]));
+const lastTarget = {};
 const attackIssued = Object.fromEntries(ALL_BOTS.map((key) => [key, false]));
 const recentDamage = Object.fromEntries(ALL_BOTS.map((key) => [key, 0]));
 
