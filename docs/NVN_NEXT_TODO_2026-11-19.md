@@ -1,0 +1,379 @@
+# NvN 通用打斗模型 · 执行 TODO（2026-11-19）
+
+> 目标：让同一个通用打斗 policy 在 Minecraft 场景下支持 NvN，对手可以是不同装备玩家、怪物、混编队伍。
+>
+> 本文是接下来执行的唯一 TODO 清单。每完成一项，更新本文件的状态和结果，不另开平行清单。
+
+---
+
+## 0. 当前基线（不要回退）
+
+### 模型
+
+```text
+RecurrentEntityPointerPolicy
+obs v2: 717 = 7 + 7*(23 slot + 58 archetype + 12 equipment + 8 special) + 3
+权重: rl/runs/nvn-general-pointer/obs-v2/1v2-ft/policy.pt
+```
+
+### 50 种子 / 筛查结果
+
+| 配置 | 结果 | 备注 |
+|---|---:|---|
+| 1v1 | 18/20 | v2 |
+| 1v2 B12 | 41/50（82%） | v2 |
+| 2v2 | 31/50（62%） | v2，当前最弱 |
+| 2v3 B12 | 18/20 | v2 |
+| 3v3 B12 | 50/50 | v2 |
+| 4v4 B12 | 20/20 | v2 |
+| 1v2 hard leather | 20/20 | v2 |
+
+### 已证伪/不可用
+
+- hard-only 微调：1v2 hard 100%，但 2v2 从 80% 掉到 50%。
+- 2v2-only PPO：2v2 从 62% 掉到 45%。
+- PFSP 长跑 2048 步：standard 从 92% 掉到 30%。
+- 双 learner 朴素共享 policy：2v2 6/20；双 PPO 512 步 0/10。
+- 仅加队友意图字段：2v2 仍是 62%。
+
+### 当前结论
+
+```text
+v2 单 policy 是当前唯一可用通用基线。
+2v2 是瓶颈，原因不是“训练不够”，而是缺 centralized critic / 信用分配 / 协同机制。
+```
+
+---
+
+## 1. 执行原则（所有任务适用）
+
+1. **50 种子才算结论**；10–20 局只用于筛查。
+2. 每个实验必须记录：
+   - 配置；
+   - 种子范围；
+   - 胜率；
+   - 是否替换基线；
+   - 失败原因。
+3. 不能只报提升项；**回归必须同时报**。
+4. 旧 v1（577）与 v2（717）不能直接比较。
+5. hard 配置先测 teacher；teacher 0/10 的配置不作为训练目标。
+6. 训练/评估一次只用一个 server + 一个 bridge，避免 RCON 并发。
+7. 每完成一项：测试通过、提交、更新本文件状态。
+
+---
+
+## 2. P0：MAPPO 2v2（最高优先）
+
+### 目标
+
+用 MAPPO 替代当前“共享 actor + 平均 value”的 dual PPO，先把 2v2 做到 **≥70%（50 种子）**，同时 1v2 不低于 **75%**。
+
+### P0-1 队伍级终止条件
+
+**问题**：当前 `NvnTargetEnv` 在 A1 死亡时结束 episode，A2 无法继续，A1 也拿不到后续信用。
+
+**改动**：
+
+- [ ] bridge 增加 `teamTermination` 选项；
+- [ ] 开启时：
+  - A 队全灭 → done；
+  - B 队全灭 → done；
+  - timeout → done；
+  - **A1 单独死亡不等于 done**；
+- [ ] `NvnDualEnv` 默认开启；
+- [ ] A1 死亡后不再发送 A1 动作，或用 no-op/mask；
+- [ ] 测试：A1 死亡后 A2 仍能继续，直到 A 队全灭。
+
+**验收**：
+
+```text
+2v2 手动 smoke：A1 死后 episode 不结束；
+A 队全灭 / B 队全灭 / timeout 才结束。
+```
+
+### P0-2 Centralized critic
+
+**新增**：`rl/src/mc_rl/mappo.py` 或 `train_mappo_dual.py`
+
+- [ ] `CentralizedCritic`：
+  ```text
+  input = concat(o1, o2, alive1, alive2, team_stats)
+  output = V_team
+  ```
+- [ ] team_stats：
+  - A 队总血；
+  - B 队总血；
+  - A/B 存活人数；
+  - 时间步。
+- [ ] value normalization（running mean/std）；
+- [ ] critic 只在训练时使用，评估不需要。
+
+**验收**：
+
+```text
+V_team shape = (B, 1)；
+2v2 smoke 不报 shape/NaN。
+```
+
+### P0-3 Agent identity（不是 role label）
+
+- [ ] 给 actor 加 identity embedding：
+  ```text
+  A1 -> [1, 0]
+  A2 -> [0, 1]
+  ```
+- [ ] `embedding = embedding + identity_proj(identity)`；
+- [ ] **不要**输入 `primary/support` 这类人工角色；
+- [ ] 角色由策略自己学。
+
+**验收**：
+
+```text
+同一 policy，identity 不同，输出可以不同；
+去掉 identity 的对照组结果记录。
+```
+
+### P0-4 MAPPO trainer
+
+- [ ] `rl/src/mc_rl/train_mappo_dual.py`
+- [ ] 共享 actor + centralized critic；
+- [ ] team reward；
+- [ ] GAE(λ=0.95)；
+- [ ] PPO clip 0.2；
+- [ ] per-agent actor loss，再求和/平均；
+- [ ] actor loss 只对 alive agent 计算；
+- [ ] entropy 0.01；
+- [ ] 初始 lr 1e-5，epochs 5，minibatch 256；
+- [ ] 先 5000 步，再按曲线调整。
+
+**验收**：
+
+```text
+2v2 smoke 500 步不崩；
+保存 policy.pt + critic.pt；
+训练日志含 actor_loss / critic_loss / entropy / value。
+```
+
+### P0-5 2v2 评估
+
+- [ ] 2v2 50 种子（独立种子块）；
+- [ ] 1v2 50 种子（回归）；
+- [ ] 3v3 20 种子（回归）。
+
+**P0 通过条件**：
+
+```text
+2v2 ≥70%（目标）
+2v2 ≥62%（最低非劣）
+1v2 ≥75%
+3v3 ≥90%
+无 NaN / 无 RCON timeout 导致的假失败
+```
+
+如果 2v2 <62%：不替换基线，记录失败并进入 P1。
+
+---
+
+## 3. P1：MA-POCA 死后信用
+
+### 目标
+
+在 MAPPO 基础上，让 A1/A2 死亡后仍能获得团队信用，提升 2v2 和后续 3v3/4v4。
+
+### P1-1 Posthumous token
+
+- [ ] 每个 agent 维护：
+  ```text
+  last_obs
+  last_hidden
+  alive
+  ```
+- [ ] 死亡后：
+  - actor 不再输出动作；
+  - centralized critic 使用 `last_obs` 或 learned posthumous embedding；
+  - 不能直接用全零。
+- [ ] 增加 `alive_mask` 给 critic。
+
+### P1-2 GAE / actor loss
+
+- [ ] 死前动作仍参与 GAE；
+- [ ] 死后动作不计 actor loss；
+- [ ] 团队 reward 持续到 episode 结束；
+- [ ] A1 死亡后 A2 继续，A1 的 past action 通过 team return 获得信用。
+
+### P1-3 评估
+
+- [ ] 2v2 50 种子；
+- [ ] 1v2 50 种子；
+- [ ] 3v3 20 种子。
+
+**P1 通过条件**：
+
+```text
+2v2 ≥70%
+1v2 ≥75%
+3v3 ≥90%
+```
+
+如果没有提升：记录“MA-POCA 在当前 2v2 规模无明显收益”，不要强行替换。
+
+---
+
+## 4. P2：角色自涌现（不硬编码）
+
+> 只有在 P0/P1 稳定后才做。
+
+### P2-1 Latent role
+
+- [ ] 每个 episode 为每个 agent 采样 `z_i ~ Categorical(K)`，K=2；
+- [ ] actor 输入 `obs + identity + z`；
+- [ ] 不指定 z 的含义；
+- [ ] 记录不同 z 的行为分布。
+
+### P2-2 对称性破缺 / 防塌缩
+
+- [ ] diversity regularization：不同 z 的动作分布要有差异；
+- [ ] 或角色交换增强：随机交换 A1/A2 出生位置/identity；
+- [ ] 监控：
+  - target overlap；
+  - distance distribution；
+  - shield/attack ratio；
+  - damage taken/dealt。
+
+### P2-3 角色评估
+
+- [ ] 2v2 50 种子；
+- [ ] 与 MAPPO 基线对比；
+- [ ] 如果角色分化但胜率不升，记录“分化 ≠ 更强”。
+
+**P2 通过条件**：
+
+```text
+2v2 ≥75%（目标）
+或 2v2 不降且角色指标明显分化
+```
+
+---
+
+## 5. P3：对手/装备/怪物池
+
+> 先让 2v2 稳定，再扩分布。
+
+### P3-1 装备池
+
+- [ ] 玩家武器档位：none / wood / stone / iron / diamond；
+- [ ] 护甲档位：none / leather / iron / diamond；
+- [ ] 盾 / 弓 / 药水；
+- [ ] 每 episode 随机 loadout；
+- [ ] held-out 装备组合评估。
+
+### P3-2 怪物接入
+
+- [ ] bridge 支持 mob：zombie / skeleton / creeper / spider；
+- [ ] mob 的 `kind` 进入 archetype；
+- [ ] special 字段真实填充：
+  - creeper fuse；
+  - skeleton bow drawn；
+  - projectile nearby；
+  - potion effect。
+- [ ] 1v1 mob → 1v2 mixed → 2v2 mixed。
+
+### P3-3 PFSP（修正版）
+
+- [ ] 只用 teacher 可赢的 hard 配置；
+- [ ] `--pfsp-floor 0.15`；
+- [ ] `--standard-warmup-steps 256`；
+- [ ] `eval-every` + best checkpoint + early stop；
+- [ ] 禁止固定 2048 长跑直接当结果。
+
+**P3 通过条件**：
+
+```text
+装备 held-out ≥50%
+1v1 mob ≥60%
+mixed 2v2 ≥50%
+standard 2v2 不低于 62%
+```
+
+---
+
+## 6. P4：评估矩阵
+
+- [ ] 1v1 / 1v2 / 2v2 / 2v3 / 3v3 / 4v4，各 50 种子；
+- [ ] hard B（teacher 可赢档）；
+- [ ] held-out 装备；
+- [ ] mob / mixed；
+- [ ] 独立种子块：训练种子与评估种子不重叠；
+- [ ] 结果写入 `docs/NVN_RESULTS_<date>.md`。
+
+**P4 通过条件**：
+
+```text
+所有主配置 ≥ gate；
+2v2 ≥70%；
+无“只报最好配置”的结论。
+```
+
+---
+
+## 7. P5：真实 1.21.6 专服验收
+
+> 仅在 code + tests 通过后询问用户；不提前征询 EULA。
+
+- [ ] 用户确认接受 Minecraft EULA；
+- [ ] 启动本地 1.21.6 专服；
+- [ ] 真实 server 跑 1v1/2v2/3v3；
+- [ ] 记录延迟、tick、死亡/复活差异；
+- [ ] 结果与本地训练服分开报告。
+
+---
+
+## 8. 执行顺序
+
+```text
+P0-1 队伍终止
+P0-2 centralized critic
+P0-3 identity
+P0-4 MAPPO trainer
+P0-5 2v2/1v2 50 种子
+  ↓ 通过
+P1-1 posthumous token
+P1-2 GAE/actor mask
+P1-3 50 种子
+  ↓ 通过
+P2 角色自涌现
+  ↓
+P3 装备/怪物/PFSP
+  ↓
+P4 全矩阵
+  ↓
+P5 真实专服
+```
+
+---
+
+## 9. 每项完成后的记录模板
+
+```text
+### <task id> <title>
+状态: done / failed / blocked
+提交: <sha>
+配置: ...
+种子: ...
+结果: ...
+回归: ...
+结论: ...
+下一步: ...
+```
+
+---
+
+## 10. 不要做
+
+- 不要 hard-only 微调后直接替换基线。
+- 不要 2v2-only PPO 后直接替换基线。
+- 不要用 10–20 局当最终结论。
+- 不要给 A1/A2 硬编码 primary/support 标签。
+- 不要用 teacher 0/10 的 hard 配置训练。
+- 不要在没有 centralized critic 的情况下继续调 dual PPO。
+- 不要把 v1/v2 数字混在一起。
