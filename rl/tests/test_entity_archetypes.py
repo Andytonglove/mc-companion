@@ -53,3 +53,16 @@ def test_bosses_are_distinct_classes():
     names = ["wither", "ender_dragon", "warden"]
     classes = {CLASSES[int(archetype_vector(n)[:CLASS_SIZE].argmax())] for n in names}
     assert classes == {"boss_wither", "boss_dragon", "boss_warden"}
+
+
+def test_equipment_and_special_features():
+    from mc_rl.multi_entity import equipment_features, special_features, EQUIPMENT_SIZE, SPECIAL_SIZE
+    e = {"present": True, "weaponTier": 3, "armorTier": 2, "shield": 1, "bow": 0, "potion": 1,
+         "focusGroup": 1, "aggroOnLearner": 1, "attackCooldown": 0.5}
+    g = equipment_features(e)
+    s = special_features(e)
+    assert g.shape == (EQUIPMENT_SIZE,)
+    assert s.shape == (SPECIAL_SIZE,)
+    assert g[3] == 1.0 and g[5 + 2] == 1.0  # iron weapon, iron armor
+    assert g[9] == 1.0 and g[10] == 0.0 and g[11] == 1.0
+    assert s[4] == 1.0 and s[5] == 1.0 and s[7] == 0.5

@@ -374,6 +374,20 @@ function emptyEquipment() {
   return { weaponTier: 0, armorTier: 0, shield: 0, bow: 0, potion: 0 };
 }
 
+function entityFocusInfo(slotName) {
+  if (!slotName) return { focusGroup: 0, aggroOnLearner: 0, attackCooldown: 1 };
+  const isAlly = teamOf(roster, slotName) === teamOf(roster, learner);
+  const allyFocus = activeKeys.some((key) => key !== learner
+    && teamOf(roster, key) === 'A' && lastTarget[key] === slotName);
+  const enemyFocus = activeKeys.some((key) => teamOf(roster, key) === 'B'
+    && lastTarget[key] === learner);
+  return {
+    focusGroup: isAlly ? (lastTarget[slotName] === undefined ? 0 : 1) : (allyFocus ? 1 : 0),
+    aggroOnLearner: isAlly ? 0 : (lastTarget[slotName] === learner || enemyFocus ? 1 : 0),
+    attackCooldown: Math.max(0, Math.min(1, cooldownRatio(slotName, stepCount * ACTION_TICKS))),
+  };
+}
+
 function buildEntitySlot(key, slotName) {
   const self = bots[key]?.entity?.position ?? null;
   const ally = slotName ? teamOf(roster, slotName) === teamOf(roster, key) : false;
@@ -389,6 +403,7 @@ function buildEntitySlot(key, slotName) {
       x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 0, distance: 16,
       vx: 0, vy: 0, vz: 0, height: 1.8, health: 0, visible: 0, threat: 0,
       ...emptyEquipment(),
+      focusGroup: 0, aggroOnLearner: 0,
     };
   }
   const pos = posCache.get(slotName)?.pos ?? bots[slotName]?.entity?.position ?? null;
@@ -406,6 +421,7 @@ function buildEntitySlot(key, slotName) {
       x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 0, distance: 16,
       vx: 0, vy: 0, vz: 0, height: 1.8, health: 0, visible: 0, threat: 0,
       ...emptyEquipment(),
+      focusGroup: 0, aggroOnLearner: 0,
     };
   }
   const dx = pos.x - self.x;
@@ -431,6 +447,7 @@ function buildEntitySlot(key, slotName) {
     visible: hasLineOfSight(bots[key], { position: aimPos, height: entity?.height ?? 1.8 }) ? 1 : 0,
     threat: !ally && distance < 4 ? 1 : 0,
     ...equipmentOf(slotName),
+    ...entityFocusInfo(slotName),
   };
 }
 
@@ -756,6 +773,7 @@ async function scriptedAct(key) {
     if (distance < bestDistance) { best = enemy; bestDistance = distance; }
   }
   if (!best) return;
+  lastTarget[key] = best;
   const targetPos = posCache.get(best)?.pos ?? bots[best]?.entity?.position ?? null;
   const targetEntity = findEntity(bot, best);
   if (!targetPos || !targetEntity) return;
@@ -822,6 +840,7 @@ async function step(action) {
   } else {
     const { action: nine, target } = targetHeadToNine(learner, actionForLearner(action));
     selectedTargetName = target ?? nearestEnemyName(learner);
+    lastTarget[learner] = selectedTargetName;
     await applyAction(learner, nine, target);
   }
   for (const key of activeKeys) {
