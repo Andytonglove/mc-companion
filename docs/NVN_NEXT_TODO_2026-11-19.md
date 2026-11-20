@@ -632,3 +632,28 @@ MAPPO 微调没有超过 BC adapter；当前 2v2 最佳仍是 B1 BC adapter 90%�
 2. 3v3/4v4 50 种子；
 3. 不再用 MAPPO 直接微调 adapter；
 4. 转 C（latent role）或 D（脚本 A2 扩装备/怪物池）。
+
+---
+
+## B1 50 种子矩阵（2026-11-21）
+
+| 配置 | 结果 |
+|---|---:|
+| 2v2 adapter | **45/50（90%）** |
+| 3v3 adapter | **48/50（96%）** |
+| 4v4 adapter | **50/50（100%）** |
+| 1v2 adapter（多 block） | 46/70（66%） |
+| 1v2 基线同 seed（seed997） | 13/25 vs adapter 12/25 |
+
+结论：
+
+1. 2v2 90% 稳定；
+2. 3v3 96%、4v4 100%；
+3. 1v2 方差大（48–85%），adapter 与基线同 seed 基本一致；
+4. B1 adapter 是当前最佳通用权重；
+5. 2v2 leather 评估在长跑中 RCON 卡住，未完成，不报结果。
+
+### 下一步
+
+- C：latent role（让 A2 adapter 不再依赖硬编码角色）；
+- D：脚本 A2 + 装备/怪物池（更直接推进“通用对手”目标）。
