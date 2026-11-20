@@ -179,10 +179,14 @@ class EntityPointerPolicy(nn.Module):
     """Attention encoder + pointer target + seven non-target action heads."""
 
     def __init__(self, hidden: int = 128, heads: int = 4, dropout: float = 0.0,
-                 obs_v2: bool = False, identity_size: int = 0):
+                 obs_v2: bool = False, identity_size: int = 0, a2_adapter: bool = False):
         super().__init__()
         self.hidden = hidden
         self.obs_v2 = bool(obs_v2)
+        self.a2_adapter = None
+        if a2_adapter:
+            self.a2_adapter = nn.Sequential(nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, hidden))
+            nn.init.zeros_(self.a2_adapter[2].weight); nn.init.zeros_(self.a2_adapter[2].bias)
         self.identity_proj = nn.Linear(identity_size, hidden) if identity_size else None
         if self.identity_proj is not None:
             nn.init.zeros_(self.identity_proj.weight); nn.init.zeros_(self.identity_proj.bias)
@@ -202,6 +206,8 @@ class EntityPointerPolicy(nn.Module):
         emb, tokens = self.encoder(self_vec, slot, team, types, entity_mask, equipment, special)
         if self.identity_proj is not None and identity is not None:
             emb = emb + self.identity_proj(identity)
+        if self.a2_adapter is not None and identity is not None:
+            emb = emb + identity[:, 1:2] * self.a2_adapter(emb)
         target_logits = self.target(emb, tokens, target_mask)
         action_logits = [head(emb) for head in self.action_heads]
         return PointerOutput(target_logits, action_logits, self.critic(emb), emb, tokens)
@@ -267,10 +273,14 @@ class RecurrentEntityPointerPolicy(nn.Module):
     """
 
     def __init__(self, hidden: int = 128, heads: int = 4, dropout: float = 0.0,
-                 obs_v2: bool = False, identity_size: int = 0):
+                 obs_v2: bool = False, identity_size: int = 0, a2_adapter: bool = False):
         super().__init__()
         self.hidden = hidden
         self.obs_v2 = bool(obs_v2)
+        self.a2_adapter = None
+        if a2_adapter:
+            self.a2_adapter = nn.Sequential(nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, hidden))
+            nn.init.zeros_(self.a2_adapter[2].weight); nn.init.zeros_(self.a2_adapter[2].bias)
         self.identity_proj = nn.Linear(identity_size, hidden) if identity_size else None
         if self.identity_proj is not None:
             nn.init.zeros_(self.identity_proj.weight); nn.init.zeros_(self.identity_proj.bias)
@@ -301,6 +311,8 @@ class RecurrentEntityPointerPolicy(nn.Module):
         emb, tokens = self.encoder(self_vec, slot, team, types, entity_mask, equipment, special)
         if self.identity_proj is not None and identity is not None:
             emb = emb + self.identity_proj(identity)
+        if self.a2_adapter is not None and identity is not None:
+            emb = emb + identity[:, 1:2] * self.a2_adapter(emb)
         h, c = self.rnn(emb, hidden)
         hidden = (h, c)
         target_logits = self.target(h, tokens, target_mask)

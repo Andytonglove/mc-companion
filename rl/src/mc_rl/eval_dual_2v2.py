@@ -23,7 +23,8 @@ def main() -> int:
     a = p.parse_args()
     ckpt = torch.load(a.checkpoint, map_location="cpu")
     model = RecurrentEntityPointerPolicy(hidden=int(ckpt.get("hidden", 128)), heads=4, obs_v2=True,
-                                         identity_size=int(ckpt.get("identity_size", 0)))
+                                         identity_size=int(ckpt.get("identity_size", 0)),
+                                         a2_adapter=bool(ckpt.get("a2_adapter", False)))
     model.load_state_dict(ckpt.get("state_dict", ckpt))
     model.eval()
     sizes = {"A": 2, "B": 2}

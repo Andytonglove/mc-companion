@@ -18,6 +18,7 @@ def main() -> int:
     p.add_argument("--epochs", type=int, default=10)
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--seed", type=int, default=99)
+    p.add_argument("--a2-adapter-only", action="store_true")
     a = p.parse_args()
     torch.manual_seed(a.seed); np.random.seed(a.seed)
     d = np.load(a.dataset)
@@ -25,10 +26,14 @@ def main() -> int:
     a1 = torch.as_tensor(d["act1"], dtype=torch.long); a2 = torch.as_tensor(d["act2"], dtype=torch.long)
     ep_ids = d["episodeIds"]
     episodes = [np.where(ep_ids == e)[0] for e in np.unique(ep_ids)]
-    model = RecurrentEntityPointerPolicy(hidden=128, heads=4, obs_v2=True, identity_size=2)
+    model = RecurrentEntityPointerPolicy(hidden=128, heads=4, obs_v2=True, identity_size=2,
+                                         a2_adapter=a.a2_adapter_only)
     if a.init:
         ck = torch.load(a.init, map_location="cpu"); model.load_state_dict(ck.get("state_dict", ck), strict=False)
-    opt = torch.optim.Adam(model.parameters(), lr=a.lr); ce = nn.CrossEntropyLoss()
+    if a.a2_adapter_only:
+        for name, param in model.named_parameters():
+            param.requires_grad = "a2_adapter" in name
+    opt = torch.optim.Adam([p for p in model.parameters() if p.requires_grad], lr=a.lr); ce = nn.CrossEntropyLoss()
     for epoch in range(a.epochs):
         total = 0.0; n = 0; correct = 0
         order = np.random.permutation(len(episodes))
@@ -36,7 +41,10 @@ def main() -> int:
             ep = episodes[ei]
             h1 = h2 = None
             for idx in ep:
-                for slot, (obs, target, ident) in enumerate(((o1, a1, ID1), (o2, a2, ID2))):
+                slots = ((o2, a2, ID2),) if a.a2_adapter_only else ((o1, a1, ID1), (o2, a2, ID2))
+                for slot, (obs, target, ident) in enumerate(slots):
+                    if a.a2_adapter_only:
+                        slot = 1
                     hidden = h1 if slot == 0 else h2
                     out = model.forward_obs(obs[idx], max_entities=7, hidden=hidden, identity=ident)
                     loss = ce(out.target_logits, target[idx, 0:1])
@@ -49,7 +57,8 @@ def main() -> int:
                     correct += int((out.target_logits.argmax(-1) == target[idx, 0]).sum())
         print(f"epoch {epoch} loss={total/max(n,1):.3f} target_acc={correct/max(n,1):.3f}", flush=True)
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
-    torch.save({"state_dict": model.state_dict(), "hidden": 128, "obs_v2": True, "identity_size": 2}, out / "policy.pt")
+    torch.save({"state_dict": model.state_dict(), "hidden": 128, "obs_v2": True,
+                "identity_size": 2, "a2_adapter": a.a2_adapter_only}, out / "policy.pt")
     (out / "metrics.json").write_text(json.dumps({"samples": int(n), "target_acc": correct / max(n, 1)}))
     return 0
 

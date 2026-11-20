@@ -390,7 +390,7 @@ P5 真实专服
 | P0-2 Centralized critic | done |
 | P0-3 Agent identity（zero-init） | done |
 | P0-4 MAPPO trainer | done |
-| P0-5 2v2 50 种子 | **failed** |
+| P0-5 2v2 50 种子 | **failed（B1 adapter 修正后 45/50）** |
 
 ### 实现
 
@@ -541,3 +541,42 @@ B 需要修正才能用：
 1v2 82%
 2v2 62%
 ```
+
+---
+
+## P0-B1 A2 adapter 修正（2026-11-20）
+
+### 修正
+
+- `RecurrentEntityPointerPolicy(a2_adapter=True)`：
+  - A2 专属 zero-init residual adapter；
+  - A1 路径完全不变；
+- `train_dual_bc.py --a2-adapter-only`：
+  - 只训练 `a2_adapter`，冻结共享 actor；
+  - 只使用 A2 教师样本。
+
+### 结果
+
+| 配置 | 结果 |
+|---|---:|
+| A2 adapter BC target acc | 66.2% |
+| 2v2 dual 20 局 | **19/20（95%）** |
+| 2v2 dual 50 局 | **45/50（90%）** |
+| 1v2 单 A1 20 局 | **17/20（85%）** |
+
+### 判定
+
+```text
+B1 成功：2v2 90%，1v2 85%，不再灾难性遗忘。
+```
+
+### 说明
+
+- 2v2 从基线 62% 提升到 90%（50 种子）；
+- 1v2 保持 85%（20 种子），接近基线 82%；
+- A2 通过独立 adapter 学脚本教师行为，A1 共享权重未被破坏；
+- 这不是“完全自涌现角色”，而是 A2 适配器冷启动；
+- 下一步：
+  1. 1v2 50 种子复核；
+  2. 3v3/4v4 回归；
+  3. 用这个 adapter 权重跑 MAPPO 微调，再测 50 种子。
