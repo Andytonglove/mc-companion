@@ -45,6 +45,7 @@ import {
   targetNameForSlot,
   teamOf,
   teamReward,
+  cooperationReward,
   teamWiped,
 } from './nvn-rules.mjs';
 
@@ -101,6 +102,7 @@ let maxSteps = BASE_MAX_STEPS;
 let selectedTargetName = null;
 let bBehavior = 'standard';
 let teamTermination = false;
+let cooperationRewardEnabled = false;
 let lastPhysicsAt = Date.now();
 
 for (const key of ALL_BOTS) {
@@ -611,6 +613,7 @@ async function reset(options = {}) {
   maxSteps = Number.isFinite(Number(options.maxSteps)) ? Number(options.maxSteps) : BASE_MAX_STEPS;
   bBehavior = String(options.bBehavior ?? 'standard');
   teamTermination = Boolean(options.teamTermination ?? false);
+  cooperationRewardEnabled = Boolean(options.cooperationReward ?? false);
   stepCount = 0;
   recentDealt = 0;
   selectedTargetName = null;
@@ -890,7 +893,10 @@ async function step(action, actionA2 = null) {
   const bTeamWiped = teamWiped(roster, alive, 'B');
   const won = bTeamWiped;
   const lost = teamTermination ? aTeamWiped : (aTeamWiped || (isDead(learner) && !bTeamWiped));
-  const reward = teamReward({ damageEnemies, damageSelf, damageAlly, won, lost });
+  const cooperation = cooperationRewardEnabled
+    ? cooperationReward({ learner, ally: 'A2', lastTarget, damage: drops, before, after })
+    : 0;
+  const reward = teamReward({ damageEnemies, damageSelf, damageAlly, won, lost, cooperation });
   const timeout = stepCount >= maxSteps;
   const done = won || lost || timeout;
   const teamHP = Object.fromEntries(activeKeys.map((key) => [key, after[key] ?? 0]));
@@ -925,6 +931,7 @@ async function step(action, actionA2 = null) {
       aTeamWiped,
       bTeamWiped,
       won: Boolean(won),
+      cooperation,
       lost: Boolean(lost),
       timeout,
       selectedTarget: selectedTargetName ? NAME[selectedTargetName] : null,

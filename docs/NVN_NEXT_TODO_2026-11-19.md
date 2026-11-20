@@ -445,3 +445,47 @@ A. 先做协同 reward（集火/分担/救援），再跑 MAPPO；
 B. 先做 A2 的 BC/DAgger 冷启动，再做 MAPPO；
 C. 先做 latent role / role selector，让双 actor 分化；
 D. 回退到“脚本 A2”路线，先扩装备/怪物池。
+
+---
+
+## P0-A 协同 reward 执行记录（2026-11-20）
+
+### 实现
+
+- `nvn-rules.cooperationReward`：
+  - focus fire：A1/A2 同目标且造成伤害 +0.4；
+  - peel：A2 血量 <8 且 A1 打的是正在打 A2 的敌人 +0.3；
+  - rescue：A1 血量 <8 且 A2 打的是正在打 A1 的敌人 +0.2。
+- bridge `cooperationReward` reset 选项；
+- `NvnDualEnv` 默认开启；
+- 奖励进入 `teamReward`，同时写入 info。
+
+### 结果
+
+| 实验 | 2v2 |
+|---|---:|
+| MAPPO 2k，无协同 reward | 7/20（35%） |
+| MAPPO 2k，有协同 reward | **7/20（35%）** |
+
+### 判定
+
+```text
+A 未通过：协同 reward 没有提升 2v2。
+```
+
+### 结论
+
+1. 协同 reward 已真实进入训练（reward_sum 有变化）；
+2. 但胜率完全不变（7/20）；
+3. 说明问题不是“奖励里缺集火/救援”这么简单；
+4. 更可能：
+   - 双 actor 初始化同质，策略没有分化；
+   - 协同事件太稀疏，0.2–0.4 的 shaping 被主奖励淹没；
+   - 没有 BC/DAgger 先验，探索不到协同行为；
+   - 2v2 需要角色/动作分工，而不只是 reward。
+5. 不继续堆 reward shaping。
+
+### 下一步
+
+建议转到 **B：A2 BC/DAgger 冷启动**，再跑 MAPPO。
+如果 B 也失败，再考虑 C latent role 或 D 回退脚本 A2。

@@ -16,6 +16,7 @@ import {
   targetNameForSlot,
   teamOf,
   teamReward,
+  cooperationReward,
   teamWiped,
 } from './nvn-rules.mjs';
 
@@ -79,7 +80,7 @@ test('invalid rosters are rejected with a clear error', () => {
   );
   assert.throws(
     () => normalizeRoster({ teams: { A: ['A1'], B: [{ id: 'B1', controller: 'learner' }] } }),
-    /only A1 may be the learner/,
+    /only A1 or A2 may be the learner/,
   );
 });
 
@@ -175,4 +176,20 @@ test('reset controllers override can script the learner', () => {
   const roster = normalizeRoster({ sizes: { A: 2, B: 2 }, controllers: { A1: 'scripted' } });
   assert.equal(roster.controllers.A1, 'scripted');
   assert.equal(roster.controllers.A2, 'scripted');
+});
+
+
+test('cooperation reward: focus fire, peel, rescue', () => {
+  const focus = cooperationReward({
+    lastTarget: { A1: 'B1', A2: 'B1' }, damage: { B1: 4 }, before: { A1: 20, A2: 20 }, after: { A1: 20, A2: 20 },
+  });
+  assert.ok(focus >= 0.4);
+  const peel = cooperationReward({
+    lastTarget: { A1: 'B1', A2: 'B2', B1: 'A2' }, damage: { B1: 3 }, before: { A1: 20, A2: 6 }, after: { A1: 20, A2: 5 },
+  });
+  assert.ok(peel >= 0.3);
+  const rescue = cooperationReward({
+    lastTarget: { A1: 'B1', A2: 'B2' }, damage: {}, before: { A1: 5, A2: 20 }, after: { A1: 4, A2: 20 },
+  });
+  assert.equal(rescue, 0); // no damage this step
 });

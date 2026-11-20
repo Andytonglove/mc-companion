@@ -192,8 +192,27 @@ export function teamWiped(roster, alive, team) {
  * Dense team reward, same scale as the 2v2 target bridge:
  * damage to enemies - 0.6 * team damage taken - 0.01, +10 win, -5 loss.
  */
-export function teamReward({ damageEnemies = 0, damageSelf = 0, damageAlly = 0, won = false, lost = false } = {}) {
-  let reward = Number(damageEnemies) - 0.6 * (Number(damageSelf) + Number(damageAlly)) - 0.01;
+export function cooperationReward({
+  learner = 'A1', ally = 'A2', lastTarget = {}, damage = {}, before = {}, after = {},
+} = {}) {
+  const t1 = lastTarget[learner];
+  const t2 = lastTarget[ally];
+  const dmg1 = t1 ? Number(damage[t1] ?? 0) : 0;
+  const dmg2 = t2 ? Number(damage[t2] ?? 0) : 0;
+  let reward = 0;
+  // focus fire: both A bots hit the same target.
+  if (t1 && t1 === t2 && dmg1 > 0) reward += 0.4;
+  // peel: ally is low and learner hits the enemy targeting the ally.
+  const allyHp = Number(after[ally] ?? before[ally] ?? 20);
+  if (allyHp < 8 && t1 && lastTarget[t1] === ally && dmg1 > 0) reward += 0.3;
+  // rescue: learner is low and ally hits the enemy targeting the learner.
+  const learnerHp = Number(after[learner] ?? before[learner] ?? 20);
+  if (learnerHp < 8 && t2 && lastTarget[t2] === learner && dmg2 > 0) reward += 0.2;
+  return reward;
+}
+
+export function teamReward({ damageEnemies = 0, damageSelf = 0, damageAlly = 0, won = false, lost = false, cooperation = 0 } = {}) {
+  let reward = Number(damageEnemies) - 0.6 * (Number(damageSelf) + Number(damageAlly)) - 0.01 + Number(cooperation);
   if (won) reward += 10;
   if (lost) reward -= 5;
   return reward;
