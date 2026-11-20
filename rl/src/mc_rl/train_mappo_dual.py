@@ -27,11 +27,13 @@ def main() -> int:
     p.add_argument("--seed", type=int, default=92)
     p.add_argument("--bc-coef", type=float, default=0.0)
     p.add_argument("--bc-agent", choices=["a2", "both"], default="a2")
+    p.add_argument("--a2-adapter", action="store_true")
     p.add_argument("--eval-episodes", type=int, default=20)
     p.add_argument("--out", required=True)
     a = p.parse_args()
     torch.manual_seed(a.seed); np.random.seed(a.seed)
-    actor = RecurrentEntityPointerPolicy(hidden=128, heads=4, obs_v2=True, identity_size=2)
+    actor = RecurrentEntityPointerPolicy(hidden=128, heads=4, obs_v2=True, identity_size=2,
+                                         a2_adapter=a.a2_adapter)
     if a.init:
         ckpt = torch.load(a.init, map_location="cpu")
         state = ckpt.get("state_dict", ckpt)
@@ -131,7 +133,7 @@ def main() -> int:
         print(f"update {update} total {total} reward_sum {float(np.sum(rbuf)):.2f}", flush=True)
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     torch.save({"state_dict": actor.state_dict(), "hidden": 128, "obs_v2": True,
-                "identity_size": 2}, out / "policy.pt")
+                "identity_size": 2, "a2_adapter": a.a2_adapter}, out / "policy.pt")
     torch.save({"state_dict": critic.state_dict()}, out / "critic.pt")
     wins = 0
     for i in range(a.eval_episodes):

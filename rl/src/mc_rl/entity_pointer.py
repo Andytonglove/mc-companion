@@ -297,14 +297,14 @@ class RecurrentEntityPointerPolicy(nn.Module):
 
     def forward(self, self_vec, slot, team, types, entity_mask=None, target_mask=None, hidden=None,
                 equipment=None, special=None, identity=None):
+        if identity is not None and identity.ndim == 1:
+            identity = identity.unsqueeze(0)
         if self_vec.ndim == 1:
             self_vec, slot, team, types = (t.unsqueeze(0) for t in (self_vec, slot, team, types))
             if equipment is not None:
                 equipment = equipment.unsqueeze(0)
             if special is not None:
                 special = special.unsqueeze(0)
-            if identity is not None:
-                identity = identity.unsqueeze(0)
         b = slot.shape[0]
         if hidden is None:
             hidden = self.zero_hidden(b, slot.device)
