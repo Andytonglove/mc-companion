@@ -696,6 +696,7 @@ async function reset(options = {}) {
       selectedTarget: selectedTargetName ? NAME[selectedTargetName] : null,
       targetMask: mask,
       teacherAction: scriptedTeacherAction(learner),
+      teacherActionA2: teacherActionA2(),
       alive,
     },
   };
@@ -831,6 +832,10 @@ function actionForLearner(action) {
   return [];
 }
 
+function teacherActionA2() {
+  return roster.A.includes('A2') ? scriptedTeacherAction('A2') : null;
+}
+
 function dualEntityObs() {
   if (!roster.A.includes('A2')) return {};
   return {
@@ -915,6 +920,7 @@ async function step(action, actionA2 = null) {
     reward,
     done,
     teacherAction: scriptedTeacherAction(learner),
+    teacherActionA2: teacherActionA2(),
     info: {
       step: stepCount,
       maxSteps,

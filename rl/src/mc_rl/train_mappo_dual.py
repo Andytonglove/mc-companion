@@ -25,6 +25,8 @@ def main() -> int:
     p.add_argument("--lr", type=float, default=1e-5)
     p.add_argument("--clip", type=float, default=0.2)
     p.add_argument("--seed", type=int, default=92)
+    p.add_argument("--bc-coef", type=float, default=0.0)
+    p.add_argument("--bc-agent", choices=["a2", "both"], default="a2")
     p.add_argument("--eval-episodes", type=int, default=20)
     p.add_argument("--out", required=True)
     a = p.parse_args()
@@ -43,13 +45,17 @@ def main() -> int:
     reset_options = {"sizes": {"A": 2, "B": 2}, "controllers": {"A1": "learner", "A2": "learner"}}
     obs, info = env.reset(seed=a.seed, options=reset_options)
     hidden = [None, None]
+    teacher = [info.get("teacherAction"), info.get("teacherActionA2")]
     total = 0; update = 0
     while total < a.steps:
         obuf = [[], []]; abuf = [[], []]; logpbuf = [[], []]
         rbuf = []; dbuf = []; vbuf = []; alivebuf = [] ; tsbuf = []
+        tbuf = [[], []]
         for _ in range(a.rollout):
             acts = []; logps = []
             for slot, ident in enumerate((ID1, ID2)):
+                ta = teacher[slot]
+                tbuf[slot].append(np.asarray(ta if ta is not None else [0, 0, 0, 0, 0, 0, 0, 0], dtype=np.int64))
                 act, logp, _, hid = actor.act(obs[slot], max_entities=7, hidden=hidden[slot], identity=ident)
                 acts.append(act); logps.append(float(logp))
                 hidden[slot] = (hid[0].detach(), hid[1].detach())
@@ -68,8 +74,10 @@ def main() -> int:
             rbuf.append(float(reward)); dbuf.append(bool(term or trunc)); vbuf.append(v)
             alivebuf.append(alive); tsbuf.append(ts)
             obs = nobs; total += 1
+            teacher = [info.get("teacherAction"), info.get("teacherActionA2")]
             if term or trunc:
                 obs, info = env.reset(seed=a.seed + total, options=reset_options)
+                teacher = [info.get("teacherAction"), info.get("teacherActionA2")]
                 hidden = [None, None]
         with torch.no_grad():
             ts = torch.as_tensor(team_stats_from_info(info), dtype=torch.float32).unsqueeze(0)
@@ -84,6 +92,7 @@ def main() -> int:
         a_t = [torch.as_tensor(np.asarray(abuf[s]), dtype=torch.long) for s in (0, 1)]
         oldlogp_t = [torch.as_tensor(np.asarray(logpbuf[s]), dtype=torch.float32) for s in (0, 1)]
         alive_t = torch.as_tensor(np.asarray(alivebuf), dtype=torch.float32)
+        t_t = [torch.as_tensor(np.asarray(tbuf[s]), dtype=torch.long) for s in (0, 1)]
         ts_t = torch.as_tensor(np.asarray(tsbuf), dtype=torch.float32)
         n = len(rbuf)
         for _ in range(a.epochs):
@@ -103,6 +112,12 @@ def main() -> int:
                     surr = torch.min(ratio * adv_t[idx], torch.clamp(ratio, 1 - a.clip, 1 + a.clip) * adv_t[idx])
                     mask = alive_t[idx, slot]
                     actor_losses.append(-(surr * mask).sum() / mask.sum().clamp_min(1.0))
+                    if a.bc_coef > 0 and (a.bc_agent == "both" or slot == 1):
+                        target = t_t[slot][idx]
+                        bc = torch.nn.functional.cross_entropy(out.target_logits, target[:, 0])
+                        for j, head in enumerate(out.action_logits):
+                            bc = bc + torch.nn.functional.cross_entropy(head, target[:, j + 1])
+                        actor_losses[-1] = actor_losses[-1] + a.bc_coef * bc
                     entropies.append(sum(d.entropy() for d in dists).mean())
                 actor_loss = sum(actor_losses) / 2.0 - 0.01 * (sum(entropies) / 2.0)
                 v_pred = critic(o_t[0][idx], o_t[1][idx], ts_t[idx]).squeeze(-1)

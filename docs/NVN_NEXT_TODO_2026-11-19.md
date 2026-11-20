@@ -489,3 +489,55 @@ A 未通过：协同 reward 没有提升 2v2。
 
 建议转到 **B：A2 BC/DAgger 冷启动**，再跑 MAPPO。
 如果 B 也失败，再考虑 C latent role 或 D 回退脚本 A2。
+
+---
+
+## P0-B BC/DAgger 冷启动执行记录（2026-11-20）
+
+### 实现
+
+- `collect_dual_bc.py`：
+  - A1/A2 都由脚本教师驱动；
+  - 采集 100 局，2909 个双 agent 样本；
+- `train_dual_bc.py`：
+  - 共享 actor + identity（A1/A2）；
+  - BC 3 epochs，target acc 95.2%；
+- `eval_dual_2v2.py`：支持 identity。
+
+### 结果
+
+| 配置 | 结果 |
+|---|---:|
+| 2v2 dual BC 20 局 | **19/20（95%）** |
+| 2v2 dual BC 50 局 | **50/50（100%）** |
+| 1v2 单 A1（BC 权重） | **3/20（15%）** |
+
+### 判定
+
+```text
+B 部分成功，但不可用：2v2 100%，1v2 崩到 15%。
+```
+
+### 结论
+
+1. 双脚本教师数据可以让双 learner 在 2v2 达到 100%；
+2. 但共享 actor 在 BC 后把 A1 的 1v2 能力打崩（82% → 15%）；
+3. 这是**灾难性遗忘/过拟合 2v2 教师分布**；
+4. BC target acc 95% 不代表动作质量；A1 的 1v2 行为需要单独保真；
+5. 不能替换 v2 基线。
+
+### 下一步
+
+B 需要修正才能用：
+
+1. BC 数据分身份统计，A1 必须保留 1v2 teacher 数据；
+2. A2 单独 adapter/heads，避免改坏 A1；
+3. BC 后先做 1v2 + 2v2 双 gate，再 MAPPO；
+4. 或者回退 C（latent role）/D（脚本 A2 扩池）。
+
+当前仍以 v2 基线为准：
+
+```text
+1v2 82%
+2v2 62%
+```

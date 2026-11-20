@@ -33,7 +33,8 @@ def main() -> int:
         cls=RecurrentEntityPointerPolicy
     else:
         cls=EntityPointerPolicy
-    model=cls(hidden=ckpt.get('hidden',128),heads=4,obs_size=ckpt.get('obs_size',334),target_n=ckpt.get('target_n',5)) if a.flat else cls(hidden=ckpt.get('hidden',128),heads=4,obs_v2=a.obs_v2)
+    identity_size=int(ckpt.get('identity_size',0))
+    model=cls(hidden=ckpt.get('hidden',128),heads=4,obs_size=ckpt.get('obs_size',334),target_n=ckpt.get('target_n',5)) if a.flat else cls(hidden=ckpt.get('hidden',128),heads=4,obs_v2=a.obs_v2,identity_size=identity_size)
     model.load_state_dict(ckpt['state_dict'] if 'state_dict' in ckpt else ckpt); model.eval()
     sizes={'A':a.a_size,'B':a.b_size}
     env=NvnTargetEnv(port=a.port,sizes=sizes,obs_v2=a.obs_v2) if a.nvn else NbotTargetEnv(port=a.port)
@@ -47,7 +48,8 @@ def main() -> int:
             hidden=None
             while not done and steps<240:
                 use_hidden=a.recurrent or a.flat
-                out=model.act(torch.as_tensor(obs,dtype=torch.float32),max_entities=a.max_entities,deterministic=True,hidden=hidden) if use_hidden else model.act(torch.as_tensor(obs,dtype=torch.float32),max_entities=a.max_entities,deterministic=True)
+                ident=torch.tensor([1.0,0.0]) if identity_size else None
+                out=model.act(torch.as_tensor(obs,dtype=torch.float32),max_entities=a.max_entities,deterministic=True,hidden=hidden,identity=ident) if use_hidden else model.act(torch.as_tensor(obs,dtype=torch.float32),max_entities=a.max_entities,deterministic=True,identity=ident)
                 act=out[0]
                 if use_hidden: hidden=out[3]
                 obs,_,term,trunc,info=env.step(act.numpy()); done=term or trunc; steps+=1

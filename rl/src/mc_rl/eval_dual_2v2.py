@@ -22,7 +22,8 @@ def main() -> int:
     p.add_argument("--out", required=True)
     a = p.parse_args()
     ckpt = torch.load(a.checkpoint, map_location="cpu")
-    model = RecurrentEntityPointerPolicy(hidden=int(ckpt.get("hidden", 128)), heads=4, obs_v2=True)
+    model = RecurrentEntityPointerPolicy(hidden=int(ckpt.get("hidden", 128)), heads=4, obs_v2=True,
+                                         identity_size=int(ckpt.get("identity_size", 0)))
     model.load_state_dict(ckpt.get("state_dict", ckpt))
     model.eval()
     sizes = {"A": 2, "B": 2}
@@ -38,7 +39,8 @@ def main() -> int:
             while not done and steps < 240:
                 actions = []
                 for slot, hid in enumerate((hidden1, hidden2)):
-                    act, _, _, hid = model.act(obs[slot], max_entities=7, hidden=hid, deterministic=True)
+                    ident = torch.tensor([1.0, 0.0] if slot == 0 else [0.0, 1.0])
+                    act, _, _, hid = model.act(obs[slot], max_entities=7, hidden=hid, deterministic=True, identity=ident)
                     actions.append(act.numpy())
                     if slot == 0: hidden1 = hid
                     else: hidden2 = hid

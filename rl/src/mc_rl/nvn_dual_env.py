@@ -39,6 +39,8 @@ class NvnDualEnv(NvnTargetEnv):
         a2 = np.asarray(actions[1], dtype=np.int64).tolist()
         response = self._request({"cmd": "step", "action": a1, "actionA2": a2})
         info = self._ingest(response)
+        info["teacherAction"] = response.get("teacherAction")
+        info["teacherActionA2"] = response.get("teacherActionA2")
         a2_obs = self._a2_obs(response)
         obs = np.stack([self._obs, a2_obs])
         return obs, response.get("reward", 0.0), self._done, False, info
