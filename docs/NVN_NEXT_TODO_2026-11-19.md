@@ -692,3 +692,12 @@ zombie 9/10，skeleton 9/10，creeper 5/10（NoAI，不代表爆炸）
 结论：zombie/skeleton 可零样本迁移；creeper 需 AI/爆炸逻辑
 文档：docs/NVN_MOB_TRANSFER_2026-11-21.md
 ```
+
+
+### mob AI 更新（2026-11-21）
+
+```text
+zombie 10/10、skeleton 10/10、creeper 8/10（AI，10局）
+multi-mob 1v2 初始化阻塞：target 1 entity id missing (entities=3)
+下一步：修多目标 spawn 映射，再做 1v2 mixed
+```

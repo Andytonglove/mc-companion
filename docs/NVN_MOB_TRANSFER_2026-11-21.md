@@ -44,3 +44,46 @@
 3. 1v2 player+zombie；
 4. 再扩到 2v2/3v3 mixed；
 5. 全部 50 种子后再下结论。
+
+## 真实 AI mob（2026-11-21）
+
+`multi-mob-bridge` 新增 `MM_MOB_AI=1`，关闭 `NoAI/NoGravity`。
+
+| mob（AI） | 10 局 |
+|---|---:|
+| zombie | **10/10** |
+| skeleton | **10/10** |
+| creeper | **8/10** |
+
+对比 NoAI：
+
+| mob | NoAI | AI |
+|---|---:|---:|
+| zombie | 9/10 | 10/10 |
+| skeleton | 9/10 | 10/10 |
+| creeper | 5/10 | 8/10 |
+
+结论：
+
+1. B1 对会移动的 zombie/skeleton 仍然强；
+2. 会动的 creeper 8/10，说明爆炸/接近不是完全没处理，但仍需专项评估；
+3. 仍是单 mob、10 局筛查。
+
+## 1v2 mixed 阻塞
+
+尝试 `MM_TARGETS=2`（zombie+skeleton / 2 zombie）：
+
+```text
+RuntimeError: target 1 entity id missing (entities=3)
+```
+
+- 多目标 spawn 后，bridge 找不到第二个 target 的 entity id；
+- 这是 `multi-mob-bridge` 的多目标初始化问题，不是模型结果；
+- 1v2 mixed 暂未得到结果。
+
+### 下一步
+
+1. 修 multi-mob-bridge 多目标 spawn/entity id 映射；
+2. 再做 1v2 zombie+skeleton；
+3. 再做 player+mob；
+4. 50 种子。

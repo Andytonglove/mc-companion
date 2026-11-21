@@ -38,7 +38,20 @@ class NvnMobEnv:
         return dict(response.get("info", {}) or {})
 
     def reset(self, *, seed=None, options=None):
-        response = self.client.reset(options=options or {})
+        last = None
+        for attempt in range(3):
+            try:
+                response = self.client.reset(options=options or {})
+                break
+            except RuntimeError as exc:
+                last = exc
+                msg = str(exc)
+                if "spawn" not in msg and "entity id missing" not in msg:
+                    raise
+                import time
+                time.sleep(0.5 + attempt * 0.5)
+        else:
+            raise last
         info = self._ingest(response)
         return self._obs, info
 

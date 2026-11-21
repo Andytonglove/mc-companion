@@ -33,6 +33,7 @@ const TARGET_TYPE = process.env.MM_TARGET_TYPE ?? 'zombie';
 const TARGET_TYPES = String(process.env.MM_TARGET_TYPES ?? '')
   .split(',').map((x) => x.trim()).filter(Boolean);
 const STATIC_TARGETS = process.env.MM_STATIC === '1' || process.env.MM_STATIC === 'true';
+const MOB_AI = process.env.MM_MOB_AI === '1' || process.env.MM_MOB_AI === 'true';
 const TARGET_HEALTHS = String(process.env.MM_TARGET_HEALTHS ?? '').split(',').map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0);
 const ALLY_NAME = process.env.MM_ALLY ?? `MultiMobAlly${ARENA_ID}`;
 const ALLY_ENABLED = process.env.MM_ALLY_DISABLE !== '1' && process.env.MM_ALLY_DISABLE !== 'true';
@@ -291,7 +292,7 @@ async function spawnTargets(types, options = {}) {
     const [x, y, z] = stash[i % stash.length];
     const type = targetTypes[i];
     const spawnHealth = targetHealths[i];
-    await rcon(`summon minecraft:${type} ${x} ${y} ${z} {Tags:["mm_target","${TAG_PREFIX}_t${i}"],PersistenceRequired:1b,Silent:1b,NoAI:1b,NoGravity:1b,Health:${spawnHealth}f,DeathLootTable:"minecraft:empty"}`);
+    await rcon(`summon minecraft:${type} ${x} ${y} ${z} {Tags:["mm_target","${TAG_PREFIX}_t${i}"],PersistenceRequired:1b,Silent:1b,NoAI:${MOB_AI ? '0b' : '1b'},NoGravity:${MOB_AI ? '0b' : '1b'},Health:${spawnHealth}f,DeathLootTable:"minecraft:empty"}`);
   }
   await waitTicks(10);
   for (let i = 0; i < count; i++) {
