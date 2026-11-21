@@ -6,7 +6,18 @@
 
 ---
 
-## 0. 当前基线（不要回退）
+## 0. 当前成功方案（优先复现）
+
+B1 = v2 通用 actor + A2 独立 zero-init adapter BC 冷启动。
+
+- 复现文档：`docs/NVN_B1_REPRODUCTION_2026-11-21.md`
+- 复现脚本：`scripts/reproduce_b1.sh`
+- 权重：`rl/runs/nvn-general-pointer/obs-v2/dual-bc/adapter/policy.pt`
+- 结果：2v2 45/50（90%）、3v3 48/50（96%）、4v4 50/50（100%）
+
+---
+
+## 1. 当前基线（不要回退）
 
 ### 模型
 
