@@ -668,3 +668,15 @@ MAPPO 微调没有超过 BC adapter；当前 2v2 最佳仍是 B1 BC adapter 90%�
 
 - C：latent role（让 A2 adapter 不再依赖硬编码角色）；
 - D：脚本 A2 + 装备/怪物池（更直接推进“通用对手”目标）。
+
+
+---
+
+## P1 装备矩阵（2026-11-21）
+
+```text
+B1 2v2：none 10/10，leather 10/10，iron 0/10
+teacher 1v2 iron：0/10 -> iron 场景不合法
+结论：不在 iron/diamond 上微调；先接 mob
+文档：docs/NVN_GEAR_MATRIX_2026-11-21.md
+```
