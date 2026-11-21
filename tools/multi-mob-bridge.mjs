@@ -292,7 +292,7 @@ async function spawnTargets(types, options = {}) {
     const [x, y, z] = stash[i % stash.length];
     const type = targetTypes[i];
     const spawnHealth = targetHealths[i];
-    await rcon(`summon minecraft:${type} ${x} ${y} ${z} {Tags:["mm_target","${TAG_PREFIX}_t${i}"],PersistenceRequired:1b,Silent:1b,NoAI:${MOB_AI ? '0b' : '1b'},NoGravity:${MOB_AI ? '0b' : '1b'},Health:${spawnHealth}f,DeathLootTable:"minecraft:empty"}`);
+    await rcon(`summon minecraft:${type} ${x} ${y} ${z} {Tags:["mm_target","${TAG_PREFIX}_t${i}"],PersistenceRequired:1b,Silent:1b,NoAI:${MOB_AI ? '0b' : '1b'},NoGravity:1b,Health:${spawnHealth}f,DeathLootTable:"minecraft:empty"}`);
   }
   await waitTicks(10);
   for (let i = 0; i < count; i++) {

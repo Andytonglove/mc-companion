@@ -701,3 +701,11 @@ zombie 10/10、skeleton 10/10、creeper 8/10（AI，10局）
 multi-mob 1v2 初始化阻塞：target 1 entity id missing (entities=3)
 下一步：修多目标 spawn 映射，再做 1v2 mixed
 ```
+
+
+### 1v2 mob mixed（2026-11-21）
+
+```text
+修复 multi-mob 多目标 NoGravity；1v2 2zombie 8/10、zombie+skeleton 8/10（10局）
+下一步：50种子；player+mob；2v2 mixed
+```

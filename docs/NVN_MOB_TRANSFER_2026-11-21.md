@@ -87,3 +87,40 @@ RuntimeError: target 1 entity id missing (entities=3)
 2. 再做 1v2 zombie+skeleton；
 3. 再做 player+mob；
 4. 50 种子。
+
+## 1v2 mixed（2026-11-21）
+
+### 修复
+
+多目标 spawn 失败原因：
+
+- `MM_MOB_AI=1` 时 summon 使用 `NoGravity:0`；
+- 第二个 mob 在查找 entity id 前已经下落；
+- 仍按 `y > 90` 查找，导致 `target 1 entity id missing`。
+
+修复：
+
+- summon 阶段始终 `NoGravity:1b`；
+- 找到 entity id 后再 `data merge {NoGravity:0b}`；
+- 单目标行为不变。
+
+### 结果（10 局筛查）
+
+| 配置 | 结果 |
+|---|---:|
+| 1v2 两个 zombie（AI） | **8/10** |
+| 1v2 zombie + skeleton（AI） | **8/10** |
+
+### 结论
+
+1. B1 对 1v2 mixed mob 零样本可打到 80%；
+2. 多目标 bridge 已修复；
+3. 仍是 10 局筛查；
+4. 下一步 50 种子 + player+mob。
+
+### 下一步
+
+1. 1v2 mixed 50 种子；
+2. player + zombie / player + skeleton；
+3. 2v2 2 bots vs mobs；
+4. 再考虑 mob 专项训练。
