@@ -680,3 +680,15 @@ teacher 1v2 iron：0/10 -> iron 场景不合法
 结论：不在 iron/diamond 上微调；先接 mob
 文档：docs/NVN_GEAR_MATRIX_2026-11-21.md
 ```
+
+
+---
+
+## P2 mob 零样本迁移（2026-11-21）
+
+```text
+B1 717 policy + multi-mob bridge：
+zombie 9/10，skeleton 9/10，creeper 5/10（NoAI，不代表爆炸）
+结论：zombie/skeleton 可零样本迁移；creeper 需 AI/爆炸逻辑
+文档：docs/NVN_MOB_TRANSFER_2026-11-21.md
+```
