@@ -124,3 +124,26 @@ RuntimeError: target 1 entity id missing (entities=3)
 2. player + zombie / player + skeleton；
 3. 2v2 2 bots vs mobs；
 4. 再考虑 mob 专项训练。
+
+## 1v2 mixed 50 种子（2026-11-21）
+
+配置：zombie + skeleton，AI，单 bot 对两 mob。
+
+| seed block | 结果 |
+|---|---:|
+| 1109000–1109024 | 22/25 |
+| 1110000–1110024 | 20/25 |
+| 合计 | **42/50（84%）** |
+
+结论：
+
+- B1 零样本 1v2 mixed mob 84%；
+- 比 10 局筛查的 8/10 更稳；
+- 2 zombie 目前只有 8/10 筛查，没有 50 种子；
+- 仍不是 NvN：这是 1 bot vs 2 mobs，不是 player+mob。
+
+## 下一步
+
+- player + zombie 需要 NvN bridge 支持 mob 实体；
+- 2v2 mixed 需要多 learner + mob；
+- 先决定是否扩展 NvN bridge，还是先做 2 zombie 50 种子。

@@ -709,3 +709,11 @@ multi-mob 1v2 初始化阻塞：target 1 entity id missing (entities=3)
 修复 multi-mob 多目标 NoGravity；1v2 2zombie 8/10、zombie+skeleton 8/10（10局）
 下一步：50种子；player+mob；2v2 mixed
 ```
+
+
+### 1v2 mixed 50 种子（2026-11-21）
+
+```text
+zombie+skeleton AI 42/50（84%）
+下一步：2 zombie 50种子；player+mob 需 NvN bridge 扩展
+```
