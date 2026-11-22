@@ -773,3 +773,15 @@ MM_ENEMY2=1；2 player+zombie 48/50（96%）；2 player+skeleton 10/10
 下一步：bridge 支持 B learner -> NvnLeagueEnv -> frozen opponent pool -> 50k
 文档：docs/NVN_MARL_LEAGUE_ANALYSIS_2026-11-22.md
 ```
+
+
+---
+
+## League Phase 0（2026-11-22）
+
+```text
+bridge支持B1/B2 learner/obs/actions；NvnLeagueEnv；train_league_selfplay
+smoke 256: 0/2；2048: 0/10（A/B同权重镜像，结果异常）
+阻塞：B action/obs或side bias；先诊断镜像，再跑50k league
+文档：docs/NVN_MARL_LEAGUE_ANALYSIS_2026-11-22.md
+```

@@ -78,9 +78,9 @@ test('invalid rosters are rejected with a clear error', () => {
     () => normalizeRoster({ teams: { A: ['A1'], B: [{ id: 'B1', controller: 'nope' }] } }),
     /unknown controller/,
   );
-  assert.throws(
-    () => normalizeRoster({ teams: { A: ['A1'], B: [{ id: 'B1', controller: 'learner' }] } }),
-    /only A1 or A2 may be the learner/,
+  assert.equal(
+    normalizeRoster({ teams: { A: ['A1'], B: [{ id: 'B1', controller: 'learner' }] } }).controllers.B1,
+    'learner',
   );
 });
 

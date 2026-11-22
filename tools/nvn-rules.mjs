@@ -104,14 +104,11 @@ export function normalizeRoster(options = {}) {
   }
   const controllers = {};
   for (const { id, controller } of all) {
-    // A1 is the primary learner; A2 may share the same policy for dual-learner 2v2.
-    if (controller === 'learner' && id !== LEARNER_ID && id !== 'A2') {
-      throw new Error(`only ${LEARNER_ID} or A2 may be the learner (got ${id})`);
+    // A1 is the primary learner; A2/B1/B2 may be learners for league self-play.
+    if (controller === 'learner' && !['A1', 'A2', 'B1', 'B2'].includes(id)) {
+      throw new Error(`only A1/A2/B1/B2 may be the learner (got ${id})`);
     }
     controllers[id] = controller;
-  }
-  if (controllers[LEARNER_ID] === 'learner' && entries.B.some((entry) => entry.controller === 'learner')) {
-    throw new Error('the learner must be on team A');
   }
 
   return {

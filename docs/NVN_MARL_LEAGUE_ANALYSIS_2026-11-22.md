@@ -179,3 +179,62 @@ bridge 4-agent 支持
 -> 50k steps
 -> 50 seeds
 ```
+
+---
+
+## 7. Phase 0 已实现（2026-11-22）
+
+### bridge
+
+- `nvn-bridge.mjs` 支持 `actionB1/actionB2`；
+- 返回 `obsB1/obsB2`、`entitiesB1/B2`、`targetMaskB1/B2`；
+- `normalizeRoster` 允许 B1/B2 为 learner；
+- 原有 A1/A2 dual 路径保留。
+
+### Python
+
+- `rl/src/mc_rl/nvn_league_env.py`：4-agent obs/action；
+- `rl/src/mc_rl/train_league_selfplay.py`：one-sided league，A1/A2 训练，B1/B2 用 frozen snapshot。
+
+## 8. 第一次 league smoke
+
+### 256 steps
+
+```text
+update 1 reward -54.2
+eval 0/2
+```
+
+### 2048 steps
+
+```text
+reward 37.0, -43.3, -53.2, -102.4, -44.5, -8.8, -105.3, -10.8
+eval 0/10
+```
+
+## 9. 这个结果说明什么
+
+这不是“league 无效”的可信结论，因为：
+
+1. B 初始就是和 A 同一份 B1 权重；
+2. A/B 完全镜像，理论上应该接近 50/50；
+3. 实际 0/10，说明存在**非学习因素**：
+   - B 侧 action 是否真的生效；
+   - B 侧 observation/target mask 是否正确；
+   - 出生点/先手/攻击顺序是否偏向 B；
+   - B1/B2 controller 是否在 reset 后被正确保留。
+4. 必须先排除环境/镜像 bug，再谈 league 学习。
+
+## 10. 下一步（阻塞点）
+
+先做一个最小诊断：
+
+1. 在 bridge `info` 中记录 B1/B2 的 `attackIssued`、damage dealt/taken；
+2. 用 A/B 同一策略、零训练跑 10 局，检查：
+   - A1/A2 是否真的发出 action；
+   - B1/B2 是否真的发出 action；
+   - 双方伤害是否对称；
+3. 交换 A/B 出生侧或 learner 身份，确认是否 side bias；
+4. 修好镜像后，再跑 50k one-sided league。
+
+当前不应把 0/10 当作“MARL 失败”的证据。
