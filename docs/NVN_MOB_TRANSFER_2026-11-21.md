@@ -236,3 +236,39 @@ player + skeleton 只有 10 局筛查：
 1. player+skeleton 50 种子；
 2. 两个玩家 + 1 mob；
 3. 2v2 mixed 需要 NvN bridge 多 learner + mob。
+
+## player + skeleton 50 种子 / player + 2 zombie（2026-11-22）
+
+### player + skeleton
+
+| seed block | 结果 |
+|---|---:|
+| 1113000–1113009 | 10/10 |
+| 1117000–1117019 | 20/20 |
+| 1118000–1118019 | 19/20 |
+| 合计 | **49/50（98%）** |
+
+### player + 2 zombie（10 局筛查）
+
+```text
+10/10
+```
+
+## 当前 player+mob 结果
+
+| 配置 | 结果 |
+|---|---:|
+| player + zombie | 43/50（86%） |
+| player + skeleton | 49/50（98%） |
+| player + 2 zombie | 10/10（10局） |
+
+## 结论
+
+1. B1 零样本对“脚本玩家 + 1–2 mob”非常强。
+2. 仍不是 2v2 NvN：
+   - 1 learner；
+   - 1 scripted player；
+   - 1–2 mobs。
+3. 敌方玩家是脚本 bot。
+4. 结果说明 v2 的 entity type/pointer 泛化不只是同分布。
+5. 下一步双玩家+mob / 2v2 mixed 需要 NvN bridge 支持多 learner + mob。

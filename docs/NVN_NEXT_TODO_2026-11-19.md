@@ -743,3 +743,12 @@ MM_ALLY_ENEMY=1：1 player+zombie 8/10、1 player+skeleton 10/10（10局）
 player+skeleton 10/10（未50）
 bridge约20局需重启；下一步双玩家+mob/2v2 mixed
 ```
+
+
+### player+mob 50（2026-11-22）
+
+```text
+player+zombie 43/50（86%）；player+skeleton 49/50（98%）
+player+2 zombie 10/10（10局）
+下一步：双玩家+mob；2v2 mixed（需NvN bridge多learner+mob）
+```
