@@ -1,0 +1,181 @@
+# MARL / league self-play 诊断（2026-11-22）
+
+## 1. 先复现一个确定的 bug
+
+旧 `train_mappo_dual.py` 在 PPO 更新时：
+
+```python
+out = actor.forward_obs(o_t[slot][idx], max_entities=7, identity=ident)
+```
+
+没有传 rollout 时使用的 LSTM hidden。  
+采集 logp 用的是 `hidden_t`，更新 logp 用的是 zero hidden，ratio 从第一步就是错的。
+
+已修：
+
+```text
+rollout 时保存 (h,c)
+update 时 forward_obs(..., hidden=(h,c))
+```
+
+## 2. 修复后仍然没有提升
+
+B1 adapter 初始化，2048 steps，rollout 256，lr 1e-5，BC coef 0.05：
+
+| 模型 | 2v2 10 局（seed 970000–970009） |
+|---|---:|
+| B1 BC adapter | **10/10** |
+| 修复后 MAPPO | **7/10** |
+
+结论：**LSTM hidden bug 是真实 bug，但不是 MARL 不起作用的唯一原因。**
+
+## 3. 为什么 MARL 在当前阶段不起作用
+
+### 3.1 不是 league self-play
+
+当前训练：
+
+```text
+A1/A2 learner
+B1/B2 固定 scripted
+```
+
+没有对手池、没有历史快照、没有 PFSP、没有 ELO。  
+B 永远同一套脚本，A 只能拟合这个脚本，不能通过自博弈变强。
+
+### 3.2 bridge 只支持 A1/A2 两个 learner
+
+`nvn-bridge.mjs` 只接受 `actionA2`：
+
+- B1/B2 不能发 policy action；
+- 没有 `obsB1/obsB2`；
+- 所以真正的 4-agent self-play 目前没有环境。
+
+这是当前最大的基础设施缺口。
+
+### 3.3 样本量差两个数量级
+
+```text
+BC: 2909 samples
+MAPPO: 2048 steps = 8 个 update
+```
+
+RL 需要 10^4–10^5 级交互；现在只够 smoke test。
+
+### 3.4 更新范围不对
+
+`--a2-adapter` 只是“加 adapter”，但 optimizer 仍然是：
+
+```python
+Adam(actor.parameters())
+```
+
+所有共享权重都会更新，可能把 BC 的 A1/A2 一起改坏；  
+BC adapter 的成功恰恰来自“冻结 base，只训 adapter”。
+
+### 3.5 信用分配太粗
+
+当前是 team reward：
+
+```text
+damageEnemies - 0.6 * team damage - 0.01 + win/lose
+```
+
+两个 agent 共享同一个 advantage；  
+centralized critic 只给 team value，没有 per-agent counterfactual baseline。  
+A2 的“辅助/拉扯”价值很难被单独识别。
+
+### 3.6 recurrent PPO 只是截断近似
+
+现在保存单步 hidden，更新时把 hidden 当常量，  
+没有 sequence BPTT，也没有 recurrent replay。  
+对 LSTM policy 来说，这是高方差近似。
+
+### 3.7 评估噪声
+
+10 局不足以证明 7/10 < 10/10；  
+但同 seed 下 7/10 确实偏低，至少说明当前更新方向没有收益。
+
+## 4. 要怎么做才行
+
+### Phase 0：修基础设施
+
+1. `nvn-bridge.mjs` 支持 `actionB1/actionB2`；
+2. 返回 `obsB1/obsB2`、`entitiesB1/B2`、`targetMaskB1/B2`；
+3. Python 增加 `NvnLeagueEnv`，4 个 agent 的 obs/action；
+4. 允许 roster controllers: `A1/A2/B1/B2 = learner`。
+
+### Phase 1：league self-play
+
+```text
+main agent: A1/A2（当前策略）
+opponent pool: B1/B2 历史快照 + scripted + 当前策略
+采样: PFSP（对强对手多采，对弱对手少采）
+每 N 个 update 把当前策略加入 pool
+定期评估 vs held-out pool
+```
+
+先做 **one-sided league**：
+
+- 只训 A；
+- B 从 pool 采样 frozen policy；
+- 稳定后再做 alternating / shared-policy self-play。
+
+### Phase 2：算法和规模
+
+建议：
+
+```text
+4 个并行 env
+rollout 512
+50k–200k steps
+lr 3e-4（从 BC 初始化可 1e-4）
+entropy 0.01
+GAE 0.95
+clip 0.2
+```
+
+训练目标：
+
+```text
+PPO + KL-to-BC（防止遗忘）
++ 可选 per-agent advantage / counterfactual baseline
+```
+
+不要一上来全参数大 lr；先冻结 base 训 adapter，再解冻小 lr。
+
+### Phase 3：评估
+
+- 50 seeds；
+- 对 held-out opponent pool；
+- 对 scripted teacher；
+- 报告胜率、掉血、击杀、平均回合长度；
+- 不用训练 reward 代替。
+
+## 5. 当前建议
+
+先做 **Phase 0 + one-sided league**：
+
+```text
+A1/A2 vs frozen B1/B2 snapshot pool
+```
+
+不要继续在固定 scripted B 上跑 MAPPO。  
+固定对手下，MAPPO 最多拟合教师，不能证明能超过教师。
+
+## 6. 结论
+
+```text
+MARL 不是“算法名字不对”
+而是：环境不支持真 self-play + 样本太少 + 更新范围/信用分配不对
+```
+
+修复顺序：
+
+```text
+bridge 4-agent 支持
+-> league env
+-> frozen opponent pool
+-> 50k steps
+-> 50 seeds
+```

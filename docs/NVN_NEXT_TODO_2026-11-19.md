@@ -760,3 +760,16 @@ player+2 zombie 10/10（10局）
 MM_ENEMY2=1；2 player+zombie 48/50（96%）；2 player+skeleton 10/10
 仍是1 learner vs scripted enemies；下一步2v2/3v3多learner+mob
 ```
+
+
+---
+
+## MARL / league 诊断（2026-11-22）
+
+```text
+修复 MAPPO LSTM hidden bug 后：7/10 vs BC 10/10（同 seed）
+原因：固定 scripted B（非 league）、bridge 只支持 A1/A2 learner、2048步太少、
+      全参数更新会破坏 BC、team reward 信用粗、recurrent 截断近似
+下一步：bridge 支持 B learner -> NvnLeagueEnv -> frozen opponent pool -> 50k
+文档：docs/NVN_MARL_LEAGUE_ANALYSIS_2026-11-22.md
+```

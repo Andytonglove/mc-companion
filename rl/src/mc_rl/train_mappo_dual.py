@@ -46,11 +46,12 @@ def main() -> int:
     env = NvnDualEnv(port=a.port, sizes={"A": 2, "B": 2})
     reset_options = {"sizes": {"A": 2, "B": 2}, "controllers": {"A1": "learner", "A2": "learner"}}
     obs, info = env.reset(seed=a.seed, options=reset_options)
-    hidden = [None, None]
+    hidden = [actor.zero_hidden(1), actor.zero_hidden(1)]
     teacher = [info.get("teacherAction"), info.get("teacherActionA2")]
     total = 0; update = 0
     while total < a.steps:
         obuf = [[], []]; abuf = [[], []]; logpbuf = [[], []]
+        hbuf = [[], []]; cbuf = [[], []]
         rbuf = []; dbuf = []; vbuf = []; alivebuf = [] ; tsbuf = []
         tbuf = [[], []]
         for _ in range(a.rollout):
@@ -58,6 +59,9 @@ def main() -> int:
             for slot, ident in enumerate((ID1, ID2)):
                 ta = teacher[slot]
                 tbuf[slot].append(np.asarray(ta if ta is not None else [0, 0, 0, 0, 0, 0, 0, 0], dtype=np.int64))
+                h_in, c_in = hidden[slot]
+                hbuf[slot].append(h_in.detach().clone().reshape(128))
+                cbuf[slot].append(c_in.detach().clone().reshape(128))
                 act, logp, _, hid = actor.act(obs[slot], max_entities=7, hidden=hidden[slot], identity=ident)
                 acts.append(act); logps.append(float(logp))
                 hidden[slot] = (hid[0].detach(), hid[1].detach())
@@ -80,7 +84,7 @@ def main() -> int:
             if term or trunc:
                 obs, info = env.reset(seed=a.seed + total, options=reset_options)
                 teacher = [info.get("teacherAction"), info.get("teacherActionA2")]
-                hidden = [None, None]
+                hidden = [actor.zero_hidden(1), actor.zero_hidden(1)]
         with torch.no_grad():
             ts = torch.as_tensor(team_stats_from_info(info), dtype=torch.float32).unsqueeze(0)
             boot = float(critic(
@@ -95,6 +99,8 @@ def main() -> int:
         oldlogp_t = [torch.as_tensor(np.asarray(logpbuf[s]), dtype=torch.float32) for s in (0, 1)]
         alive_t = torch.as_tensor(np.asarray(alivebuf), dtype=torch.float32)
         t_t = [torch.as_tensor(np.asarray(tbuf[s]), dtype=torch.long) for s in (0, 1)]
+        h_t = [torch.as_tensor(np.asarray(np.stack(hbuf[s]), dtype=np.float32)) for s in (0, 1)]
+        c_t = [torch.as_tensor(np.asarray(np.stack(cbuf[s]), dtype=np.float32)) for s in (0, 1)]
         ts_t = torch.as_tensor(np.asarray(tsbuf), dtype=torch.float32)
         n = len(rbuf)
         for _ in range(a.epochs):
@@ -104,7 +110,8 @@ def main() -> int:
                 actor_losses = []
                 entropies = []
                 for slot, ident in enumerate((ID1, ID2)):
-                    out = actor.forward_obs(o_t[slot][idx], max_entities=7, identity=ident)
+                    out = actor.forward_obs(o_t[slot][idx], max_entities=7,
+                                            hidden=(h_t[slot][idx], c_t[slot][idx]), identity=ident)
                     dists = [torch.distributions.Categorical(logits=out.target_logits)]
                     dists += [torch.distributions.Categorical(logits=l) for l in out.action_logits]
                     logp = torch.zeros(len(idx))
@@ -138,7 +145,7 @@ def main() -> int:
     wins = 0
     for i in range(a.eval_episodes):
         obs, info = env.reset(seed=970000 + i, options=reset_options)
-        done = False; hidden = [None, None]; steps = 0
+        done = False; hidden = [actor.zero_hidden(1), actor.zero_hidden(1)]; steps = 0
         while not done and steps < 300:
             acts = []
             for slot, ident in enumerate((ID1, ID2)):
