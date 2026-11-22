@@ -632,7 +632,9 @@ async function reset(options = {}) {
   }
 
   const distance = clamp(Number(options.distance ?? START_DISTANCE), 2.2, 9);
-  const spots = spawnSpots(roster, { distance, arenaX: ARENA_X, zSpacing: SPAWN_Z_SPACING });
+  const swapSides = options.randomSides ? Math.random() < 0.5 : Boolean(options.swapSides);
+  const spots = spawnSpots(roster, { distance, arenaX: ARENA_X, zSpacing: SPAWN_Z_SPACING,
+                                     aSign: swapSides ? 1 : -1 });
   for (const key of activeKeys) {
     const spot = spots[key];
     await rcon(`spawnpoint ${NAME[key]} ${spot.x} ${SPAWN_Y} ${spot.z}`);

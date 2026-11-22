@@ -29,6 +29,8 @@ def main():
     p.add_argument("--bc-coef", type=float, default=0.05)
     p.add_argument("--freeze-base", action="store_true")
     p.add_argument("--eval-episodes", type=int, default=10)
+    p.add_argument("--swap-sides", action="store_true")
+    p.add_argument("--random-sides", action="store_true")
     p.add_argument("--seed", type=int, default=93)
     p.add_argument("--out", required=True)
     a = p.parse_args()
@@ -46,7 +48,8 @@ def main():
     env = NvnLeagueEnv(port=8930)
     opts = {"sizes": {"A": 2, "B": 2},
             "controllers": {"A1": "learner", "A2": "learner", "B1": "learner", "B2": "learner"},
-            "teamTermination": True, "cooperationReward": True}
+            "teamTermination": True, "cooperationReward": True, "swapSides": bool(a.swap_sides),
+            "randomSides": bool(a.random_sides)}
     obs, info = env.reset(seed=a.seed, options=opts)
     hA = [actor.zero_hidden(1), actor.zero_hidden(1)]
     hB = [opp.zero_hidden(1), opp.zero_hidden(1)]

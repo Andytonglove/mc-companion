@@ -219,11 +219,11 @@ export function teamReward({ damageEnemies = 0, damageSelf = 0, damageAlly = 0, 
  * Arena spawn spots: team A on the -x side, team B on the +x side, spread
  * evenly on z around the arena centre.
  */
-export function spawnSpots(roster, { distance = 3.5, arenaX = 0, zSpacing = 1.5 } = {}) {
+export function spawnSpots(roster, { distance = 3.5, arenaX = 0, zSpacing = 1.5, aSign = -1 } = {}) {
   const spots = {};
   for (const team of ['A', 'B']) {
     const ids = roster[team];
-    const sign = team === 'A' ? -1 : 1;
+    const sign = team === 'A' ? aSign : -aSign;
     ids.forEach((id, index) => {
       spots[id] = {
         team,
