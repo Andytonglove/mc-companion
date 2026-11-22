@@ -39,6 +39,8 @@ const ALLY_NAME = process.env.MM_ALLY ?? `MultiMobAlly${ARENA_ID}`;
 const ALLY_ENABLED = process.env.MM_ALLY_DISABLE !== '1' && process.env.MM_ALLY_DISABLE !== 'true';
 const ALLY_ATTACK = process.env.MM_ALLY_ATTACK === '1' || process.env.MM_ALLY_ATTACK === 'true';
 const ALLY_ENEMY = process.env.MM_ALLY_ENEMY === '1' || process.env.MM_ALLY_ENEMY === 'true';
+const ENEMY2_NAME = process.env.MM_ENEMY2_NAME ?? `MultiMobEnemy2${ARENA_ID}`;
+const ENEMY2_ENABLED = process.env.MM_ENEMY2 === '1' || process.env.MM_ENEMY2 === 'true';
 const MICRO_CONE_RAD = (20 * Math.PI) / 180;
 const DISTANCE_SHAPING = Number(process.env.MM_DISTANCE_SHAPING ?? 0.03);
 const COMBAT_TYPES = new Set(['player', 'mob', 'hostile', 'animal']);
@@ -53,6 +55,11 @@ const allyBot = ALLY_ENABLED
   : null;
 allyBot?.on('error', (e) => console.error('ally error', e.message));
 allyBot?.on('kicked', (r) => console.error('ally kicked', JSON.stringify(r)));
+const enemy2Bot = ENEMY2_ENABLED
+  ? mineflayer.createBot({ host: '127.0.0.1', port: PORT, version: '1.21.6', username: ENEMY2_NAME, auth: 'offline', respawn: true })
+  : null;
+enemy2Bot?.on('error', (e) => console.error('enemy2 error', e.message));
+enemy2Bot?.on('kicked', (r) => console.error('enemy2 kicked', JSON.stringify(r)));
 let lastPhysicsAt = Date.now();
 bot.on('physicsTick', () => { lastPhysicsAt = Date.now(); });
 await sleep(6000);
@@ -154,10 +161,12 @@ function entitiesFor() {
     if (!e || e === self || !e.position) continue;
     const isAlly = !ALLY_ENEMY && allyId != null && e.id === allyId;
     const isEnemyPlayer = ALLY_ENEMY && allyId != null && e.id === allyId;
+    const enemy2Id = enemy2Bot?.entity?.id;
+    const isEnemyPlayer2 = enemy2Id != null && e.id === enemy2Id;
     const spawned = isAlly ? null : targets.find((x) => x.entityId === e.id);
     // Only tracked targets and the ally/enemy-player belong in the experiment observation.
     // Untagged leftovers from earlier runs must not become target slots.
-    if (!spawned && !isAlly && !isEnemyPlayer) continue;
+    if (!spawned && !isAlly && !isEnemyPlayer && !isEnemyPlayer2) continue;
     const dx = e.position.x - self.position.x;
     const dz = e.position.z - self.position.z;
     const dy = e.position.y - self.position.y;
@@ -166,14 +175,16 @@ function entitiesFor() {
     const bearing = wrapPi(Math.atan2(-dx, -dz) - self.yaw);
     const health = isAlly
       ? (typeof allyBot?.health === 'number' ? allyBot.health : 20)
-      : (spawned ? spawned.health : (typeof e.health === 'number' ? e.health : null));
+      : (isEnemyPlayer2
+        ? (typeof enemy2Bot?.health === 'number' ? enemy2Bot.health : 20)
+        : (spawned ? spawned.health : (typeof e.health === 'number' ? e.health : null)));
     out.push({
       id: e.id,
       kind: e.type ?? 'unknown',
       name: e.username ?? e.name ?? e.displayName ?? 'unknown',
       isPlayer: Boolean(e.username) || e.type === 'player',
       isAlly,
-      isTarget: Boolean(spawned) || isEnemyPlayer,
+      isTarget: Boolean(spawned) || isEnemyPlayer || isEnemyPlayer2,
       x: e.position.x, y: e.position.y, z: e.position.z,
       dx, dy, dz, distance,
       bearing,
@@ -414,6 +425,14 @@ async function reset(options = {}) {
       await rcon(`give ${ALLY_NAME} minecraft:iron_sword 1`);
       await rcon(`item replace entity ${ALLY_NAME} weapon.offhand with minecraft:shield 1`);
     }
+    if (ENEMY2_ENABLED && enemy2Bot) {
+      await rcon(`gamemode survival ${ENEMY2_NAME}`);
+      await rcon(`tp ${ENEMY2_NAME} ${ARENA_X - 1} 80 -3`);
+      await rcon(`effect clear ${ENEMY2_NAME}`);
+      await rcon(`effect give ${ENEMY2_NAME} minecraft:instant_health 1 10 true`);
+      await rcon(`give ${ENEMY2_NAME} minecraft:iron_sword 1`);
+      await rcon(`item replace entity ${ENEMY2_NAME} weapon.offhand with minecraft:shield 1`);
+    }
   }
   await waitTicks(3);
   await spawnTargets(options.types, options);
@@ -504,18 +523,28 @@ async function applyAction(targetEntityId, action, tick) {
 
 let lastEnemyAttackAt = 0;
 
-async function enemyPlayerAct() {
-  if (!ALLY_ENEMY || !allyBot?.entity || (typeof allyBot.health === 'number' && allyBot.health <= 0) || !bot.entity) return;
-  const self = allyBot.entity.position;
+let lastEnemy2AttackAt = 0;
+
+async function attackLearnerWith(enemyBot, lastKey) {
+  if (!enemyBot?.entity || (typeof enemyBot.health === 'number' && enemyBot.health <= 0) || !bot?.entity) return;
+  const self = enemyBot.entity.position;
   const target = bot.entity.position;
   const distance = self.distanceTo(target);
-  try { await allyBot.lookAt(target.offset(0, 1.5, 0), true); } catch {}
-  allyBot.setControlState('forward', distance > 2.6);
-  allyBot.setControlState('sprint', distance > 3.0);
-  if (distance <= 3.2 && Date.now() - lastEnemyAttackAt >= 900) {
-    lastEnemyAttackAt = Date.now();
-    try { allyBot.attack(bot.entity); } catch {}
+  try { await enemyBot.lookAt(target.offset(0, 1.5, 0), true); } catch {}
+  enemyBot.setControlState('forward', distance > 2.6);
+  enemyBot.setControlState('sprint', distance > 3.0);
+  const now = Date.now();
+  const last = lastKey === 'ally' ? lastEnemyAttackAt : lastEnemy2AttackAt;
+  if (distance <= 3.2 && now - last >= 900) {
+    if (lastKey === 'ally') lastEnemyAttackAt = now; else lastEnemy2AttackAt = now;
+    try { enemyBot.attack(bot.entity); } catch {}
   }
+}
+
+async function enemyPlayerAct() {
+  if (!ALLY_ENEMY) return;
+  await attackLearnerWith(allyBot, 'ally');
+  if (ENEMY2_ENABLED) await attackLearnerWith(enemy2Bot, 'enemy2');
 }
 
 async function step(targetEntityId, action) {

@@ -272,3 +272,39 @@ player + skeleton 只有 10 局筛查：
 3. 敌方玩家是脚本 bot。
 4. 结果说明 v2 的 entity type/pointer 泛化不只是同分布。
 5. 下一步双玩家+mob / 2v2 mixed 需要 NvN bridge 支持多 learner + mob。
+
+## 2 players + mob（2026-11-22）
+
+新增：
+
+```text
+MM_ENEMY2=1
+```
+
+第二个敌方玩家 bot：
+
+- 与 `MM_ALLY_ENEMY` 配合；
+- 两个脚本玩家 + 1 个 AI mob；
+- learner 仍是单个 B1 policy。
+
+### 结果
+
+| 配置 | 结果 |
+|---|---:|
+| 2 player + zombie（50） | **48/50（96%）** |
+| 2 player + skeleton（10） | **10/10** |
+
+2 player + zombie 分块：
+
+```text
+9/10 + 20/20 + 19/20 = 48/50
+```
+
+## 结论
+
+1. B1 零样本 1 vs **2 脚本玩家 + 1 mob** 到 96%。
+2. 这比“1 player + mob”更难，但结果没有掉。
+3. 仍是 1 learner vs scripted enemies：不是 2v2，也不是双 learner。
+4. 敌方玩家是脚本 bot。
+5. 说明 B1 的 pointer/type 泛化对多敌方玩家 + mob 有效。
+6. 下一步的剩余缺口是 **多 learner + mob 的 2v2/3v3**。

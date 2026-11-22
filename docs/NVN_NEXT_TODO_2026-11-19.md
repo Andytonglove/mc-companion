@@ -752,3 +752,11 @@ player+zombie 43/50（86%）；player+skeleton 49/50（98%）
 player+2 zombie 10/10（10局）
 下一步：双玩家+mob；2v2 mixed（需NvN bridge多learner+mob）
 ```
+
+
+### 2 players + mob（2026-11-22）
+
+```text
+MM_ENEMY2=1；2 player+zombie 48/50（96%）；2 player+skeleton 10/10
+仍是1 learner vs scripted enemies；下一步2v2/3v3多learner+mob
+```
