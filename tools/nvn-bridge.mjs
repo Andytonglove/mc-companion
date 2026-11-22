@@ -869,22 +869,26 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
   await refreshPositions(activeKeys);
   const before = snapshotHealth();
   const learnerController = roster.controllers[learner] ?? 'learner';
-  if (learnerController !== 'learner') {
-    // Teacher-demo collection: drive the learner slot with the scripted policy.
-    selectedTargetName = nearestEnemyName(learner);
-    await scriptedAct(learner);
-  } else {
-    if (isDead(learner)) {
-      selectedTargetName = nearestEnemyName(learner);
-    } else {
-      const { action: nine, target } = targetHeadToNine(learner, actionForLearner(action));
-      selectedTargetName = target ?? nearestEnemyName(learner);
-      lastTarget[learner] = selectedTargetName;
-      await applyAction(learner, nine, target);
+  // Simultaneous-ish league step: randomize team order so the side applied
+  // last does not get a free reaction step in mirror self-play.
+  const order = [...activeKeys];
+  if (Math.random() < 0.5) order.reverse();
+  for (const key of order) {
+    if (key === learner) {
+      if (learnerController !== 'learner') {
+        // Teacher-demo collection: drive the learner slot with the scripted policy.
+        selectedTargetName = nearestEnemyName(learner);
+        await scriptedAct(learner);
+      } else if (isDead(learner)) {
+        selectedTargetName = nearestEnemyName(learner);
+      } else {
+        const { action: nine, target } = targetHeadToNine(learner, actionForLearner(action));
+        selectedTargetName = target ?? nearestEnemyName(learner);
+        lastTarget[learner] = selectedTargetName;
+        await applyAction(learner, nine, target);
+      }
+      continue;
     }
-  }
-  for (const key of activeKeys) {
-    if (key === learner) continue;
     const learnerAction = key === 'A2' ? actionA2 : (key === 'B1' ? actionB1 : (key === 'B2' ? actionB2 : null));
     if (learnerAction && (roster.controllers[key] ?? 'scripted') === 'learner') {
       if (isDead(key)) continue;
@@ -958,6 +962,8 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
       teacherAction: scriptedTeacherAction(learner),
       attackIssued: Boolean(attackIssued[learner]),
       scriptedAttacks,
+      damageByBot: drops,
+      attackIssuedByBot: Object.fromEntries(activeKeys.map((key) => [key, Boolean(attackIssued[key])])),
       positions: Object.fromEntries(activeKeys.map((key) => {
         const pos = posCache.get(key)?.pos ?? null;
         return [key, pos ? [pos.x, pos.y, pos.z] : null];

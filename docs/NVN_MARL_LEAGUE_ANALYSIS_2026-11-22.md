@@ -238,3 +238,62 @@ eval 0/10
 4. 修好镜像后，再跑 50k one-sided league。
 
 当前不应把 0/10 当作“MARL 失败”的证据。
+
+---
+
+## 11. 镜像诊断结果（2026-11-22）
+
+### 根因
+
+`NvnLeagueEnv._agent_obs` 对 A1 使用了错误 key：
+
+```text
+A1 实际 key: obs / entities / selfYaw
+错误代码: obsA1 / entitiesA1 / selfYawA1
+```
+
+结果：
+
+- A1 拿到全零观测；
+- A1 target head 永远选 no-target；
+- B1 正常看到 A1 并攻击；
+- 镜像自博弈变成“B 打瞎子 A”。
+
+这就是 0/10 的真正原因，不是 MARL 算法无效。
+
+### 修复
+
+```python
+suffix = "" if key == "A1" else key
+```
+
+### 修复后
+
+| 配置 | W / L / D |
+|---|---|
+| 1v1 镜像 | **6 / 4 / 0** |
+| 2v2 镜像 | **8 / 0 / 2** |
+| 2v2 one-sided league 2k | **6 / 0 / 4** |
+
+1v1 已经接近公平；2v2 仍有 A 侧优势（8/0/2），说明还有：
+
+- A2/B2 支持角色的行为差异；
+- 出生侧/先手残余；
+- 目标分配不对称。
+
+### 训练效果
+
+```text
+初始 2v2 镜像：8/10
+league 2k：6W / 0L / 4D
+```
+
+训练后胜场没有提升，draw 增加；当前 one-sided league 仍未证明有效。
+
+## 12. 下一步
+
+1. 交换 A/B 出生侧，量化 2v2 的 side bias；
+2. 分别训练 A1 和 A2 的独立 policy，不用共享 adapter 充当两个角色；
+3. league 评估改为 W/L/D + 平均回合长度；
+4. 再跑 50k one-sided league；
+5. 最后做 alternating self-play / PFSP。

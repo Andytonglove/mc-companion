@@ -785,3 +785,12 @@ smoke 256: 0/2；2048: 0/10（A/B同权重镜像，结果异常）
 阻塞：B action/obs或side bias；先诊断镜像，再跑50k league
 文档：docs/NVN_MARL_LEAGUE_ANALYSIS_2026-11-22.md
 ```
+
+
+### League 镜像诊断（2026-11-22）
+
+```text
+根因：NvnLeagueEnv A1 用 obsA1/entitiesA1，bridge 实际是 obs/entities -> A1全零观测
+修复后：1v1镜像6/4/0；2v2镜像8/0/2；league2k 6/0/4
+league仍未提升；下一步交换出生侧、A1/A2独立policy、W/L/D评估、50k
+```

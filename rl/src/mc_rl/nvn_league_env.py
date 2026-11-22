@@ -20,10 +20,13 @@ class NvnLeagueEnv(NvnDualEnv):
         self.action_space = spaces.MultiDiscrete(np.asarray(ACTION_NVEC * 4, dtype=np.int64))
 
     def _agent_obs(self, response, key: str) -> np.ndarray:
+        # A1 is the bridge's primary learner and uses unsuffixed keys
+        # (obs/entities/selfYaw); A2/B1/B2 use the suffixed form.
+        suffix = "" if key == "A1" else key
         return build_nvn_obs(
-            response.get(f"obs{key}", []),
-            response.get(f"entities{key}"),
-            self_yaw=float(response.get(f"selfYaw{key}", 0.0) or 0.0),
+            response.get(f"obs{suffix}", []),
+            response.get(f"entities{suffix}"),
+            self_yaw=float(response.get(f"selfYaw{suffix}", 0.0) or 0.0),
             obs_v2=True,
         )
 

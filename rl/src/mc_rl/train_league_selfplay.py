@@ -135,7 +135,7 @@ def main():
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     torch.save({"state_dict": actor.state_dict(), "hidden": 128, "obs_v2": True,
                 "identity_size": 2, "a2_adapter": True}, out/"policy.pt")
-    wins = 0
+    wins = 0; losses = 0; draws = 0
     for i in range(a.eval_episodes):
         obs, info = env.reset(seed=980000+i, options=opts)
         done=False; hA=[actor.zero_hidden(1), actor.zero_hidden(1)]; hB=[opp.zero_hidden(1), opp.zero_hidden(1)]
@@ -152,9 +152,16 @@ def main():
                     acts.append(aa.numpy()); hA[slot]=(ha[0],ha[1])
             obs,_,term,trunc,info = env.step([acts[0],acts[1],bacts[0],bacts[1]])
             done=term or trunc; steps+=1
-        wins += int(bool(info.get("won")))
-    (out/"eval.json").write_text(json.dumps({"episodes": a.eval_episodes, "wins": wins}, indent=2))
-    print("EVAL", json.dumps({"episodes": a.eval_episodes, "wins": wins}))
+        if info.get("won"):
+            wins += 1
+        elif info.get("lost"):
+            losses += 1
+        else:
+            draws += 1
+    (out/"eval.json").write_text(json.dumps({"episodes": a.eval_episodes, "wins": wins,
+                                             "losses": losses, "draws": draws}, indent=2))
+    print("EVAL", json.dumps({"episodes": a.eval_episodes, "wins": wins,
+                              "losses": losses, "draws": draws}))
     env.close(); return 0
 
 if __name__ == "__main__":
