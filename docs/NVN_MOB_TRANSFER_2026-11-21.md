@@ -207,3 +207,32 @@ MM_ALLY_ENEMY=1
 1. player+mob 50 种子；
 2. 1v2 两个玩家 + mob；
 3. 2v2 mixed（需要 NvN bridge 多 learner + mob）。
+
+## player + zombie 50 种子（2026-11-22）
+
+| seed block | 结果 |
+|---|---:|
+| 1113000–1113009 | 8/10 |
+| 1115000–1115019 | 17/20 |
+| 1116000–1116019 | 18/20 |
+| 合计 | **43/50（86%）** |
+
+player + skeleton 只有 10 局筛查：
+
+```text
+10/10
+```
+
+## 结论
+
+- B1 零样本 player+mob 86%（50 种子，player+zombie）；
+- player+skeleton 10/10 但未 50 种子；
+- 敌方玩家是脚本 bot，不是人类；
+- 仍是 1 learner vs 1 player + 1 mob，不是 2v2；
+- bridge 每 20 局左右会出现实体累积/超时，需要重启 bridge 分段跑。
+
+## 下一步
+
+1. player+skeleton 50 种子；
+2. 两个玩家 + 1 mob；
+3. 2v2 mixed 需要 NvN bridge 多 learner + mob。
