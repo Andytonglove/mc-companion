@@ -717,3 +717,12 @@ multi-mob 1v2 初始化阻塞：target 1 entity id missing (entities=3)
 zombie+skeleton AI 42/50（84%）
 下一步：2 zombie 50种子；player+mob 需 NvN bridge 扩展
 ```
+
+
+### mob 矩阵完成（2026-11-22）
+
+```text
+1v1 AI：zombie 10/10、skeleton 10/10、creeper 8/10
+1v2 AI 50：2 zombie 46/50（92%）；zombie+skeleton 42/50（84%）
+下一步：NvN bridge 支持 mob，做 player+mob / 2v2 mixed
+```

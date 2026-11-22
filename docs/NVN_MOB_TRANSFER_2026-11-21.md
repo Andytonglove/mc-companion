@@ -147,3 +147,28 @@ RuntimeError: target 1 entity id missing (entities=3)
 - player + zombie 需要 NvN bridge 支持 mob 实体；
 - 2v2 mixed 需要多 learner + mob；
 - 先决定是否扩展 NvN bridge，还是先做 2 zombie 50 种子。
+
+## 2 zombie 50 种子（2026-11-22）
+
+| seed block | 结果 |
+|---|---:|
+| 1111000–1111024 | 23/25 |
+| 1112000–1112024 | 23/25 |
+| 合计 | **46/50（92%）** |
+
+## 当前 mob 矩阵（B1 零样本）
+
+| 配置 | 结果 |
+|---|---:|
+| zombie 1v1 AI | 10/10 |
+| skeleton 1v1 AI | 10/10 |
+| creeper 1v1 AI | 8/10 |
+| 2 zombie 1v2 AI（50） | **46/50（92%）** |
+| zombie+skeleton 1v2 AI（50） | **42/50（84%）** |
+
+结论：
+
+- B1 零样本 mob 矩阵已经完整；
+- 同质 mob 数量泛化 92%；
+- 异质混合 84%；
+- 下一步是 player+mob / 2v2 mixed，需要 NvN bridge 支持 mob。
