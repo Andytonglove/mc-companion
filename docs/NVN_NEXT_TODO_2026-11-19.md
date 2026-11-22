@@ -803,3 +803,12 @@ league仍未提升；下一步交换出生侧、A1/A2独立policy、W/L/D评估�
 结论：固定出生侧是主因；league必须--random-sides
 下一步：随机侧重跑league 2k/50k；A1/A2独立policy；重审旧2v2/3v3/4v4
 ```
+
+
+### League 2k random sides（2026-11-22）
+
+```text
+随机侧评估10局：4W/2L/4D；未训练20局7/9/4
+losses 45%->20%，draws 20%->40%，wins约40%；样本小，不能下结论
+下一步：50k one-sided league + 50局W/L/D/回合长度；A1/A2独立policy
+```
