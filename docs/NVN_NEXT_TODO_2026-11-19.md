@@ -726,3 +726,11 @@ zombie+skeleton AI 42/50（84%）
 1v2 AI 50：2 zombie 46/50（92%）；zombie+skeleton 42/50（84%）
 下一步：NvN bridge 支持 mob，做 player+mob / 2v2 mixed
 ```
+
+
+### player+mob（2026-11-22）
+
+```text
+MM_ALLY_ENEMY=1：1 player+zombie 8/10、1 player+skeleton 10/10（10局）
+下一步：50种子；双玩家+mob；2v2 mixed
+```

@@ -172,3 +172,38 @@ RuntimeError: target 1 entity id missing (entities=3)
 - 同质 mob 数量泛化 92%；
 - 异质混合 84%；
 - 下一步是 player+mob / 2v2 mixed，需要 NvN bridge 支持 mob。
+
+## player + mob（2026-11-22）
+
+新增 multi-mob bridge 选项：
+
+```text
+MM_ALLY_ENEMY=1
+```
+
+把原本的 ally bot 变成敌方玩家：
+
+- 玩家 bot：iron sword + shield，脚本攻击 learner；
+- 同时保留 1 个 AI mob；
+- learner 目标槽可以选玩家或 mob。
+
+### 结果（10 局筛查）
+
+| 配置 | 结果 |
+|---|---:|
+| 1 player + zombie | **8/10** |
+| 1 player + skeleton | **10/10** |
+
+### 结论
+
+1. B1 零样本可打 **player + mob** 混编；
+2. 这是 1 learner vs 1 scripted player + 1 mob；
+3. 不是 2v2 NvN，也不是两个 learner；
+4. 10 局筛查，未做 50 种子；
+5. 敌方玩家是脚本 bot，不是人类玩家。
+
+### 下一步
+
+1. player+mob 50 种子；
+2. 1v2 两个玩家 + mob；
+3. 2v2 mixed（需要 NvN bridge 多 learner + mob）。

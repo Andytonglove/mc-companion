@@ -38,6 +38,7 @@ const TARGET_HEALTHS = String(process.env.MM_TARGET_HEALTHS ?? '').split(',').ma
 const ALLY_NAME = process.env.MM_ALLY ?? `MultiMobAlly${ARENA_ID}`;
 const ALLY_ENABLED = process.env.MM_ALLY_DISABLE !== '1' && process.env.MM_ALLY_DISABLE !== 'true';
 const ALLY_ATTACK = process.env.MM_ALLY_ATTACK === '1' || process.env.MM_ALLY_ATTACK === 'true';
+const ALLY_ENEMY = process.env.MM_ALLY_ENEMY === '1' || process.env.MM_ALLY_ENEMY === 'true';
 const MICRO_CONE_RAD = (20 * Math.PI) / 180;
 const DISTANCE_SHAPING = Number(process.env.MM_DISTANCE_SHAPING ?? 0.03);
 const COMBAT_TYPES = new Set(['player', 'mob', 'hostile', 'animal']);
@@ -151,11 +152,12 @@ function entitiesFor() {
   const allyId = allyEntity()?.id;
   for (const e of Object.values(bot.entities ?? {})) {
     if (!e || e === self || !e.position) continue;
-    const isAlly = allyId != null && e.id === allyId;
+    const isAlly = !ALLY_ENEMY && allyId != null && e.id === allyId;
+    const isEnemyPlayer = ALLY_ENEMY && allyId != null && e.id === allyId;
     const spawned = isAlly ? null : targets.find((x) => x.entityId === e.id);
-    // Only tracked targets and the ally belong in the experiment observation.
+    // Only tracked targets and the ally/enemy-player belong in the experiment observation.
     // Untagged leftovers from earlier runs must not become target slots.
-    if (!spawned && !isAlly) continue;
+    if (!spawned && !isAlly && !isEnemyPlayer) continue;
     const dx = e.position.x - self.position.x;
     const dz = e.position.z - self.position.z;
     const dy = e.position.y - self.position.y;
@@ -171,7 +173,7 @@ function entitiesFor() {
       name: e.username ?? e.name ?? e.displayName ?? 'unknown',
       isPlayer: Boolean(e.username) || e.type === 'player',
       isAlly,
-      isTarget: Boolean(spawned),
+      isTarget: Boolean(spawned) || isEnemyPlayer,
       x: e.position.x, y: e.position.y, z: e.position.z,
       dx, dy, dz, distance,
       bearing,
@@ -408,6 +410,10 @@ async function reset(options = {}) {
     await rcon(`tp ${ALLY_NAME} ${ARENA_X - 3} 80 -1`);
     await rcon(`effect clear ${ALLY_NAME}`);
     await rcon(`effect give ${ALLY_NAME} minecraft:instant_health 1 10 true`);
+    if (ALLY_ENEMY) {
+      await rcon(`give ${ALLY_NAME} minecraft:iron_sword 1`);
+      await rcon(`item replace entity ${ALLY_NAME} weapon.offhand with minecraft:shield 1`);
+    }
   }
   await waitTicks(3);
   await spawnTargets(options.types, options);
@@ -496,6 +502,22 @@ async function applyAction(targetEntityId, action, tick) {
   if (bot.usingHeldItem) { try { await bot.deactivateItem(); } catch {} }
 }
 
+let lastEnemyAttackAt = 0;
+
+async function enemyPlayerAct() {
+  if (!ALLY_ENEMY || !allyBot?.entity || (typeof allyBot.health === 'number' && allyBot.health <= 0) || !bot.entity) return;
+  const self = allyBot.entity.position;
+  const target = bot.entity.position;
+  const distance = self.distanceTo(target);
+  try { await allyBot.lookAt(target.offset(0, 1.5, 0), true); } catch {}
+  allyBot.setControlState('forward', distance > 2.6);
+  allyBot.setControlState('sprint', distance > 3.0);
+  if (distance <= 3.2 && Date.now() - lastEnemyAttackAt >= 900) {
+    lastEnemyAttackAt = Date.now();
+    try { allyBot.attack(bot.entity); } catch {}
+  }
+}
+
 async function step(targetEntityId, action) {
   const tick = stepCount * ACTION_TICKS;
   stepCount += 1;
@@ -506,6 +528,7 @@ async function step(targetEntityId, action) {
   const beforeDistance = beforeTarget?.position && bot.entity ? bot.entity.position.distanceTo(beforeTarget.position) : 0;
   const requestedAttack = Number(action?.[4] ?? 0) === 1;
   await applyAction(targetEntityId, action, tick);
+  await enemyPlayerAct();
   const { damages, kills } = await refreshHealth();
   const selfAfter = healthOfBot();
   const dealt = Object.values(damages).reduce((sum, value) => sum + value, 0);
