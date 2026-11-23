@@ -840,3 +840,13 @@ draw 4->1，但 loss 2->5，没有转成 wins
 无惩罚2k 4/2/4；draw penalty 2k 4/5/1
 结论：对手多样化不是瓶颈；暂停league短跑，改A1/A2独立policy/counterfactual baseline，或转offline RL
 ```
+
+
+### 方案A独立CTDE（2026-11-24）
+
+```text
+新增 train_mappo_independent（A1/A2独立actor+独立critic+per-agent GAE）
+512 smoke 2/1/2；2k 0W/2L/8D
+近似reward分解仍粗糙；A2残差可能鼓励少做少错
+下一步：真正counterfactual/COMA、BC/KL约束、并行环境；2k不正向不扩50k
+```

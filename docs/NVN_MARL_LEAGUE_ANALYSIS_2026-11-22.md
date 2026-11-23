@@ -525,3 +525,57 @@ W / L / D = 2 / 3 / 5
 2. 每角色独立 advantage 或 counterfactual baseline；
 3. 如果仍无提升，转 **offline RL（IQL/AWAC）**，用教师数据 + reward，而不是在线 self-play；
 4. league 只在角色结构修好后恢复。
+
+---
+
+## 20. 方案 A：independent actors + per-agent critics（2026-11-24）
+
+### 实现
+
+新增：
+
+```text
+rl/src/mc_rl/train_mappo_independent.py
+```
+
+结构：
+
+```text
+A1: 独立 actor + 独立 critic
+A2: 独立 actor + 独立 critic
+per-agent GAE
+A1 reward = 0.5 * team damage -0.6 * A1 taken + 0.5 terminal
+A2 reward = team reward - A1 reward
+```
+
+A1/A2 都从 B1 adapter 初始化；actor 不再共享。  
+`NvnLeagueEnv` 使用 4-agent league，B 用 frozen snapshot。
+
+### 结果
+
+| 配置 | W / L / D |
+|---|---:|
+| 512 smoke | 2 / 1 / 2 |
+| **2048 independent CTDE** | **0 / 2 / 8** |
+
+### 结论
+
+1. 独立 actor + per-agent critic 的代码已经能跑。
+2. 2k 后 **0 wins / 8 draws**，比初始镜像更差。
+3. 当前 per-agent reward 是近似分解：
+   - A1 拿一半团队伤害；
+   - A2 拿 team reward 残差；
+   - 不是严格 counterfactual。
+4. 这说明：
+   - 仅“独立 actor + 两个 critic”不够；
+   - reward 分解仍然粗糙；
+   - 2k 样本太小且训练导致保守化；
+   - A2 的残差 reward 可能鼓励“少做少错”。
+5. 不能把 0/2/8 当作最终结论，但方向没有立即变好。
+
+### 下一步
+
+1. A2 用真正的 counterfactual baseline / COMA，而不是残差 reward；
+2. 加 BC/KL 约束，防止独立 actor 偏离教师；
+3. 增大 batch/并行环境；
+4. 2k 不正向不扩 50k。
