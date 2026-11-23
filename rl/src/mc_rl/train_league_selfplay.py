@@ -31,6 +31,7 @@ def main():
     p.add_argument("--eval-episodes", type=int, default=10)
     p.add_argument("--swap-sides", action="store_true")
     p.add_argument("--random-sides", action="store_true")
+    p.add_argument("--draw-penalty", type=float, default=2.0)
     p.add_argument("--seed", type=int, default=93)
     p.add_argument("--out", required=True)
     a = p.parse_args()
@@ -80,7 +81,10 @@ def main():
                                  torch.as_tensor(obs[1], dtype=torch.float32).unsqueeze(0),
                                  torch.as_tensor(ts, dtype=torch.float32).unsqueeze(0)).squeeze())
             nobs, rew, term, trunc, info = env.step([acts[0], acts[1], bacts[0], bacts[1]])
-            rbuf.append(float(rew)); dbuf.append(bool(term or trunc)); vbuf.append(v); tsbuf.append(ts); obs = nobs
+            rew = float(rew)
+            if info.get('timeout') and not info.get('won') and not info.get('lost'):
+                rew -= a.draw_penalty
+            rbuf.append(rew); dbuf.append(bool(term or trunc)); vbuf.append(v); tsbuf.append(ts); obs = nobs
             total += 1
             if term or trunc:
                 obs, info = env.reset(seed=a.seed + total, options=opts)

@@ -435,3 +435,37 @@ W / L / D = 1 / 4 / 5
 3. 用 scripted + 历史快照组成 opponent pool，而不是只打“当前自己”；
 4. 2k 先看趋势，趋势不正向不扩到 50k；
 5. 每 1k 存 snapshot，评估 W/L/D 与回合长度。
+
+---
+
+## 18. Draw/timeout 惩罚实验（2026-11-23）
+
+### 设置
+
+```text
+--draw-penalty 2.0
+2048 steps, random sides, freeze-base
+```
+
+### 结果
+
+| 配置 | W / L / D |
+|---|---:|
+| 无惩罚 2k | 4 / 2 / 4 |
+| draw penalty 2k | **4 / 5 / 1** |
+
+## 解释
+
+1. draw 从 4 降到 1，timeout 惩罚生效；
+2. 但没有转成 wins，反而 losses 从 2 升到 5；
+3. 说明策略不是“不知道要进攻”，而是：
+   - 进攻能力/目标分配不足；
+   - 或对手（自己的快照）能稳定惩罚冒进；
+4. 单纯加 timeout 惩罚不够。
+
+## 下一步
+
+1. A1/A2 独立 policy；
+2. scripted + 历史快照 opponent pool；
+3. 训练中定期对 scripted 与 held-out 评估；
+4. 加入进攻性/伤害 shaping，而不是只惩罚 draw。

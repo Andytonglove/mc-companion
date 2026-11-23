@@ -822,3 +822,12 @@ losses 45%->20%，draws 20%->40%，wins约40%；样本小，不能下结论
 训练更久反而退化；draw/timeout无成本、只训A2、共享actor、只打当前快照
 下一步：先修timeout/draw reward、A1/A2独立policy、opponent pool；2k趋势不正向不扩50k
 ```
+
+
+### draw penalty（2026-11-23）
+
+```text
+--draw-penalty 2.0，2k：4W/5L/1D（无惩罚2k 4W/2L/4D）
+draw 4->1，但 loss 2->5，没有转成 wins
+结论：单纯惩罚 timeout 不够；下一步A1/A2独立policy + opponent pool + 伤害shaping
+```
