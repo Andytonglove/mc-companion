@@ -812,3 +812,13 @@ league仍未提升；下一步交换出生侧、A1/A2独立policy、W/L/D评估�
 losses 45%->20%，draws 20%->40%，wins约40%；样本小，不能下结论
 下一步：50k one-sided league + 50局W/L/D/回合长度；A1/A2独立policy
 ```
+
+
+### League 5k（2026-11-23）
+
+```text
+5k random sides 评估10局：1W/4L/5D
+2k：4W/2L/4D；未训练：7/9/4
+训练更久反而退化；draw/timeout无成本、只训A2、共享actor、只打当前快照
+下一步：先修timeout/draw reward、A1/A2独立policy、opponent pool；2k趋势不正向不扩50k
+```

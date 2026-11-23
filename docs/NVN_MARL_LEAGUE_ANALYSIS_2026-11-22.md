@@ -388,3 +388,50 @@ league 训练：可跑，但 2k 不足以证明收益
 2. 每 5k 保存 snapshot，评估 vs held-out；
 3. A1/A2 独立 policy；
 4. 评估 50 局 W/L/D + 回合长度。
+
+---
+
+## 17. League 5k 结果（2026-11-23）
+
+### 训练
+
+```text
+5120 steps, random sides, freeze-base
+```
+
+### 评估
+
+重启 bridge 后单独评估 10 局：
+
+```text
+W / L / D = 1 / 4 / 5
+```
+
+对比：
+
+| 模型 | W / L / D |
+|---|---:|
+| 未训练（随机侧 20 局） | 7 / 9 / 4 |
+| league 2k（10 局） | 4 / 2 / 4 |
+| league 5k（10 局） | **1 / 4 / 5** |
+
+## 结论
+
+1. 训练更久没有变好，反而 wins 下降、draws 增加。
+2. 当前 one-sided league 不稳定。
+3. 不是“样本不够”这么简单：2k 已经出现退化趋势，5k 更差。
+4. 可能原因：
+   - 只训练 A2 adapter，A1 固定，角色不对称；
+   - B 是当前策略快照，A 容易学成“打自己”的局部策略；
+   - team reward + shared advantage 让双方都倾向保守/拖延；
+   - 没有 draw penalty / timeout penalty，策略可以靠拖到 timeout 避免失败；
+   - 共享 actor 让 A1/A2 角色耦合。
+5. 另外，长训练后 bridge 需要重启；否则评估会卡住。
+
+## 下一步（不要直接 50k）
+
+1. 先修 reward：timeout 给负奖励，draw 不能无成本；
+2. A1/A2 独立 policy；
+3. 用 scripted + 历史快照组成 opponent pool，而不是只打“当前自己”；
+4. 2k 先看趋势，趋势不正向不扩到 50k；
+5. 每 1k 存 snapshot，评估 W/L/D 与回合长度。
