@@ -32,6 +32,7 @@ def main():
     p.add_argument("--swap-sides", action="store_true")
     p.add_argument("--random-sides", action="store_true")
     p.add_argument("--draw-penalty", type=float, default=2.0)
+    p.add_argument("--scripted-prob", type=float, default=0.3)
     p.add_argument("--seed", type=int, default=93)
     p.add_argument("--out", required=True)
     a = p.parse_args()
@@ -47,11 +48,22 @@ def main():
     critic = CentralizedCritic(obs_dim=717, hidden=256)
     opt_c = torch.optim.Adam(critic.parameters(), lr=a.lr)
     env = NvnLeagueEnv(port=8930)
+    base_controllers = {"A1": "learner", "A2": "learner", "B1": "learner", "B2": "learner"}
     opts = {"sizes": {"A": 2, "B": 2},
-            "controllers": {"A1": "learner", "A2": "learner", "B1": "learner", "B2": "learner"},
+            "controllers": dict(base_controllers),
             "teamTermination": True, "cooperationReward": True, "swapSides": bool(a.swap_sides),
             "randomSides": bool(a.random_sides)}
-    obs, info = env.reset(seed=a.seed, options=opts)
+    def reset_env(seed):
+        scripted = np.random.random() < a.scripted_prob
+        controllers = dict(base_controllers)
+        if scripted:
+            controllers["B1"] = "scripted"
+            controllers["B2"] = "scripted"
+        o = dict(opts); o["controllers"] = controllers
+        ob, inf = env.reset(seed=seed, options=o)
+        return ob, inf, not scripted
+
+    obs, info, b_learners = reset_env(a.seed)
     hA = [actor.zero_hidden(1), actor.zero_hidden(1)]
     hB = [opp.zero_hidden(1), opp.zero_hidden(1)]
     total = 0; update = 0
@@ -60,11 +72,14 @@ def main():
         rbuf=[]; dbuf=[]; tbuf=[[],[]]; vbuf=[]; tsbuf=[]
         for _ in range(a.rollout):
             acts=[]; logps=[]
-            with torch.no_grad():
-                bacts=[]
-                for slot, ident in enumerate((ID1, ID2)):
-                    ba, _, _, hb = opp.act(obs[2+slot], max_entities=7, hidden=hB[slot], deterministic=False, identity=ident)
-                    bacts.append(ba.numpy()); hB[slot] = (hb[0].detach(), hb[1].detach())
+            if b_learners:
+                with torch.no_grad():
+                    bacts=[]
+                    for slot, ident in enumerate((ID1, ID2)):
+                        ba, _, _, hb = opp.act(obs[2+slot], max_entities=7, hidden=hB[slot], deterministic=False, identity=ident)
+                        bacts.append(ba.numpy()); hB[slot] = (hb[0].detach(), hb[1].detach())
+            else:
+                bacts = [np.zeros(8, dtype=np.int64), np.zeros(8, dtype=np.int64)]
             for slot, ident in enumerate((ID1, ID2)):
                 h_in, c_in = hA[slot]
                 hbuf[slot].append(h_in.reshape(128).clone()); cbuf[slot].append(c_in.reshape(128).clone())
@@ -87,7 +102,7 @@ def main():
             rbuf.append(rew); dbuf.append(bool(term or trunc)); vbuf.append(v); tsbuf.append(ts); obs = nobs
             total += 1
             if term or trunc:
-                obs, info = env.reset(seed=a.seed + total, options=opts)
+                obs, info, b_learners = reset_env(a.seed + total)
                 hA = [actor.zero_hidden(1), actor.zero_hidden(1)]
                 hB = [opp.zero_hidden(1), opp.zero_hidden(1)]
         with torch.no_grad():

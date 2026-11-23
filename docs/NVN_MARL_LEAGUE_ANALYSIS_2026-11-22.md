@@ -469,3 +469,59 @@ W / L / D = 1 / 4 / 5
 2. scripted + 历史快照 opponent pool；
 3. 训练中定期对 scripted 与 held-out 评估；
 4. 加入进攻性/伤害 shaping，而不是只惩罚 draw。
+
+---
+
+## 19. Scripted opponent pool 1k（2026-11-24）
+
+### 设置
+
+```text
+--scripted-prob 0.3
+--draw-penalty 2.0
+--random-sides
+1024 steps
+```
+
+对手池：
+
+```text
+70% 当前 A 快照
+30% scripted B
+```
+
+### 结果
+
+10 局评估：
+
+```text
+W / L / D = 2 / 3 / 5
+```
+
+对比：
+
+| 配置 | W / L / D |
+|---|---:|
+| 无惩罚 2k | 4 / 2 / 4 |
+| draw penalty 2k | 4 / 5 / 1 |
+| scripted pool 1k | 2 / 3 / 5 |
+
+## 结论
+
+1. 加 scripted 对手没有带来正向信号；
+2. 1k 样本小，但趋势不比 2k 好；
+3. 当前问题不是“对手不够多样”，而是：
+   - A1/A2 共享 actor；
+   - 只训 A2 adapter；
+   - team-level advantage 无法区分角色；
+   - 训练目标仍偏向保守。
+4. 继续调 1k/2k 的 league 是低收益的。
+
+## 下一步建议
+
+暂停 league 短跑，改做：
+
+1. **A1/A2 独立 policy**（各自 optimizer / 各自 BC 初始化）；
+2. 每角色独立 advantage 或 counterfactual baseline；
+3. 如果仍无提升，转 **offline RL（IQL/AWAC）**，用教师数据 + reward，而不是在线 self-play；
+4. league 只在角色结构修好后恢复。

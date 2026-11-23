@@ -831,3 +831,12 @@ losses 45%->20%，draws 20%->40%，wins约40%；样本小，不能下结论
 draw 4->1，但 loss 2->5，没有转成 wins
 结论：单纯惩罚 timeout 不够；下一步A1/A2独立policy + opponent pool + 伤害shaping
 ```
+
+
+### Scripted opponent pool 1k（2026-11-24）
+
+```text
+--scripted-prob 0.3 + draw penalty + random sides：2W/3L/5D
+无惩罚2k 4/2/4；draw penalty 2k 4/5/1
+结论：对手多样化不是瓶颈；暂停league短跑，改A1/A2独立policy/counterfactual baseline，或转offline RL
+```
