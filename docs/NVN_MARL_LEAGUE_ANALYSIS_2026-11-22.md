@@ -734,3 +734,55 @@ KL 1k 追加 20 局：
 3. 用 10 个独立 block 汇总 50 局；
 4. 同时记录每局结束原因（win/lose/timeout）；
 5. 之后再比较 KL vs B1。
+
+---
+
+## 25. Block 评估基础设施 + KL 复测（2026-11-24）
+
+### 新增
+
+- `rl/src/mc_rl/eval_league_independent.py`
+- `scripts/eval_league_blocks.py`
+
+行为：
+
+```text
+启动 server
+每个 block 启动全新 bridge
+每个 block 评估 5 局
+kill bridge
+汇总 W/L/D
+```
+
+这解决长连接状态污染。
+
+### KL 1k 两个 block 复测
+
+| block | W / L / D |
+|---|---:|
+| 995000–995004 | 2 / 3 / 0 |
+| 995005–995009 | 0 / 4 / 1 |
+| 合计 10 局 | **2 / 7 / 1** |
+
+### 结论
+
+1. Block 评估基础设施已经可用。
+2. KL 1k 在干净 block 下是 **2W/7L/1D**，并不优于 B1。
+3. 之前 15 局 7/7/1 是短块 + 噪声的乐观结果。
+4. 当前 KL 1k 不能作为新基线。
+5. 不应该继续扩 5k/50k。
+
+## 最终判断（当前阶段）
+
+```text
+B1 BC adapter 仍是最好模型
+league / independent CTDE / KL 1k 都没有超过 B1
+```
+
+### 下一步
+
+1. 保留 B1 作为交付基线；
+2. league 暂停；
+3. 若要继续，转 offline RL（IQL/AWAC）或先做更大规模的数据/并行环境；
+4. 每次评估使用 block 重启协议；
+5. 不再用 2k/5k 短跑判断 MARL 成败。

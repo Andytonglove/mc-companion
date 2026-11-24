@@ -887,3 +887,12 @@ KL 1k：前8局4W/0L/4D，后12局1W/11L/0D；长块5/11/4
 判定bridge状态污染，不能当模型结果；15局7/7/1是有效短块
 下一步：评估每5局重启bridge，10 block汇总50局，记录结束原因
 ```
+
+
+### Block评估 + KL复测（2026-11-24）
+
+```text
+新增 eval_league_independent.py + eval_league_blocks.py（每5局重启bridge）
+KL 1k两个block：2/3/0 + 0/4/1 = 10局2W/7L/1D，不优于B1
+B1仍最佳；league暂停；若要继续转offline RL或大规摸并行
+```
