@@ -875,6 +875,17 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
   // last does not get a free reaction step in mirror self-play.
   const order = [...activeKeys];
   if (Math.random() < 0.5) order.reverse();
+  const dealtByBot = Object.fromEntries(activeKeys.map((key) => [key, 0]));
+  // Attribute enemy-team health lost between two health snapshots to the
+  // acting bot.  This is an approximate counterfactual/difference signal.
+  const recordDealt = async (key, beforeHealth) => {
+    await waitTicks(1);
+    const after = snapshotHealth();
+    const enemyTeam = teamOf(roster, key) === 'A' ? 'B' : 'A';
+    for (const enemy of roster[enemyTeam]) {
+      dealtByBot[key] += Math.max(0, (beforeHealth[enemy] ?? 0) - (after[enemy] ?? 0));
+    }
+  };
   for (const key of order) {
     if (key === learner) {
       if (learnerController !== 'learner') {
@@ -884,21 +895,27 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
       } else if (isDead(learner)) {
         selectedTargetName = nearestEnemyName(learner);
       } else {
+        const hBefore = snapshotHealth();
         const { action: nine, target } = targetHeadToNine(learner, actionForLearner(action));
         selectedTargetName = target ?? nearestEnemyName(learner);
         lastTarget[learner] = selectedTargetName;
         await applyAction(learner, nine, target);
+        await recordDealt(learner, hBefore);
       }
       continue;
     }
     const learnerAction = key === 'A2' ? actionA2 : (key === 'B1' ? actionB1 : (key === 'B2' ? actionB2 : null));
     if (learnerAction && (roster.controllers[key] ?? 'scripted') === 'learner') {
       if (isDead(key)) continue;
+      const hBefore = snapshotHealth();
       const parsed = targetHeadToNine(key, learnerAction);
       lastTarget[key] = parsed.target ?? nearestEnemyName(key);
       await applyAction(key, parsed.action, parsed.target);
+      await recordDealt(key, hBefore);
     } else {
+      const hBefore = snapshotHealth();
       await scriptedAct(key);
+      await recordDealt(key, hBefore);
     }
   }
   await waitTicks(2);
@@ -965,6 +982,7 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
       attackIssued: Boolean(attackIssued[learner]),
       scriptedAttacks,
       damageByBot: drops,
+      dealtByBot,
       attackIssuedByBot: Object.fromEntries(activeKeys.map((key) => [key, Boolean(attackIssued[key])])),
       positions: Object.fromEntries(activeKeys.map((key) => {
         const pos = posCache.get(key)?.pos ?? null;

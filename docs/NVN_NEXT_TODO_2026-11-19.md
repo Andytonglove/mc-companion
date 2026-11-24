@@ -850,3 +850,12 @@ draw 4->1，但 loss 2->5，没有转成 wins
 近似reward分解仍粗糙；A2残差可能鼓励少做少错
 下一步：真正counterfactual/COMA、BC/KL约束、并行环境；2k不正向不扩50k
 ```
+
+
+### 归因独立CTDE（2026-11-24）
+
+```text
+bridge per-action health snapshot -> dealtByBot
+512 smoke 4/1/0；2k 3W/5L/2D（上一版0/2/8；初始7/9/4）
+归因改善但仍低于初始；下一步KL-to-BC、4并行env、真COMA；2k不正向不扩50k
+```

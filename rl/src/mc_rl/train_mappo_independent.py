@@ -77,11 +77,12 @@ def main():
                 v1 = float(critics[0](o1, o2, tst).squeeze())
                 v2 = float(critics[1](o1, o2, tst).squeeze())
             nobs, team_r, term, trunc, info = env.step([acts[0], acts[1], bacts[0], bacts[1]])
+            dealt = info.get("dealtByBot", {}) or {}
             taken = info.get("damageByBot", {}) or {}
             terminal = 10.0 if info.get("won") else (-5.0 if info.get("lost") else 0.0)
-            # Approximate per-agent decomposition: A1 gets half of total dealt
-            # damage plus half terminal; A2 gets the residual team reward.
-            r1 = 0.5 * float(info.get("damageEnemies", 0.0)) - 0.6 * float(taken.get("A1", 0.0)) + 0.5 * terminal
+            # A1 gets its own attributed contribution; A2 gets the residual
+            # team reward (difference-style decomposition).
+            r1 = float(dealt.get("A1", 0.0)) - 0.6 * float(taken.get("A1", 0.0)) + 0.5 * terminal
             r2 = float(team_r) - r1
             r1buf.append(r1); r2buf.append(r2); dbuf.append(bool(term or trunc))
             v1buf.append(v1); v2buf.append(v2); tsbuf.append(ts); obs = nobs; total += 1

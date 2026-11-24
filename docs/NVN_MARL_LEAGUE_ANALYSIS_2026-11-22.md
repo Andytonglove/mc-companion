@@ -579,3 +579,42 @@ A1/A2 都从 B1 adapter 初始化；actor 不再共享。
 2. 加 BC/KL 约束，防止独立 actor 偏离教师；
 3. 增大 batch/并行环境；
 4. 2k 不正向不扩 50k。
+
+---
+
+## 21. Damage attribution + independent CTDE（2026-11-24）
+
+### 修正 credit
+
+bridge 增加 per-action health snapshot：
+
+```text
+acting bot 对敌方队伍造成的掉血 -> dealtByBot
+```
+
+然后：
+
+```text
+A1 reward = dealt_A1 - 0.6 * taken_A1 + 0.5 * terminal
+A2 reward = team reward - A1 reward
+```
+
+这比上一版“A1 拿一半团队伤害”更接近 difference reward。
+
+### 结果
+
+| 配置 | W / L / D |
+|---|---:|
+| 512 smoke | 4 / 1 / 0 |
+| **2048 attributed CTDE** | **3 / 5 / 2** |
+
+### 结论
+
+1. 归因后比上一版 0/2/8 好，但仍低于初始镜像 7/9/4。
+2. 2k 训练仍在退化，不是稳定的正向信号。
+3. 说明 credits 改善了一点，但还不够。
+4. 下一步：
+   - 加 KL-to-BC，阻止 independent actor 偏离教师；
+   - 4 个并行 env；
+   - 真 COMA/counterfactual baseline，而不是 residual decomposition；
+   - 2k 不正向不扩 50k。
