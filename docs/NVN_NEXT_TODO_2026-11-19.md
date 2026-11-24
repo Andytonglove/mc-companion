@@ -868,3 +868,13 @@ train_mappo_independent 新增 --kl-coef 0.1，冻结BC参考，对target+7 head
 1k训练完成，a1/a2已存；bridge长跑后评估卡住，暂无有效胜率
 下一步：评估前重启server+bridge，先5局smoke，再10/20局，对比无KL/KL
 ```
+
+
+### KL-to-BC 1k（2026-11-24）
+
+```text
+5局3/1/1 + 10局4/6/0 = 15局7W/7L/1D
+未训练20局7/9/4：胜场持平，loss 9->7，draw 4->1
+首个不劣于初始且draw下降的league版本；样本小
+下一步：50局；≥初始再扩5k/50k；否则保留B1
+```
