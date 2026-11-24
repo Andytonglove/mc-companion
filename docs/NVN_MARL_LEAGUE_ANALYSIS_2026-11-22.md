@@ -618,3 +618,44 @@ A2 reward = team reward - A1 reward
    - 4 个并行 env；
    - 真 COMA/counterfactual baseline，而不是 residual decomposition；
    - 2k 不正向不扩 50k。
+
+---
+
+## 22. KL-to-BC（2026-11-24）
+
+### 实现
+
+`train_mappo_independent.py` 新增：
+
+```text
+--kl-coef 0.1
+```
+
+冻结参考 BC 策略，对 target head + 7 个 action head 计算：
+
+```text
+KL( π_BC || π_θ )
+```
+
+加进每个独立 actor 的 PPO loss。
+
+### 状态
+
+- 1k 训练完成，`a1.pt` / `a2.pt` 已保存；
+- 但 bridge 长跑后评估卡住，10 局评估未完成；
+- 因此 **暂无 KL 版本的有效胜率数字**。
+
+### 当前结论
+
+```text
+KL 代码已接入
+但评估基础设施在长跑后不稳定
+```
+
+### 下一步
+
+1. 评估前重启 server + bridge；
+2. 只跑 5 局 smoke，确认不卡；
+3. 再跑 10/20 局；
+4. 对比无 KL / KL 的 W/L/D；
+5. 有正向再扩 50k。

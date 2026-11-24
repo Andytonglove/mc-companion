@@ -859,3 +859,12 @@ bridge per-action health snapshot -> dealtByBot
 512 smoke 4/1/0；2k 3W/5L/2D（上一版0/2/8；初始7/9/4）
 归因改善但仍低于初始；下一步KL-to-BC、4并行env、真COMA；2k不正向不扩50k
 ```
+
+
+### KL-to-BC（2026-11-24）
+
+```text
+train_mappo_independent 新增 --kl-coef 0.1，冻结BC参考，对target+7 heads做KL
+1k训练完成，a1/a2已存；bridge长跑后评估卡住，暂无有效胜率
+下一步：评估前重启server+bridge，先5局smoke，再10/20局，对比无KL/KL
+```

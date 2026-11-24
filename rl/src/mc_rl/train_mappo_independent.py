@@ -32,12 +32,17 @@ def main():
     p.add_argument("--epochs", type=int, default=4)
     p.add_argument("--lr", type=float, default=1e-5)
     p.add_argument("--bc-coef", type=float, default=0.05)
+    p.add_argument("--kl-coef", type=float, default=0.1)
     p.add_argument("--eval-episodes", type=int, default=10)
     p.add_argument("--seed", type=int, default=94)
     p.add_argument("--out", required=True)
     a = p.parse_args()
     torch.manual_seed(a.seed); np.random.seed(a.seed)
     actors = [make_actor(a.init), make_actor(a.init)]
+    refs = [make_actor(a.init), make_actor(a.init)]
+    for r in refs:
+        for q in r.parameters():
+            q.requires_grad_(False)
     opp = make_actor(a.init)
     critics = [CentralizedCritic(717, 256), CentralizedCritic(717, 256)]
     opts_actor = [torch.optim.Adam(m.parameters(), lr=a.lr) for m in actors]
@@ -131,6 +136,19 @@ def main():
                         for j, head in enumerate(out.action_logits):
                             bc = bc + torch.nn.functional.cross_entropy(head, tgt[:, j+1])
                         loss = loss + a.bc_coef * bc
+                    if a.kl_coef > 0:
+                        with torch.no_grad():
+                            ref = refs[slot].forward_obs(o[slot][idx], max_entities=7,
+                                                         hidden=(h[slot][idx], c[slot][idx]),
+                                                         identity=(ID1 if slot == 0 else ID2))
+                        kl = torch.distributions.kl_divergence(
+                            torch.distributions.Categorical(logits=ref.target_logits),
+                            torch.distributions.Categorical(logits=out.target_logits)).mean()
+                        for rl, cl in zip(ref.action_logits, out.action_logits):
+                            kl = kl + torch.distributions.kl_divergence(
+                                torch.distributions.Categorical(logits=rl),
+                                torch.distributions.Categorical(logits=cl)).mean()
+                        loss = loss + a.kl_coef * kl
                     vp = critics[slot](o[0][idx], o[1][idx], ts_t[idx]).squeeze(-1)
                     loss = loss + 0.5 * (vp - rett[slot][idx]).pow(2).mean()
                     opts_actor[slot].zero_grad(); opts_critic[slot].zero_grad()
