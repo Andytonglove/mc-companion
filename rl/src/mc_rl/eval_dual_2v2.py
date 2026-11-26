@@ -17,24 +17,29 @@ def main() -> int:
     p.add_argument("--episodes", type=int, default=20)
     p.add_argument("--seed", type=int, default=950000)
     p.add_argument("--b-behavior", default="standard")
+    p.add_argument("--a-gear", default="default")
     p.add_argument("--b-gear", default="default")
     p.add_argument("--distance", type=float, default=3.5)
+    p.add_argument("--random-sides", action="store_true")
+    p.add_argument("--ego-centric", action="store_true")
     p.add_argument("--out", required=True)
     a = p.parse_args()
     ckpt = torch.load(a.checkpoint, map_location="cpu")
+    ego_centric = bool(a.ego_centric or ckpt.get("ego_centric", False))
     model = RecurrentEntityPointerPolicy(hidden=int(ckpt.get("hidden", 128)), heads=4, obs_v2=True,
                                          identity_size=int(ckpt.get("identity_size", 0)),
                                          a2_adapter=bool(ckpt.get("a2_adapter", False)))
     model.load_state_dict(ckpt.get("state_dict", ckpt))
     model.eval()
     sizes = {"A": 2, "B": 2}
-    env = NvnDualEnv(port=a.port, sizes=sizes)
+    env = NvnDualEnv(port=a.port, sizes=sizes, ego_centric=ego_centric)
     wins = 0; rows = []
     try:
         for i in range(a.episodes):
             obs, _ = env.reset(seed=a.seed + i, options={
                 "sizes": sizes, "controllers": {"A1": "learner", "A2": "learner"},
-                "bBehavior": a.b_behavior, "bGear": a.b_gear, "distance": a.distance,
+                "bBehavior": a.b_behavior, "aGear": a.a_gear, "bGear": a.b_gear,
+                "distance": a.distance, "randomSides": bool(a.random_sides),
             })
             done = False; steps = 0; hidden1 = hidden2 = None
             while not done and steps < 240:

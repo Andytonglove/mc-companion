@@ -19,6 +19,7 @@ def main() -> int:
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--seed", type=int, default=99)
     p.add_argument("--a2-adapter-only", action="store_true")
+    p.add_argument("--ego-centric", action="store_true")
     a = p.parse_args()
     torch.manual_seed(a.seed); np.random.seed(a.seed)
     d = np.load(a.dataset)
@@ -58,6 +59,7 @@ def main() -> int:
         print(f"epoch {epoch} loss={total/max(n,1):.3f} target_acc={correct/max(n,1):.3f}", flush=True)
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     torch.save({"state_dict": model.state_dict(), "hidden": 128, "obs_v2": True,
+                "ego_centric": bool(a.ego_centric),
                 "identity_size": 2, "a2_adapter": a.a2_adapter_only}, out / "policy.pt")
     (out / "metrics.json").write_text(json.dumps({"samples": int(n), "target_acc": correct / max(n, 1)}))
     return 0

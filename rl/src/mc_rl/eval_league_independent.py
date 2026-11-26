@@ -10,11 +10,12 @@ ID1 = torch.tensor([1.0, 0.0]); ID2 = torch.tensor([0.0, 1.0])
 
 
 def load(path: str):
-    model = RecurrentEntityPointerPolicy(hidden=128, heads=4, obs_v2=True,
-                                         identity_size=2, a2_adapter=True).eval()
     ck = torch.load(path, map_location="cpu")
+    model = RecurrentEntityPointerPolicy(hidden=int(ck.get("hidden", 128)), heads=4, obs_v2=True,
+                                         identity_size=int(ck.get("identity_size", 2) or 2),
+                                         a2_adapter=bool(ck.get("a2_adapter", True))).eval()
     model.load_state_dict(ck.get("state_dict", ck), strict=False)
-    return model
+    return model, bool(ck.get("ego_centric", False))
 
 
 def main():
@@ -25,14 +26,21 @@ def main():
     p.add_argument("--port", type=int, default=8930)
     p.add_argument("--episodes", type=int, default=5)
     p.add_argument("--seed", type=int, required=True)
+    p.add_argument("--ego-centric", action="store_true")
+    p.add_argument("--a-gear", default="default")
+    p.add_argument("--b-gear", default="default")
     p.add_argument("--out", required=True)
     a = p.parse_args()
-    A = [load(a.a1), load(a.a2)]
-    B = load(a.b)
-    env = NvnLeagueEnv(port=a.port)
+    m1, ego1 = load(a.a1)
+    m2, ego2 = load(a.a2)
+    B, egoB = load(a.b)
+    A = [m1, m2]
+    ego_centric = bool(a.ego_centric or ego1 or ego2 or egoB)
+    env = NvnLeagueEnv(port=a.port, ego_centric=ego_centric)
     opts = {"sizes": {"A": 2, "B": 2},
             "controllers": {"A1": "learner", "A2": "learner", "B1": "learner", "B2": "learner"},
-            "teamTermination": True, "cooperationReward": True, "randomSides": True}
+            "teamTermination": True, "cooperationReward": True, "randomSides": True,
+            "aGear": a.a_gear, "bGear": a.b_gear}
     w = l = d = 0; rows = []
     for ep in range(a.episodes):
         obs, info = env.reset(seed=a.seed + ep, options=opts)

@@ -12,16 +12,22 @@ def main() -> int:
     p.add_argument("--episodes", type=int, default=100)
     p.add_argument("--seed", type=int, default=980000)
     p.add_argument("--max-steps", type=int, default=240)
+    p.add_argument("--random-sides", action="store_true")
+    p.add_argument("--ego-centric", action="store_true")
+    p.add_argument("--a-gear", default="default")
+    p.add_argument("--b-gear", default="default")
     p.add_argument("--out", required=True)
     a = p.parse_args()
     sizes = {"A": 2, "B": 2}
-    env = NvnDualEnv(port=a.port, sizes=sizes)
+    env = NvnDualEnv(port=a.port, sizes=sizes, ego_centric=bool(a.ego_centric))
     o1 = []; o2 = []; a1 = []; a2 = []; eps = []
     zero = np.zeros(8, dtype=np.int64)
     try:
         for ep in range(a.episodes):
             opts = {"sizes": sizes, "controllers": {"A1": "scripted", "A2": "scripted"},
-                    "cooperationReward": False}
+                    "cooperationReward": False, "includeA2Obs": True,
+                    "randomSides": bool(a.random_sides),
+                    "aGear": a.a_gear, "bGear": a.b_gear}
             obs, info = env.reset(seed=a.seed + ep, options=opts)
             teacher = [info.get("teacherAction"), info.get("teacherActionA2")]
             done = False; steps = 0
