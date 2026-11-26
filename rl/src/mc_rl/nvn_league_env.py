@@ -14,8 +14,8 @@ AGENTS = ("A1", "A2", "B1", "B2")
 
 
 class NvnLeagueEnv(NvnDualEnv):
-    def __init__(self, port: int = 8930, sizes: dict | None = None):
-        super().__init__(port=port, sizes=sizes or {"A": 2, "B": 2})
+    def __init__(self, port: int = 8930, sizes: dict | None = None, ego_centric: bool = False):
+        super().__init__(port=port, sizes=sizes or {"A": 2, "B": 2}, ego_centric=ego_centric)
         self.observation_space = spaces.Box(-1.0, 1.0, (4, V2_OBS_SIZE), dtype=np.float32)
         self.action_space = spaces.MultiDiscrete(np.asarray(ACTION_NVEC * 4, dtype=np.int64))
 
@@ -28,6 +28,7 @@ class NvnLeagueEnv(NvnDualEnv):
             response.get(f"entities{suffix}"),
             self_yaw=float(response.get(f"selfYaw{suffix}", 0.0) or 0.0),
             obs_v2=True,
+            ego_centric=self.ego_centric,
         )
 
     def reset(self, *, seed=None, options=None):

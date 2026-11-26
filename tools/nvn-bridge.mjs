@@ -29,15 +29,19 @@
 // its body auto-respawned, so target masks and team wipe are stable.
 import net from 'node:net';
 import mineflayer from '../executor/node_modules/mineflayer/index.js';
-import { rconCommand, readRconPasswordFromProperties } from './rcon.mjs';
+import { RconClient, readRconPasswordFromProperties } from './rcon.mjs';
 import { pitchDeltaRad, yawDeltaRad } from './action-bins.mjs';
 import { ACTION_TICKS, checkAttack, wrapPi } from './combat-rules.mjs';
 import {
   MAX_ENTITIES,
   TARGET_NVEC,
+  attributeDamage,
   enemiesOf,
+  entityFocusStats,
   normalizeRoster,
+  resolveGear,
   rosterBots,
+  scriptedCooldownTicks,
   slotForName,
   slotsFor,
   spawnSpots,
@@ -63,7 +67,7 @@ const START_DISTANCE = Number(process.env.NVN_DISTANCE ?? 3.5);
 const SPAWN_Y = Number(process.env.NVN_SPAWN_Y ?? 80);
 const SPAWN_Z_SPACING = Number(process.env.NVN_SPAWN_Z_SPACING ?? 1.5);
 const SCRIPT_ATTACK_RANGE = Number(process.env.NVN_SCRIPT_ATTACK_RANGE ?? 3.0);
-const SCRIPT_ATTACK_COOLDOWN_MS = Number(process.env.NVN_SCRIPT_ATTACK_COOLDOWN_MS ?? 1050);
+const SCRIPT_ATTACK_COOLDOWN_TICKS = Number(process.env.NVN_SCRIPT_ATTACK_COOLDOWN_TICKS ?? 20);
 const SCRIPT_SPRINT = process.env.NVN_SCRIPT_SPRINT !== '0' && process.env.NVN_SCRIPT_SPRINT !== 'false';
 const POS_TTL_MS = Number(process.env.NVN_POS_TTL_MS ?? 60);
 const NAME_PREFIX = String(process.env.NVN_NAME_PREFIX ?? 'Nvn');
@@ -77,11 +81,13 @@ for (const [key, name] of Object.entries(NAME)) {
   if (name.length > 16) throw new Error(`bot name too long (${name.length} > 16): ${name} for ${key}`);
 }
 
-const rcon = (command) => rconCommand({ ...RCON, command });
+const rconClient = new RconClient(RCON);
+const rcon = (command) => rconClient.send(command);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const clamp = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
 
 const bots = {};
+const disconnectedBots = new Set();
 const posCache = new Map(); // bot key -> {pos: {x,y,z}, at}
 const deaths = Object.fromEntries(ALL_BOTS.map((key) => [key, 0]));
 const deathsAtReset = Object.fromEntries(ALL_BOTS.map((key) => [key, 0]));
@@ -91,18 +97,22 @@ const lastAttackAt = Object.fromEntries(ALL_BOTS.map((key) => [key, -1e9]));
 const lastSwingAt = Object.fromEntries(ALL_BOTS.map((key) => [key, -1e9]));
 const lastTarget = {};
 const attackIssued = Object.fromEntries(ALL_BOTS.map((key) => [key, false]));
+const attackTarget = Object.fromEntries(ALL_BOTS.map((key) => [key, null]));
+const shieldRaised = Object.fromEntries(ALL_BOTS.map((key) => [key, false]));
 const recentDamage = Object.fromEntries(ALL_BOTS.map((key) => [key, 0]));
 
 let roster = normalizeRoster({});
 let activeKeys = rosterBots(roster);
 let learner = roster.learner;
-let recentDealt = 0;
+let recentDealtByTeam = { A: 0, B: 0 };
+let arenaReady = false;
 let stepCount = 0;
 let maxSteps = BASE_MAX_STEPS;
 let selectedTargetName = null;
 let bBehavior = 'standard';
 let teamTermination = false;
 let cooperationRewardEnabled = false;
+let includeA2Obs = false;
 let lastPhysicsAt = Date.now();
 
 for (const key of ALL_BOTS) {
@@ -113,13 +123,29 @@ for (const key of ALL_BOTS) {
     username: NAME[key],
     auth: 'offline',
     respawn: true,
+    checkTimeoutInterval: Number(process.env.NVN_KEEPALIVE_MS ?? 120000),
   });
   bot.on('error', (error) => console.error(NAME[key], error.message));
-  bot.on('kicked', (reason) => console.error(NAME[key], 'kicked', JSON.stringify(reason)));
+  bot.on('kicked', (reason) => {
+    disconnectedBots.add(key);
+    console.error(NAME[key], 'kicked', JSON.stringify(reason));
+  });
+  bot.on('end', (reason) => {
+    disconnectedBots.add(key);
+    console.error(NAME[key], 'disconnected', String(reason ?? ''));
+  });
+  bot.on('spawn', () => { disconnectedBots.delete(key); });
   bot.on('death', () => { deaths[key] += 1; console.error(NAME[key], 'died'); });
   bots[key] = bot;
 }
 bots.A1.on('physicsTick', () => { lastPhysicsAt = Date.now(); });
+
+function assertActiveConnected(keys = activeKeys) {
+  const dropped = keys.filter((key) => disconnectedBots.has(key));
+  if (dropped.length > 0) {
+    throw new Error(`active bot(s) disconnected: ${dropped.map((key) => NAME[key]).join(',')}`);
+  }
+}
 await sleep(4000);
 
 // Wait until every bot is spawned and its health packet arrived.
@@ -378,22 +404,20 @@ function emptyEquipment() {
   return { weaponTier: 0, armorTier: 0, shield: 0, bow: 0, potion: 0 };
 }
 
-function entityFocusInfo(slotName) {
+function entityFocusInfo(viewerKey, slotName) {
   if (!slotName) return { focusGroup: 0, aggroOnLearner: 0, attackCooldown: 1 };
-  const isAlly = teamOf(roster, slotName) === teamOf(roster, learner);
-  const allyFocus = activeKeys.some((key) => key !== learner
-    && teamOf(roster, key) === 'A' && lastTarget[key] === slotName);
-  const enemyFocus = activeKeys.some((key) => teamOf(roster, key) === 'B'
-    && lastTarget[key] === learner);
-  return {
-    focusGroup: isAlly ? (lastTarget[slotName] === undefined ? 0 : 1) : (allyFocus ? 1 : 0),
-    aggroOnLearner: isAlly ? 0 : (lastTarget[slotName] === learner || enemyFocus ? 1 : 0),
-    attackCooldown: Math.max(0, Math.min(1, cooldownRatio(slotName, stepCount * ACTION_TICKS))),
-  };
+  return entityFocusStats({
+    roster,
+    viewer: viewerKey,
+    target: slotName,
+    lastTarget,
+    activeKeys,
+    attackCooldown: cooldownRatio(slotName, stepCount * ACTION_TICKS),
+  });
 }
 
 function buildEntitySlot(key, slotName) {
-  const self = bots[key]?.entity?.position ?? null;
+  const self = posCache.get(key)?.pos ?? bots[key]?.entity?.position ?? null;
   const ally = slotName ? teamOf(roster, slotName) === teamOf(roster, key) : false;
   if (!slotName || !self) {
     return {
@@ -451,7 +475,7 @@ function buildEntitySlot(key, slotName) {
     visible: hasLineOfSight(bots[key], { position: aimPos, height: entity?.height ?? 1.8 }) ? 1 : 0,
     threat: !ally && distance < 4 ? 1 : 0,
     ...equipmentOf(slotName),
-    ...entityFocusInfo(slotName),
+    ...entityFocusInfo(key, slotName),
   };
 }
 
@@ -482,7 +506,8 @@ function obsFor(key, targetName) {
   result[12] = 1; // cooldown ready while no target is perceived
   if (!self) return result;
   const tick = stepCount * ACTION_TICKS;
-  const selfPos = self.position;
+  const cachedSelfPos = posCache.get(key)?.pos ?? null;
+  const selfPos = cachedSelfPos ? (makeVec(cachedSelfPos, 0) ?? self.position) : self.position;
   result[0] = clamp(healthOf(key) / 20, 0, 1);
   const localX = selfPos.x - ARENA_X;
   result[5] = localX / 12;
@@ -499,7 +524,7 @@ function obsFor(key, targetName) {
   result[21] = 1;
   result[23] = clamp(1 - stepCount / Math.max(1, maxSteps), 0, 1);
   result[24] = clamp(recentDamage[key] / 20, 0, 1);
-  result[25] = clamp(recentDealt / 20, 0, 1);
+  result[25] = clamp((recentDealtByTeam[teamOf(roster, key)] ?? 0) / 20, 0, 1);
   result[26] = attackIssued[key] ? 1 : 0;
   result[27] = Math.min(1, (Date.now() - lastSwingAt[key]) / 1000);
   result[33] = self.onGround ? 1 : 0;
@@ -552,13 +577,15 @@ async function setupArena() {
   await rcon('gamerule doImmediateRespawn false');
 }
 
-/** Drop any movement keys left over from the previous episode. */
+/** Drop any movement keys or held item/shield state left over from the previous episode. */
 function clearControls(key) {
   const bot = bots[key];
+  shieldRaised[key] = false;
   if (!bot) return;
   for (const state of ['forward', 'back', 'left', 'right', 'jump', 'sprint']) {
     try { bot.setControlState(state, false); } catch {}
   }
+  try { bot.deactivateItem(); } catch {}
 }
 
 /** Park an off-roster bot out of sight; spectators cannot be seen or hit. */
@@ -572,8 +599,7 @@ async function deactivate(key) {
 
 async function applyLoadout(key, options = {}) {
   const name = NAME[key];
-  // B-team gear is the curriculum knob; A team keeps the standard kit.
-  const gear = (teamOf(roster, key) === 'B' ? (options.bGear ?? 'default') : 'default');
+  const gear = resolveGear(roster, key, options);
   const presets = {
     none:    { sword: 'wooden_sword',  shield: false, armor: null },
     leather: { sword: 'stone_sword',   shield: true,  armor: 'leather' },
@@ -610,14 +636,19 @@ async function reset(options = {}) {
   roster = normalizeRoster(options);
   activeKeys = rosterBots(roster);
   learner = roster.learner;
+  assertActiveConnected(activeKeys);
   maxSteps = Number.isFinite(Number(options.maxSteps)) ? Number(options.maxSteps) : BASE_MAX_STEPS;
   bBehavior = String(options.bBehavior ?? 'standard');
   teamTermination = Boolean(options.teamTermination ?? false);
   cooperationRewardEnabled = Boolean(options.cooperationReward ?? false);
+  includeA2Obs = Boolean(options.includeA2Obs ?? false);
   stepCount = 0;
-  recentDealt = 0;
+  recentDealtByTeam = { A: 0, B: 0 };
   selectedTargetName = null;
-  await setupArena();
+  if (!arenaReady || options.rebuildArena) {
+    await setupArena();
+    arenaReady = true;
+  }
 
   // 1. park every bot that is not part of this episode
   for (const key of ALL_BOTS) {
@@ -664,6 +695,7 @@ async function reset(options = {}) {
   }
   await waitTicks(2);
   await refreshPositions(activeKeys);
+  assertActiveConnected(activeKeys);
 
   for (const key of ALL_BOTS) {
     lastHealth[key] = healthOf(key);
@@ -673,7 +705,12 @@ async function reset(options = {}) {
     lastSwingAt[key] = -1e9;
     lastTarget[key] = undefined;
     attackIssued[key] = false;
+    attackTarget[key] = null;
     recentDamage[key] = 0;
+  }
+  const deadAfterHeal = activeKeys.filter((key) => healthOf(key) <= 0);
+  if (deadAfterHeal.length > 0) {
+    throw new Error(`bot health <= 0 after reset settle: ${deadAfterHeal.map((key) => NAME[key]).join(',')}`);
   }
   selectedTargetName = nearestEnemyName(learner);
   const alive = aliveMap();
@@ -730,10 +767,19 @@ async function applyAction(key, action, targetName) {
   bot.setControlState('right', strafe === 2);
   bot.setControlState('jump', jump === 1);
   bot.setControlState('sprint', sprint === 1);
-  if (shield === 1) { try { await bot.activateItem(true); } catch {} }
-  else { try { bot.deactivateItem(); } catch {} }
-  if (use === 1) { try { await bot.activateItem(); } catch {} }
-  else if (use === 2) { try { bot.deactivateItem(); } catch {} }
+  // Preserve shield across consecutive steps without re-sending activateItem,
+  // which would reset Minecraft's 5-tick shield-raise windup delay every step.
+  if (shield === 1) {
+    if (!shieldRaised[key]) {
+      try { await bot.activateItem(true); } catch {}
+      shieldRaised[key] = true;
+    }
+  } else if (shieldRaised[key]) {
+    try { bot.deactivateItem(); } catch {}
+    shieldRaised[key] = false;
+  }
+  if (use === 1 && shield !== 1) { try { await bot.activateItem(); } catch {} }
+  else if (use === 2 && shield !== 1) { try { bot.deactivateItem(); } catch {} }
   if (attack === 1 && targetPos && targetEntity) {
     const tick = stepCount * ACTION_TICKS;
     const attackPos = makeVec(targetPos, 0) ?? targetPos;
@@ -755,6 +801,7 @@ async function applyAction(key, action, targetName) {
       lastAttackAt[key] = Date.now();
       lastSwingAt[key] = Date.now();
       attackIssued[key] = true;
+      attackTarget[key] = targetName;
       try { bot.attack(targetEntity); } catch {}
     }
   }
@@ -795,10 +842,10 @@ async function scriptedAct(key) {
   bot.setControlState('sprint', SCRIPT_SPRINT && bestDistance > (behavior === 'aggressive' ? 2.2 : 3.2));
   if (behavior === 'chase') return;
   const now = Date.now();
-  const attackRange = behavior === 'aggressive' ? 3.5 : SCRIPT_ATTACK_RANGE;
-  const attackCooldown = behavior === 'aggressive' ? 750 : SCRIPT_ATTACK_COOLDOWN_MS;
-  if (bestDistance > attackRange || now - lastAttackAt[key] < attackCooldown) return;
   const tick = stepCount * ACTION_TICKS;
+  const attackRange = behavior === 'aggressive' ? 3.5 : SCRIPT_ATTACK_RANGE;
+  const cooldownTicks = scriptedCooldownTicks(behavior, SCRIPT_ATTACK_COOLDOWN_TICKS);
+  if (bestDistance > attackRange || tick - lastAttackTick[key] < cooldownTicks) return;
   const attackPos = makeVec(targetPos, 0) ?? targetPos;
   const legality = checkAttack({
     selfPos: { x: selfPos.x, y: selfPos.y, z: selfPos.z },
@@ -818,6 +865,7 @@ async function scriptedAct(key) {
   lastAttackAt[key] = now;
   lastSwingAt[key] = now;
   attackIssued[key] = true;
+  attackTarget[key] = best;
   try { bot.attack(targetEntity); } catch {}
 }
 
@@ -839,8 +887,9 @@ function teacherActionA2() {
 }
 
 function learnerEntityObs(key) {
+  const chosen = (lastTarget[key] && !isDead(lastTarget[key])) ? lastTarget[key] : nearestEnemyName(key);
   return {
-    [`obs${key}`]: obsFor(key, nearestEnemyName(key)),
+    [`obs${key}`]: obsFor(key, chosen),
     [`entities${key}`]: entitiesFor(key),
     [`targetMask${key}`]: targetMaskFor(roster, key, aliveMap()),
     [`selfYaw${key}`]: bots[key]?.entity?.yaw ?? 0,
@@ -850,7 +899,7 @@ function learnerEntityObs(key) {
 
 function dualEntityObs() {
   const out = {};
-  if (roster.A.includes('A2') && (roster.controllers.A2 ?? 'scripted') === 'learner') {
+  if (roster.A.includes('A2') && (includeA2Obs || (roster.controllers.A2 ?? 'scripted') === 'learner')) {
     Object.assign(out, learnerEntityObs('A2'));
   }
   for (const key of ['B1', 'B2']) {
@@ -862,30 +911,21 @@ function dualEntityObs() {
 }
 
 async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
+  assertActiveConnected(activeKeys);
   stepCount += 1;
-  recentDealt = 0;
+  recentDealtByTeam = { A: 0, B: 0 };
   for (const key of activeKeys) {
     attackIssued[key] = false;
+    attackTarget[key] = null;
     recentDamage[key] = 0;
   }
   await refreshPositions(activeKeys);
   const before = snapshotHealth();
   const learnerController = roster.controllers[learner] ?? 'learner';
-  // Simultaneous-ish league step: randomize team order so the side applied
-  // last does not get a free reaction step in mirror self-play.
+  // Simultaneous 2-tick step: randomize dispatch order within the same tick so
+  // neither team gets a systematic first-hit edge, without inserting extra ticks.
   const order = [...activeKeys];
   if (Math.random() < 0.5) order.reverse();
-  const dealtByBot = Object.fromEntries(activeKeys.map((key) => [key, 0]));
-  // Attribute enemy-team health lost between two health snapshots to the
-  // acting bot.  This is an approximate counterfactual/difference signal.
-  const recordDealt = async (key, beforeHealth) => {
-    await waitTicks(1);
-    const after = snapshotHealth();
-    const enemyTeam = teamOf(roster, key) === 'A' ? 'B' : 'A';
-    for (const enemy of roster[enemyTeam]) {
-      dealtByBot[key] += Math.max(0, (beforeHealth[enemy] ?? 0) - (after[enemy] ?? 0));
-    }
-  };
   for (const key of order) {
     if (key === learner) {
       if (learnerController !== 'learner') {
@@ -895,38 +935,33 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
       } else if (isDead(learner)) {
         selectedTargetName = nearestEnemyName(learner);
       } else {
-        const hBefore = snapshotHealth();
         const { action: nine, target } = targetHeadToNine(learner, actionForLearner(action));
         selectedTargetName = target ?? nearestEnemyName(learner);
         lastTarget[learner] = selectedTargetName;
         await applyAction(learner, nine, target);
-        await recordDealt(learner, hBefore);
       }
       continue;
     }
     const learnerAction = key === 'A2' ? actionA2 : (key === 'B1' ? actionB1 : (key === 'B2' ? actionB2 : null));
     if (learnerAction && (roster.controllers[key] ?? 'scripted') === 'learner') {
       if (isDead(key)) continue;
-      const hBefore = snapshotHealth();
       const parsed = targetHeadToNine(key, learnerAction);
       lastTarget[key] = parsed.target ?? nearestEnemyName(key);
       await applyAction(key, parsed.action, parsed.target);
-      await recordDealt(key, hBefore);
     } else {
-      const hBefore = snapshotHealth();
       await scriptedAct(key);
-      await recordDealt(key, hBefore);
     }
   }
-  await waitTicks(2);
+  await waitTicks(ACTION_TICKS);
   await refreshPositions(activeKeys);
   const after = snapshotHealth();
 
   const drops = Object.fromEntries(activeKeys.map((key) => [key, Math.max(0, (before[key] ?? 0) - (after[key] ?? 0))]));
+  const dealtByBot = attributeDamage({ roster, drops, attackIssued, attackTarget });
   const damageEnemies = roster.B.reduce((sum, key) => sum + (drops[key] ?? 0), 0);
   const damageSelf = drops[learner] ?? 0;
   const damageAlly = roster.A.filter((key) => key !== learner).reduce((sum, key) => sum + (drops[key] ?? 0), 0);
-  recentDealt = damageEnemies;
+  recentDealtByTeam = { A: damageEnemies, B: damageSelf + damageAlly };
   for (const key of activeKeys) recentDamage[key] = drops[key] ?? 0;
 
   const alive = aliveMap();
@@ -996,6 +1031,7 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
 // the episode.  The first reset (from the client) selects the real roster.
 try {
   await setupArena();
+  arenaReady = true;
   for (const key of ALL_BOTS) await deactivate(key);
   await sleep(500);
 } catch (error) {
@@ -1040,5 +1076,5 @@ const server = net.createServer((socket) => {
   });
 });
 server.listen(TCP_PORT, '127.0.0.1', () => console.log(`nvn bridge listening ${TCP_PORT} (arena ${ARENA_ID} x=${ARENA_X})`));
-process.on('SIGINT', () => process.exit(0));
-process.on('SIGTERM', () => process.exit(0));
+process.on('SIGINT', () => { rconClient.close(); process.exit(0); });
+process.on('SIGTERM', () => { rconClient.close(); process.exit(0); });

@@ -7,8 +7,12 @@ import {
   MAX_ENTITIES,
   MAX_TEAM_SIZE,
   TARGET_NVEC,
+  attributeDamage,
+  entityFocusStats,
   normalizeRoster,
+  resolveGear,
   rosterBots,
+  scriptedCooldownTicks,
   slotForName,
   slotsFor,
   spawnSpots,
@@ -192,4 +196,79 @@ test('cooperation reward: focus fire, peel, rescue', () => {
     lastTarget: { A1: 'B1', A2: 'B2' }, damage: {}, before: { A1: 5, A2: 20 }, after: { A1: 4, A2: 20 },
   });
   assert.equal(rescue, 0); // no damage this step
+});
+
+test('entityFocusStats is symmetric across A1, A2, B1, and B2 viewers', () => {
+  const roster = rosterOf(2, 2);
+  // A1 targets B1, A2 targets B1 (focus fire on B1); B1 targets A2, B2 targets A1.
+  const lastTarget = { A1: 'B1', A2: 'B1', B1: 'A2', B2: 'A1' };
+
+  // From A1's view: B1 is focused by ally A2, NOT targeting A1; B2 IS targeting A1.
+  assert.deepEqual(entityFocusStats({ roster, viewer: 'A1', target: 'B1', lastTarget, attackCooldown: 0.5 }), {
+    focusGroup: 1, aggroOnLearner: 0, attackCooldown: 0.5,
+  });
+  assert.deepEqual(entityFocusStats({ roster, viewer: 'A1', target: 'B2', lastTarget, attackCooldown: 1 }), {
+    focusGroup: 0, aggroOnLearner: 1, attackCooldown: 1,
+  });
+
+  // From A2's view: B1 IS targeting A2 (previously broke because A1 was hardcoded!).
+  assert.deepEqual(entityFocusStats({ roster, viewer: 'A2', target: 'B1', lastTarget, attackCooldown: 1 }), {
+    focusGroup: 1, aggroOnLearner: 1, attackCooldown: 1,
+  });
+
+  // From B1's view: A1 is targeted by B2 (allyFocus=1) and targeting B1 (aggro=1);
+  // B2 is B1's ally so aggroOnLearner must be 0.
+  assert.deepEqual(entityFocusStats({ roster, viewer: 'B1', target: 'A1', lastTarget, attackCooldown: 0.25 }), {
+    focusGroup: 1, aggroOnLearner: 1, attackCooldown: 0.25,
+  });
+  assert.deepEqual(entityFocusStats({ roster, viewer: 'B1', target: 'B2', lastTarget, attackCooldown: 1 }), {
+    focusGroup: 1, aggroOnLearner: 0, attackCooldown: 1,
+  });
+});
+
+test('attributeDamage splits direct hits, falls back cleanly, and never leaks across teams', () => {
+  const roster = rosterOf(2, 2);
+  // Direct single-attacker hits on both teams.
+  const direct = attributeDamage({
+    roster,
+    drops: { B1: 6, A2: 4 },
+    attackIssued: { A1: true, A2: false, B1: true, B2: false },
+    attackTarget: { A1: 'B1', B1: 'A2' },
+  });
+  assert.deepEqual(direct, { A1: 6, A2: 0, B1: 4, B2: 0 });
+
+  // Simultaneous focus fire by A1 and A2 on B1 splits damage evenly.
+  const split = attributeDamage({
+    roster,
+    drops: { B1: 8 },
+    attackIssued: { A1: true, A2: true, B1: false, B2: false },
+    attackTarget: { A1: 'B1', A2: 'B1' },
+  });
+  assert.deepEqual(split, { A1: 4, A2: 4, B1: 0, B2: 0 });
+
+  // No attacker issued a swing -> no fake credit.
+  const none = attributeDamage({
+    roster,
+    drops: { B1: 5 },
+    attackIssued: { A1: false, A2: false, B1: false, B2: false },
+    attackTarget: {},
+  });
+  assert.deepEqual(none, { A1: 0, A2: 0, B1: 0, B2: 0 });
+});
+
+test('resolveGear supports symmetric aGear/bGear with backward-compatible defaults', () => {
+  const roster = rosterOf(2, 2);
+  assert.equal(resolveGear(roster, 'A1', {}), 'default');
+  assert.equal(resolveGear(roster, 'B1', { bGear: 'leather' }), 'leather');
+  assert.equal(resolveGear(roster, 'A1', { bGear: 'leather' }), 'default');
+  assert.equal(resolveGear(roster, 'A2', { aGear: 'iron', bGear: 'iron' }), 'iron');
+  assert.equal(resolveGear(roster, 'B2', { aGear: 'iron', bGear: 'diamond' }), 'diamond');
+});
+
+test('scriptedCooldownTicks uses deterministic virtual ticks independent of wall clock', () => {
+  assert.equal(scriptedCooldownTicks('standard'), 20);
+  assert.equal(scriptedCooldownTicks('focus'), 20);
+  assert.equal(scriptedCooldownTicks('aggressive'), 14);
+  assert.equal(scriptedCooldownTicks('standard', 24), 24);
+  assert.equal(scriptedCooldownTicks('standard', 5), 13); // never faster than legal 13-tick cooldown
 });

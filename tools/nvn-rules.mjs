@@ -216,6 +216,82 @@ export function teamReward({ damageEnemies = 0, damageSelf = 0, damageAlly = 0, 
 }
 
 /**
+ * Viewer-relative focus and aggro features for one entity slot.
+ *
+ * Unlike the earlier A1-hardcoded helper, this is symmetric across A1/A2/B1/B2:
+ * `focusGroup` marks whether a teammate of `viewer` targets `target` (or
+ * whether an ally slot has an active target), and `aggroOnLearner` marks
+ * whether `target` (an enemy of `viewer`) is currently targeting `viewer`.
+ */
+export function entityFocusStats({
+  roster,
+  viewer,
+  target,
+  lastTarget = {},
+  activeKeys = null,
+  attackCooldown = 1,
+} = {}) {
+  if (!roster || !viewer || !target) {
+    return { focusGroup: 0, aggroOnLearner: 0, attackCooldown: 1 };
+  }
+  const myTeam = teamOf(roster, viewer);
+  const isAlly = teamOf(roster, target) === myTeam;
+  const keys = activeKeys ?? rosterBots(roster);
+  const allyFocus = keys.some(
+    (key) => key !== viewer && teamOf(roster, key) === myTeam && lastTarget[key] === target,
+  );
+  return {
+    focusGroup: isAlly ? (lastTarget[target] === undefined ? 0 : 1) : (allyFocus ? 1 : 0),
+    aggroOnLearner: isAlly ? 0 : (lastTarget[target] === viewer ? 1 : 0),
+    attackCooldown: Math.max(0, Math.min(1, Number(attackCooldown) || 0)),
+  };
+}
+
+/**
+ * Attribute observed per-victim health drops to attackers without inserting
+ * extra per-bot simulation ticks.
+ *
+ * Drops on `victim` are split evenly across opposing-team bots that issued a
+ * legal attack on `victim` in this step; if none directly matched (e.g. a
+ * 1-tick delayed hit), credit falls back to opposing bots that swung this step.
+ */
+export function attributeDamage({ roster, drops = {}, attackIssued = {}, attackTarget = {} } = {}) {
+  const bots = rosterBots(roster);
+  const dealt = Object.fromEntries(bots.map((key) => [key, 0]));
+  for (const victim of bots) {
+    const drop = Number(drops[victim] ?? 0);
+    if (!(drop > 0)) continue;
+    const opposingTeam = teamOf(roster, victim) === 'A' ? 'B' : 'A';
+    const enemies = roster[opposingTeam] ?? [];
+    const direct = enemies.filter((key) => Boolean(attackIssued[key]) && attackTarget[key] === victim);
+    const credit = direct.length > 0
+      ? direct
+      : enemies.filter((key) => Boolean(attackIssued[key]));
+    if (credit.length === 0) continue;
+    const share = drop / credit.length;
+    for (const key of credit) dealt[key] += share;
+  }
+  return dealt;
+}
+
+/** Resolve gear preset for a bot (`aGear` for Team A, `bGear` for Team B). */
+export function resolveGear(roster, key, options = {}) {
+  const team = teamOf(roster, key);
+  return team === 'B' ? (options.bGear ?? 'default') : (options.aGear ?? 'default');
+}
+
+/**
+ * Virtual-tick attack cooldown for scripted bots (load-independent).
+ *
+ * Replaces wall-clock `Date.now()` throttling, which caused scripted bots to
+ * swing slower on a fast single shard than under 4-shard CPU load.
+ */
+export function scriptedCooldownTicks(behavior = 'standard', defaultTicks = 20) {
+  if (behavior === 'aggressive') return 14;
+  return Math.max(13, Number(defaultTicks) || 20);
+}
+
+/**
  * Arena spawn spots: team A on the -x side, team B on the +x side, spread
  * evenly on z around the arena centre.
  */

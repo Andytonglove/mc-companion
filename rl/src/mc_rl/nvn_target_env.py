@@ -73,12 +73,20 @@ def team_reward(info: dict) -> float:
     return float(reward)
 
 
-def build_nvn_obs(raw, entities, self_yaw: float = 0.0, obs_v2: bool = False) -> np.ndarray:
-    """577-d obs: 7-slot multi-entity block + 7 archetype vectors.
+def build_nvn_obs(
+    raw,
+    entities,
+    self_yaw: float = 0.0,
+    obs_v2: bool = False,
+    ego_centric: bool = False,
+) -> np.ndarray:
+    """577-d (or 717-d v2) obs: 7-slot multi-entity block + 7 archetype vectors.
 
     ``raw`` is the bridge's 40-d combat obs of the learner.  Absent slots
     (``present: false``) keep an all-zero type vector, so padding, dead bots
-    and slots that were never passed encode identically.
+    and slots that were never passed encode identically.  When ``ego_centric``
+    is True, world-frame coordinates are replaced with yaw-rotated/side-invariant
+    features so policies cannot overfit to a single spawn side.
     """
     ents = list(entities or [])[:MAX_ENTITIES]
     allies = [entity.get("name") for entity in ents if entity.get("isAlly")]
@@ -88,6 +96,7 @@ def build_nvn_obs(raw, entities, self_yaw: float = 0.0, obs_v2: bool = False) ->
         max_entities=MAX_ENTITIES,
         allies=allies,
         self_yaw=self_yaw,
+        ego_centric=ego_centric,
     )
     types = np.zeros((MAX_ENTITIES, TYPE_SIZE), dtype=np.float32)
     gear = np.zeros((MAX_ENTITIES, EQUIPMENT_SIZE), dtype=np.float32)
@@ -122,8 +131,10 @@ class NvnTargetEnv(gym.Env):
         sizes: dict | None = None,
         learner: str | None = None,
         obs_v2: bool = False,
+        ego_centric: bool = False,
     ):
         self.obs_v2 = bool(obs_v2)
+        self.ego_centric = bool(ego_centric)
         self.default_sizes = dict(sizes) if sizes else dict(DEFAULT_SIZES)
         self._fixed_learner = learner
         self._sock = socket.create_connection((host, port), timeout=timeout)
@@ -158,6 +169,7 @@ class NvnTargetEnv(gym.Env):
             response.get("entities"),
             self_yaw=float(response.get("selfYaw", 0.0) or 0.0),
             obs_v2=self.obs_v2,
+            ego_centric=self.ego_centric,
         )
         mask = np.asarray(response.get("targetMask", EMPTY_MASK), dtype=np.int8)
         if mask.shape != (TARGET_NVEC,):

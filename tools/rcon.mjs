@@ -317,6 +317,235 @@ export async function rconCommand(options = {}) {
   });
 }
 
+/**
+ * Persistent, serialized Source RCON client.
+ *
+ * Reuses one authenticated TCP connection across commands instead of paying a
+ * handshake + 120ms quiet window on every call.  By default sends a trailing
+ * sentinel packet (type RESPONSE) after each command: vanilla Minecraft RCON
+ * replies immediately with an "Unknown request" packet carrying the sentinel
+ * ID, ending the command in ~1–3 ms instead of waiting for a quiet timeout.
+ * Servers that ignore the sentinel still resolve cleanly via `quietMs`.
+ */
+export class RconClient {
+  constructor(options = {}) {
+    this.host = options.host ?? DEFAULT_HOST;
+    this.port = normalizePort(options.port);
+    this.password = resolveRconPassword(options);
+    this.timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
+    this.quietMs = Number.isFinite(options.quietMs) ? options.quietMs : 12;
+    // Vanilla Minecraft 1.21.6 closes RCON sockets on unexpected packet types,
+    // so sentinel packets are opt-in and disabled by default.
+    this.useSentinel = Boolean(options.useSentinel ?? false);
+    this._socket = null;
+    this._connected = false;
+    this._buffer = Buffer.alloc(0);
+    this._nextId = 2;
+    this._inflight = null;
+    this._queue = Promise.resolve();
+    this._closed = false;
+  }
+
+  get isConnected() {
+    return Boolean(this._connected && this._socket && !this._socket.destroyed);
+  }
+
+  _allocId() {
+    const id = this._nextId;
+    this._nextId = id >= 0x7ffffff0 ? 2 : id + 1;
+    return id;
+  }
+
+  _dropSocket(error) {
+    const sock = this._socket;
+    this._socket = null;
+    this._connected = false;
+    this._buffer = Buffer.alloc(0);
+    if (sock && !sock.destroyed) sock.destroy();
+    const inflight = this._inflight;
+    this._inflight = null;
+    if (inflight) inflight.fail(error);
+  }
+
+  _handleData(data) {
+    this._buffer = Buffer.concat([this._buffer, data]);
+    while (this._buffer.length >= 4) {
+      const length = this._buffer.readInt32LE(0);
+      if (length < 10 || length > MAX_PACKET_BYTES) {
+        this._dropSocket(new RconError(`invalid RCON packet length ${length}`, 'RCON_PROTOCOL'));
+        return;
+      }
+      if (this._buffer.length < 4 + length) return;
+      const packet = this._buffer.subarray(4, 4 + length);
+      this._buffer = this._buffer.subarray(4 + length);
+      const requestId = packet.readInt32LE(0);
+      const type = packet.readInt32LE(4);
+      let end = packet.length;
+      while (end > 8 && packet[end - 1] === 0) end -= 1;
+      const text = packet.subarray(8, end).toString('utf8');
+      if (this._inflight) {
+        this._inflight.onPacket(requestId, type, text);
+      }
+    }
+  }
+
+  _connect(timeoutMs) {
+    if (this.isConnected) return Promise.resolve();
+    this._dropSocket(new RconError('RCON reconnecting', 'RCON_CLOSED'));
+    const authId = 1;
+    return new Promise((resolve, reject) => {
+      let socket;
+      let settled = false;
+      const finish = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (err) {
+          this._dropSocket(err);
+          reject(err);
+        } else {
+          this._connected = true;
+          resolve();
+        }
+      };
+      const timer = setTimeout(() => {
+        finish(new RconTimeoutError(`RCON auth timeout after ${timeoutMs}ms (host ${this.host}:${this.port})`));
+      }, timeoutMs);
+
+      try {
+        socket = net.createConnection({ host: this.host, port: this.port });
+      } catch (error) {
+        finish(new RconError(`cannot open RCON connection to ${this.host}:${this.port}: ${error.code ?? error.message}`, 'RCON_CONNECT'));
+        return;
+      }
+      this._socket = socket;
+      this._buffer = Buffer.alloc(0);
+      socket.setNoDelay(true);
+
+      this._inflight = {
+        onPacket: (requestId, type) => {
+          if (requestId === -1) {
+            this._inflight = null;
+            finish(new RconAuthError());
+            return;
+          }
+          if (requestId !== authId) return;
+          if (type !== PACKET_TYPE.COMMAND && type !== PACKET_TYPE.RESPONSE) return;
+          this._inflight = null;
+          finish(null);
+        },
+        fail: (err) => finish(err),
+      };
+
+      socket.on('connect', () => {
+        socket.write(encodePacket(authId, PACKET_TYPE.AUTH, this.password));
+      });
+      socket.on('data', (chunk) => this._handleData(chunk));
+      socket.on('error', (error) => {
+        this._dropSocket(new RconError(
+          `RCON connection error (${this.host}:${this.port}): ${error.code ?? error.message}`,
+          'RCON_CONNECT',
+        ));
+      });
+      socket.on('close', () => {
+        if (this._socket === socket) {
+          this._dropSocket(new RconError(`RCON connection to ${this.host}:${this.port} closed`, 'RCON_CLOSED'));
+        }
+      });
+    });
+  }
+
+  _sendOnce(command, timeoutMs, quietMs) {
+    return new Promise((resolve, reject) => {
+      if (!this.isConnected) {
+        reject(new RconError('RCON socket not connected', 'RCON_CLOSED'));
+        return;
+      }
+      const cmdId = this._allocId();
+      const sentinelId = this.useSentinel ? this._allocId() : null;
+      const chunks = [];
+      let settled = false;
+      let quietTimer = null;
+
+      const finish = (err, value) => {
+        if (settled) return;
+        settled = true;
+        if (quietTimer) clearTimeout(quietTimer);
+        clearTimeout(totalTimer);
+        if (this._inflight === handler) this._inflight = null;
+        if (err) reject(err);
+        else resolve(value);
+      };
+
+      const totalTimer = setTimeout(() => {
+        const err = new RconTimeoutError(`RCON timeout after ${timeoutMs}ms (host ${this.host}:${this.port})`);
+        this._dropSocket(err);
+        finish(err);
+      }, timeoutMs);
+
+      const handler = {
+        onPacket: (requestId, type, text) => {
+          if (sentinelId !== null && requestId === sentinelId) {
+            finish(null, chunks.join(''));
+            return;
+          }
+          if (requestId !== cmdId || type !== PACKET_TYPE.RESPONSE) return;
+          chunks.push(text);
+          if (quietTimer) clearTimeout(quietTimer);
+          quietTimer = setTimeout(() => finish(null, chunks.join('')), quietMs);
+        },
+        fail: (err) => {
+          if (chunks.length > 0 && err?.code === 'RCON_CLOSED') {
+            finish(null, chunks.join(''));
+            return;
+          }
+          finish(err);
+        },
+      };
+      this._inflight = handler;
+      const cmdBuf = encodePacket(cmdId, PACKET_TYPE.COMMAND, command);
+      const wire = sentinelId !== null
+        ? Buffer.concat([cmdBuf, encodePacket(sentinelId, PACKET_TYPE.RESPONSE, '')])
+        : cmdBuf;
+      this._socket.write(wire);
+    });
+  }
+
+  send(command, options = {}) {
+    const text = String(command ?? '');
+    if (text.length === 0) {
+      return Promise.reject(new RconError('empty RCON command', 'RCON_ARGUMENT'));
+    }
+    if (this._closed) {
+      return Promise.reject(new RconError('RCON client is closed', 'RCON_CLOSED'));
+    }
+    const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : this.timeoutMs;
+    const quietMs = Number.isFinite(options.quietMs) ? options.quietMs : this.quietMs;
+
+    const run = async () => {
+      const wasConnected = this.isConnected;
+      await this._connect(timeoutMs);
+      try {
+        return await this._sendOnce(text, timeoutMs, quietMs);
+      } catch (error) {
+        if (wasConnected && (error?.code === 'RCON_CLOSED' || error?.code === 'RCON_CONNECT') && !this._closed) {
+          await this._connect(timeoutMs);
+          return this._sendOnce(text, timeoutMs, quietMs);
+        }
+        throw error;
+      }
+    };
+    const next = this._queue.then(run, run);
+    this._queue = next.catch(() => {});
+    return next;
+  }
+
+  close() {
+    this._closed = true;
+    this._dropSocket(new RconError('RCON client closed', 'RCON_CLOSED'));
+  }
+}
+
 // ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------

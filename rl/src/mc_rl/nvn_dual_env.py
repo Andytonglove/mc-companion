@@ -13,8 +13,8 @@ from mc_rl.nvn_target_env import ACTION_NVEC, V2_OBS_SIZE, NvnTargetEnv, build_n
 
 
 class NvnDualEnv(NvnTargetEnv):
-    def __init__(self, port: int = 8930, sizes: dict | None = None):
-        super().__init__(port=port, sizes=sizes, obs_v2=True)
+    def __init__(self, port: int = 8930, sizes: dict | None = None, ego_centric: bool = False):
+        super().__init__(port=port, sizes=sizes, obs_v2=True, ego_centric=ego_centric)
         self.observation_space = spaces.Box(-1.0, 1.0, (2, V2_OBS_SIZE), dtype=np.float32)
         self.action_space = spaces.MultiDiscrete(np.asarray(ACTION_NVEC + ACTION_NVEC, dtype=np.int64))
 
@@ -24,6 +24,7 @@ class NvnDualEnv(NvnTargetEnv):
             response.get("entitiesA2"),
             self_yaw=float(response.get("selfYawA2", 0.0) or 0.0),
             obs_v2=True,
+            ego_centric=self.ego_centric,
         )
 
     def reset(self, *, seed=None, options=None):
