@@ -1,0 +1,18 @@
+{
+  "update": 36,
+  "total": 18432,
+  "score": 1.0,
+  "standard": {
+    "wins": 12,
+    "losses": 0,
+    "draws": 0,
+    "wr": 1.0
+  },
+  "anchor": {
+    "wins": 12,
+    "losses": 0,
+    "draws": 0,
+    "wr": 1.0
+  },
+  "passed": true
+}

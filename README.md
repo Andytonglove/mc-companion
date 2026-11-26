@@ -74,40 +74,67 @@ BC/PPO/MAPPO/league，见下文）。
 ### 当前差距
 
 ```text
-已完成：B1 在 2v2/3v3/4v4 和零样本 mob 上很强
-未完成：角色自涌现、多 learner league、公平高装备、mob 专项训练、真实专服验收
+已完成：
+  - CTDE-Tactical-v1：独立双 Actor + 角色自涌现 + 4 路并行 EMA-PFSP/双门控 League
+    + ego-centric 无侧偏 + 公平铁甲 96% + held-out aggressive 74% / focus 100%
+  - B1：历史交付基线（v2 base + A2 adapter），零样本 mob / player+mob 84%–98%
+未完成：多 learner + mob 统一 bridge、3v3/4v4 全员多 learner 泛化、mob 专项训练、真实专服验收
 ```
 
-B1 是当前交付基线，但仍是 **“v2 base + A2 BC adapter”**，不是最终形态。
+## 最新状态（2026-11-26）
 
-## 最新状态（2026-11-24）
+### 当前最佳独立多智能体 NvN 模型：CTDE-Tactical-v1（角色自涌现）
 
-### 当前最佳 NvN 模型：B1
+```text
+权重：rl/runs/nvn-ego/ctde-tactical-20k/best/{a1,a2}.pt
+冻结副本：artifacts/nvn-ctde-tactical-v1/{a1,a2}.pt（含 ego-bc-anchor.pt 与 SHA256SUMS）
+```
+
+**CTDE-Tactical-v1** = `ego-centric`（换边/旋转严格不变）+ **独立双 Actor（无 `a2_adapter`、无角色硬编码）** + 4 路并行分片集群 + Critic 预热 + 连续序列 BPTT + 解放 `strafe/shield/jump/sprint` 战术头 + 统一 EMA-PFSP 对手池 + 双门控晋级（`update 36` 以 `standard 12/12 + anchor 12/12` 全胜晋级）。
+
+全套 **8 × 50 种子（400 局，全 `--random-sides`，虚拟 tick 冷却，0/400 平局）** 独立评估：
+
+| 场景（50 独立种子，随机出生侧） | `ego-bc` 锚点 | **CTDE-Tactical-v1** | 均伤（输出 / 承伤） |
+|---|---:|---:|---:|
+| 2v2 vs `standard`（995000） | 35/50（70%） | **44/50（88.0%）** | 39.06 / 29.88 |
+| 2v2 vs `ego-bc` 锚点（995000） | 50%（镜像） | **39/50（78.0%）** | 39.02 / 31.54 |
+| 2v2 vs **held-out `aggressive`**（996000） | 15/50（30%） | **37/50（74.0%）** | 38.34 / 32.56 |
+| 2v2 vs **held-out `focus`**（997000） | 50/50（100%） | **50/50（100.0%）** | 39.40 / 20.68 |
+| 2v2 **公平铁甲** `iron vs iron`（998000） | 9/10（筛查） | **48/50（96.0%）** | 38.89 / 29.21 |
+| 3v3 全 20 HP（单 learner，999000） | — | **37/50（74.0%）** | 56.44 / 50.34 |
+
+关键突破：
+
+- **Side Bias 彻底消除**：镜像 `-x` vs `+x` 从旧 B1 的 `7/0/3` vs `0/9/1` 变为 `4/6/0` vs `5/5/0`（0 平局）；
+- **无硬编码角色自涌现**：A1/A2 从相同 `ego-bc` 权重与对称奖励起步，自发分化为 **A1 侧移主攻手**（`strf=81.2%`）与 **A2 举盾前排**（`shld=65.0%`）；
+- **长连接稳定与高吞吐**：长连接 `RconClient` + 2-tick 同步步长 + `shieldRaised` 持盾状态保持 + `120s` keepalive 加固 + 4 路分片集群（`scripts/nvn_cluster.py`），连续 1,000+ 局零断连、零污染、零平局。
+
+完整根因诊断、实验对比与一键复现见 [docs/NVN_CTDE_TACTICAL_BREAKTHROUGH_2026-11-26.md](docs/NVN_CTDE_TACTICAL_BREAKTHROUGH_2026-11-26.md)。
+
+### 历史基线与零样本 Mob 参考：B1（保留对照）
 
 ```text
 权重：rl/runs/nvn-general-pointer/obs-v2/dual-bc/adapter/policy.pt
 冻结副本：artifacts/nvn-b1/b1-adapter.pt
 ```
 
-B1 = **v2 通用 actor + A2 zero-init adapter 的 BC 冷启动**，不是 MAPPO/自博弈产物。
+B1 = **v2 通用 actor（world-frame）+ A2 zero-init adapter 的 BC 冷启动**，保留作为零样本 mob / player+mob 与历史对照基线。
 
 | 场景 | 结果 |
 |---|---:|
-| 2v2 standard | **45/50（90%）** |
-| 3v3 standard B12 | **48/50（96%）** |
-| 4v4 standard B12 | **50/50（100%）** |
+| 2v2 standard（固定 `-x` 侧） | **45/50（90%）** |
+| 3v3 standard B12（单 learner，敌方 12 HP） | **48/50（96%）** |
+| 4v4 standard B12（单 learner，敌方 12 HP） | **50/50（100%）** |
 | 1v2 standard B12 | 46/70（66%，多 block；旧 v2 基线 41/50=82%，不同 block，方差大） |
 | 1v2 同 seed 基线 vs adapter | 13/25 vs 12/25（无回归） |
 
-装备筛查（2v2，10 局）：
+装备筛查（2v2，旧不对称配置：仅 B 队穿甲，10 局）：
 
 | B gear | 结果 |
 |---|---:|
 | none | 10/10 |
 | leather | 10/10 |
-| iron | 0/10 |
-
-iron 不是模型失败：scripted teacher 在 1v2 standard+iron 下也是 **0/10**，属于场景失衡；当前不在 iron/diamond 上微调。
+| iron | 0/10（旧 bridge 写死 A 队无甲；现已支持 `aGear/bGear` 对称配装，见上方公平铁甲 48/50=96%） |
 
 ### B1 零样本泛化（没有为 mob 训练）
 
@@ -159,53 +186,36 @@ v1 1v2 B12（577 obs）
 
 配套记录：
 
+- [NVN_CTDE_TACTICAL_BREAKTHROUGH_2026-11-26.md](docs/NVN_CTDE_TACTICAL_BREAKTHROUGH_2026-11-26.md)：P0 根因修复、4 路并行 CTDE/League 突破与角色自涌现复现
 - [NVN_MOB_TRANSFER_2026-11-21.md](docs/NVN_MOB_TRANSFER_2026-11-21.md)：mob / player+mob 零样本
-- [NVN_GEAR_MATRIX_2026-11-21.md](docs/NVN_GEAR_MATRIX_2026-11-21.md)：装备矩阵
-- [NVN_MARL_LEAGUE_ANALYSIS_2026-11-22.md](docs/NVN_MARL_LEAGUE_ANALYSIS_2026-11-22.md)：MARL / league 诊断
+- [NVN_GEAR_MATRIX_2026-11-21.md](docs/NVN_GEAR_MATRIX_2026-11-21.md)：旧不对称装备矩阵筛查
+- [NVN_MARL_LEAGUE_ANALYSIS_2026-11-22.md](docs/NVN_MARL_LEAGUE_ANALYSIS_2026-11-22.md)：早期 MARL / league 诊断历史
 
-### MARL / league 现状（未解决）
+### MARL / league 现状（已打通正收益与角色自涌现）
 
-已尝试：
+此前 11-22～11-24 的 MAPPO / League / KL-1k 实验全部退化，代码审计定位出 7 个底层根因并已完成修复（详见 [突破报告](docs/NVN_CTDE_TACTICAL_BREAKTHROUGH_2026-11-26.md)）：
 
-| 方案 | 结果 |
-|---|---|
-| MAPPO（修复 recurrent hidden 后） | 2v2 同 seed **7/10**，低于 BC adapter 10/10 |
-| one-sided league 2k | 4W / 2L / 4D（随机侧） |
-| league 5k | 1W / 4L / 5D（退化） |
-| 独立 actor + per-agent critic（近似 reward） | 0W / 2L / 8D |
-| 独立 actor + 伤害归因 | 3W / 5L / 2D |
-| KL-to-BC 1k（干净 5 局/block） | 2W / 7L / 1D，不优于 B1 |
+1. 观测改为 `ego_centric=True`（消除世界坐标 Side Bias）+ `entityFocusStats` 视角对称；
+2. 恢复 2-tick 同步步长 + `attributeDamage` 零延迟归因 + `symmetric_agent_rewards` 对称分账；
+3. `RconClient` 长连接复用 + `shieldRaised` 持盾保持 + `120s` keepalive + 4 路分片集群；
+4. `scriptedCooldownTicks` 虚拟 tick 冷却（消除单服/4服墙上时钟漂移）；
+5. Critic 预热（`3e-4`）+ 连续切片 BPTT + `--unlock-tactical-heads` 解除前向 KL 对 `strafe/shield/jump/sprint` 的锁死 + 统一 EMA-PFSP 与双门控。
 
-诊断结论：
-
-1. 共享 actor + 只训 A2 adapter 使角色无法独立学习；
-2. 团队奖励 + 共享 advantage 的信用分配不可识别；
-3. 固定 scripted 对手不是 self-play；
-4. 长连接 bridge 会累积状态，**必须每 5 局重启 bridge 再评估**；
-5. 2k/5k 短跑不足以证明 MARL 有效。
-
-当前决定：
-
-```text
-保留 B1 作为交付基线
-league 暂停
-下一步优先 offline RL（IQL/AWAC）或大规模并行环境
-```
+修复后在 4 路并行 20k 步上跑出 **`CTDE-Tactical-v1`**（见上方 400 局 50 种子矩阵），正式取代旧 B1 成为纯玩家 NvN 与多智能体训练基线。
 
 ### 验证
 
 ```text
-RL Python：156 passed
-JS 规则测试：13 passed
+RL Python：165 passed（含 9 条 P0/MARL 回归测试）
+JS 规则与 RCON 测试：34 passed（nvn-rules 17 + rcon 4 + action-bins/combat-rules/nbot-rules 13）
 ```
 
 ### 仍缺
 
-- 真正的多 learner self-play / league；
-- 角色自涌现（role assignment 由 policy 学出来）；
-- 公平的 iron/diamond 装备场景（A 队需要同步配装）；
-- mob 专项训练与真实客户端验收；
-- 真实 1.21.6 专服的 EULA/启动验收（需用户确认后才执行）。
+- 统一 `nvn-bridge.mjs` 支持 mob 实体（解锁 2v2/3v3 多 learner vs player+mob 混编）；
+- 3v3/4v4 全员多 learner 泛化（扩展到 3/4 个独立或共享条件化策略）；
+- mob 专项训练（如 creeper）与真实客户端验收；
+- 真实 1.21.6 专服的 EULA/启动与真人主人闭环验收（需用户确认后才执行）。
 
 ## 目录
 
