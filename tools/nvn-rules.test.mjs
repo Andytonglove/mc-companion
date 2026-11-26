@@ -9,7 +9,10 @@ import {
   TARGET_NVEC,
   attributeDamage,
   entityFocusStats,
+  isMobId,
+  mobIdsOf,
   normalizeRoster,
+  playerIdsOf,
   resolveGear,
   rosterBots,
   scriptedCooldownTicks,
@@ -271,4 +274,57 @@ test('scriptedCooldownTicks uses deterministic virtual ticks independent of wall
   assert.equal(scriptedCooldownTicks('aggressive'), 14);
   assert.equal(scriptedCooldownTicks('standard', 24), 24);
   assert.equal(scriptedCooldownTicks('standard', 5), 13); // never faster than legal 13-tick cooldown
+});
+
+test('unified player+mob rosters via bMobs and explicit teams.B', () => {
+  // 2v2 pure mobs via bMobs shorthand
+  const pureMobs = normalizeRoster({ sizes: { A: 2, B: 0 }, bMobs: ['zombie', 'skeleton'] });
+  assert.deepEqual(pureMobs.A, ['A1', 'A2']);
+  assert.deepEqual(pureMobs.B, ['B1', 'B2']);
+  assert.deepEqual(pureMobs.kinds, { A1: 'player', A2: 'player', B1: 'zombie', B2: 'skeleton' });
+  assert.equal(pureMobs.controllers.B1, 'mob');
+  assert.equal(pureMobs.controllers.B2, 'mob');
+  assert.deepEqual(mobIdsOf(pureMobs), ['B1', 'B2']);
+  assert.deepEqual(playerIdsOf(pureMobs), ['A1', 'A2']);
+  assert.equal(isMobId(pureMobs, 'B1'), true);
+  assert.equal(isMobId(pureMobs, 'A1'), false);
+
+  // 2v3 mixed 1 player + 2 mobs via bMobs
+  const mixed = normalizeRoster({
+    sizes: { A: 2, B: 1 },
+    bMobs: ['zombie', 'creeper'],
+    controllers: { A1: 'learner', A2: 'learner', B1: 'scripted' },
+  });
+  assert.deepEqual(mixed.B, ['B1', 'B2', 'B3']);
+  assert.deepEqual(mixed.kinds, { A1: 'player', A2: 'player', B1: 'player', B2: 'zombie', B3: 'creeper' });
+  assert.equal(mixed.controllers.A2, 'learner');
+  assert.equal(mixed.controllers.B1, 'scripted');
+  assert.equal(mixed.controllers.B2, 'mob');
+  assert.deepEqual(slotsFor(mixed, 'A1'), ['B1', 'B2', 'B3', 'A2']);
+  assert.deepEqual(
+    targetMaskFor(mixed, 'A1', { A1: true, A2: true, B1: true, B2: false, B3: true }),
+    [1, 1, 0, 1, 0, 0, 0, 0],
+  );
+
+  // Explicit teams.B mixed player + mob
+  const explicit = normalizeRoster({
+    teams: {
+      A: [{ id: 'A1', controller: 'learner' }, { id: 'A2', controller: 'learner' }],
+      B: [{ id: 'B1', controller: 'scripted' }, { id: 'B2', kind: 'minecraft:spider' }],
+    },
+  });
+  assert.equal(explicit.kinds.B2, 'spider');
+  assert.equal(explicit.controllers.B2, 'mob');
+
+  // Invalid mixed rosters rejected cleanly
+  assert.throws(() => normalizeRoster({ sizes: { A: 2, B: 2 }, bMobs: ['dragon'] }), /unsupported entity kind/);
+  assert.throws(() => normalizeRoster({ sizes: { A: 2, B: 3 }, bMobs: ['zombie', 'skeleton'] }), /total size/);
+  assert.throws(
+    () => normalizeRoster({ teams: { A: [{ id: 'A1', kind: 'zombie' }], B: ['B1'] } }),
+    /team A only supports player/,
+  );
+  assert.throws(
+    () => normalizeRoster({ teams: { A: ['A1'], B: [{ id: 'B1', kind: 'zombie', controller: 'scripted' }] } }),
+    /must use controller "mob"/,
+  );
 });

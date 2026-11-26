@@ -26,23 +26,50 @@ export const TARGET_NVEC = MAX_ENTITIES + 1;
 /** 8-head target-lock action: target, forward, strafe, attack, shield, jump, sprint, use. */
 export const ACTION_NVEC = [TARGET_NVEC, 3, 3, 2, 2, 2, 2, 3];
 export const DEFAULT_SIZES = Object.freeze({ A: 2, B: 2 });
-export const CONTROLLERS = Object.freeze(['learner', 'scripted', 'frozen']);
+export const CONTROLLERS = Object.freeze(['learner', 'scripted', 'frozen', 'mob']);
+export const SUPPORTED_MOB_KINDS = Object.freeze([
+  'zombie', 'skeleton', 'creeper', 'spider',
+  'husk', 'stray', 'drowned', 'witch', 'pillager', 'vindicator',
+  'enderman', 'blaze', 'wither_skeleton', 'zombified_piglin',
+]);
 export const LEARNER_ID = 'A1';
 
 const ENTITY_ID = /^([AB])([1-4])$/;
 
-function sizeEntries(letter, count) {
+function normalizeKind(rawKind) {
+  const kind = String(rawKind ?? 'player').trim().toLowerCase().replace(/^minecraft:/, '');
+  if (kind === 'player' || SUPPORTED_MOB_KINDS.includes(kind)) return kind;
+  throw new Error(`unsupported entity kind: ${JSON.stringify(rawKind)}`);
+}
+
+function sizeEntries(letter, count, bMobs = []) {
+  const mobs = letter === 'B' && Array.isArray(bMobs)
+    ? bMobs.map((m) => normalizeKind(m)).filter((k) => k !== 'player')
+    : [];
   const n = Number(count);
-  if (!Number.isInteger(n) || n < 1 || n > MAX_TEAM_SIZE) {
-    throw new Error(`team ${letter} size must be an integer in 1..${MAX_TEAM_SIZE}, got ${String(count)}`);
+  const minCount = letter === 'B' && mobs.length > 0 ? 0 : 1;
+  if (!Number.isInteger(n) || n < minCount || n > MAX_TEAM_SIZE) {
+    throw new Error(`team ${letter} size must be an integer in ${minCount}..${MAX_TEAM_SIZE}, got ${String(count)}`);
+  }
+  const total = n + mobs.length;
+  if (total < 1 || total > MAX_TEAM_SIZE) {
+    throw new Error(`team ${letter} total size (players + mobs) must be in 1..${MAX_TEAM_SIZE}, got ${total}`);
   }
   const entries = [];
   for (let index = 1; index <= n; index += 1) {
     entries.push({
       id: `${letter}${index}`,
       controller: letter === 'A' && index === 1 ? 'learner' : 'scripted',
+      kind: 'player',
     });
   }
+  mobs.forEach((kind, offset) => {
+    entries.push({
+      id: `${letter}${n + offset + 1}`,
+      controller: 'mob',
+      kind,
+    });
+  });
   return entries;
 }
 
@@ -58,18 +85,35 @@ function explicitEntries(letter, team) {
     if (!match || match[1] !== letter) {
       throw new Error(`invalid ${letter}-team bot id: ${JSON.stringify(entry.id)}`);
     }
-    const controller = String(entry.controller ?? (letter === 'A' && id === LEARNER_ID ? 'learner' : 'scripted'));
+    const kind = normalizeKind(entry.kind ?? 'player');
+    if (letter === 'A' && kind !== 'player') {
+      throw new Error(`team A only supports player entities (got ${kind} for ${id})`);
+    }
+    const defaultController = kind !== 'player'
+      ? 'mob'
+      : (letter === 'A' && id === LEARNER_ID ? 'learner' : 'scripted');
+    const controller = String(entry.controller ?? defaultController);
     if (!CONTROLLERS.includes(controller)) {
       throw new Error(`unknown controller for ${id}: ${controller}`);
     }
-    return { id, controller };
+    if (kind !== 'player' && controller !== 'mob') {
+      throw new Error(`mob ${id} (${kind}) must use controller "mob", got ${controller}`);
+    }
+    if (kind === 'player' && controller === 'mob') {
+      throw new Error(`player ${id} cannot use controller "mob"`);
+    }
+    return { id, controller, kind };
   });
 }
 
 /**
  * Build the canonical roster from reset options.
  *
- * @returns {{A: string[], B: string[], learner: string, controllers: Record<string,string>, sizes: {A:number,B:number}}}
+ * Supports pure-player rosters (``sizes`` / ``teams``) and mixed player+mob
+ * rosters via either ``options.bMobs`` (e.g. ``{ sizes: { A: 2, B: 1 },
+ * bMobs: ['zombie'] }``) or explicit ``teams.B`` entries with ``kind``.
+ *
+ * @returns {{A: string[], B: string[], learner: string, controllers: Record<string,string>, kinds: Record<string,string>, sizes: {A:number,B:number}}}
  */
 export function normalizeRoster(options = {}) {
   let entries;
@@ -82,9 +126,11 @@ export function normalizeRoster(options = {}) {
   } else {
     const sizes = options.sizes ?? DEFAULT_SIZES;
     if (typeof sizes !== 'object') throw new Error('sizes must be an object like { A: 2, B: 2 }');
+    const bMobs = Array.isArray(options.bMobs) ? options.bMobs : [];
+    const defaultB = bMobs.length > 0 ? 0 : DEFAULT_SIZES.B;
     entries = {
       A: sizeEntries('A', sizes.A ?? DEFAULT_SIZES.A),
-      B: sizeEntries('B', sizes.B ?? DEFAULT_SIZES.B),
+      B: sizeEntries('B', sizes.B ?? defaultB, bMobs),
     };
   }
 
@@ -100,15 +146,19 @@ export function normalizeRoster(options = {}) {
 
   const requestedControllers = options.controllers ?? {};
   for (const entry of all) {
-    if (requestedControllers[entry.id] != null) entry.controller = requestedControllers[entry.id];
+    if (requestedControllers[entry.id] != null && entry.kind === 'player') {
+      entry.controller = requestedControllers[entry.id];
+    }
   }
   const controllers = {};
-  for (const { id, controller } of all) {
+  const kinds = {};
+  for (const { id, controller, kind } of all) {
     // A1 is the primary learner; A2/B1/B2 may be learners for league self-play.
     if (controller === 'learner' && !['A1', 'A2', 'B1', 'B2'].includes(id)) {
       throw new Error(`only A1/A2/B1/B2 may be the learner (got ${id})`);
     }
     controllers[id] = controller;
+    kinds[id] = kind;
   }
 
   return {
@@ -116,8 +166,21 @@ export function normalizeRoster(options = {}) {
     B: entries.B.map((entry) => entry.id),
     learner: LEARNER_ID,
     controllers,
+    kinds,
     sizes: { A: entries.A.length, B: entries.B.length },
   };
+}
+
+export function isMobId(roster, id) {
+  return Boolean(roster?.kinds?.[id] && roster.kinds[id] !== 'player');
+}
+
+export function mobIdsOf(roster) {
+  return rosterBots(roster).filter((id) => isMobId(roster, id));
+}
+
+export function playerIdsOf(roster) {
+  return rosterBots(roster).filter((id) => !isMobId(roster, id));
 }
 
 export function rosterBots(roster) {

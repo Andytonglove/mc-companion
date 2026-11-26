@@ -38,7 +38,10 @@ import {
   attributeDamage,
   enemiesOf,
   entityFocusStats,
+  isMobId,
+  mobIdsOf,
   normalizeRoster,
+  playerIdsOf,
   resolveGear,
   rosterBots,
   scriptedCooldownTicks,
@@ -71,6 +74,7 @@ const SCRIPT_ATTACK_COOLDOWN_TICKS = Number(process.env.NVN_SCRIPT_ATTACK_COOLDO
 const SCRIPT_SPRINT = process.env.NVN_SCRIPT_SPRINT !== '0' && process.env.NVN_SCRIPT_SPRINT !== 'false';
 const POS_TTL_MS = Number(process.env.NVN_POS_TTL_MS ?? 60);
 const NAME_PREFIX = String(process.env.NVN_NAME_PREFIX ?? 'Nvn');
+const MOB_TAG_PREFIX = `nvn_a${ARENA_ID}`;
 
 // Capacity: 4 bots per team, i.e. at most eight connected clients.  Slots are
 // roster-driven, so the bridge always speaks a fixed 7-slot/8-head contract.
@@ -100,9 +104,13 @@ const attackIssued = Object.fromEntries(ALL_BOTS.map((key) => [key, false]));
 const attackTarget = Object.fromEntries(ALL_BOTS.map((key) => [key, null]));
 const shieldRaised = Object.fromEntries(ALL_BOTS.map((key) => [key, false]));
 const recentDamage = Object.fromEntries(ALL_BOTS.map((key) => [key, 0]));
+const mobState = {};
 
 let roster = normalizeRoster({});
 let activeKeys = rosterBots(roster);
+let activePlayerKeys = playerIdsOf(roster);
+let activeMobKeys = mobIdsOf(roster);
+let hadMobsPrev = false;
 let learner = roster.learner;
 let recentDealtByTeam = { A: 0, B: 0 };
 let arenaReady = false;
@@ -164,6 +172,8 @@ try {
   await rcon('gamerule doDaylightCycle false');
   await rcon('gamerule keepInventory true');
   await rcon('gamerule doImmediateRespawn false');
+  await rcon('gamerule mobGriefing false');
+  await rcon('gamerule doMobSpawning false');
 } catch (error) {
   console.error('startup gamerules failed', error?.message ?? error);
 }
@@ -179,12 +189,20 @@ async function waitTicks(n) {
   await Promise.race([pending, sleep(300)]);
 }
 
+function displayNameFor(key) {
+  if (!key) return null;
+  if (isMobId(roster, key)) return `${roster.kinds[key]}_${key}`;
+  return NAME[key];
+}
+
 function healthOf(key) {
+  if (isMobId(roster, key)) return mobState[key]?.health ?? 0;
   const health = bots[key]?.health;
   return typeof health === 'number' ? health : (lastHealth[key] ?? 20);
 }
 
 function isDead(key) {
+  if (isMobId(roster, key)) return !mobState[key] || !mobState[key].alive || mobState[key].health <= 0;
   return deaths[key] > deathsAtReset[key] || healthOf(key) <= 0;
 }
 
@@ -257,34 +275,162 @@ async function serverPos(key) {
  * one named line per online player in a single response; per-bot queries are
  * only a serial fallback for players missing from that response.
  */
-async function refreshPositions(keys = activeKeys) {
-  const wanted = new Set(keys.map((key) => NAME[key]));
-  const found = new Set();
+function parseRconFloat(text) {
+  const match = String(text ?? '').match(/has the following entity data: (-?[\d.]+)/);
+  return match ? Number(match[1]) : null;
+}
+
+async function mobEntityExists(tag) {
   try {
-    const text = String(await rcon('execute as @a run data get entity @s Pos') ?? '');
-    const regex = /(\w+) has the following entity data: \[(-?[\d.]+)d, (-?[\d.]+)d, (-?[\d.]+)d\]/g;
-    let match;
-    while ((match = regex.exec(text)) !== null) {
-      const key = KEY_BY_NAME[match[1]];
-      if (!key || !wanted.has(match[1])) continue;
+    const response = String(await rcon(`execute if entity @e[tag=${tag},limit=1]`) ?? '');
+    if (/test passed/i.test(response)) return true;
+    if (/no entity|test failed|unknown|error/i.test(response)) return false;
+    return response.trim() === '';
+  } catch {
+    return false;
+  }
+}
+
+async function clearMobs() {
+  for (const key of Object.keys(mobState)) delete mobState[key];
+  try {
+    await rcon(`kill @e[tag=${MOB_TAG_PREFIX}_mob]`);
+    await rcon(`execute positioned ${ARENA_X} ${SPAWN_Y} 0 run kill @e[type=!player,distance=..24]`);
+  } catch {}
+}
+
+async function spawnMobs(spots, healths, options = {}) {
+  if (activeMobKeys.length === 0) return;
+  const mobStatic = Boolean(options.mobStatic ?? false);
+  const stashBaseY = SPAWN_Y + 15;
+  const stashes = {};
+  for (let idx = 0; idx < activeMobKeys.length; idx += 1) {
+    const key = activeMobKeys[idx];
+    const kind = roster.kinds[key];
+    const tag = `${MOB_TAG_PREFIX}_${key}`;
+    const sx = ARENA_X + idx * 2;
+    const sy = stashBaseY;
+    const sz = 0;
+    stashes[key] = { x: sx, y: sy, z: sz, tag, kind };
+    const hp = healths[key] ?? 20;
+    await rcon(
+      `summon minecraft:${kind} ${sx} ${sy} ${sz} `
+      + `{Tags:["${MOB_TAG_PREFIX}_mob","${tag}"],PersistenceRequired:1b,Silent:1b,NoAI:1b,NoGravity:1b,Health:${hp}f,DeathLootTable:"minecraft:empty"}`,
+    );
+    if (kind === 'skeleton' || kind === 'stray') {
+      await rcon(`item replace entity @e[tag=${tag},limit=1] weapon.mainhand with minecraft:bow 1`);
+    } else if (kind === 'pillager') {
+      await rcon(`item replace entity @e[tag=${tag},limit=1] weapon.mainhand with minecraft:crossbow 1`);
+    } else if (kind === 'vindicator') {
+      await rcon(`item replace entity @e[tag=${tag},limit=1] weapon.mainhand with minecraft:iron_axe 1`);
+    }
+  }
+  await waitTicks(6);
+  const usedIds = new Set();
+  for (const key of activeMobKeys) {
+    const { x: sx, y: sy, z: sz, tag, kind } = stashes[key];
+    let ent = null;
+    for (let attempt = 0; attempt < 20 && !ent; attempt += 1) {
+      const candidates = Object.values(bots.A1?.entities ?? {})
+        .filter((e) => e?.position && !usedIds.has(e.id) && e.position.y > SPAWN_Y + 8 && e.type !== 'player')
+        .map((e) => ({ e, d: Math.hypot(e.position.x - sx, e.position.y - sy, e.position.z - sz) }))
+        .filter(({ d }) => d < 3.5)
+        .sort((a, b) => a.d - b.d);
+      ent = candidates[0]?.e ?? null;
+      if (!ent) await waitTicks(2);
+    }
+    if (!ent) {
+      throw new Error(`mob ${key} (${kind}) entity id missing after summon`);
+    }
+    usedIds.add(ent.id);
+    const spot = spots[key];
+    await rcon(`tp @e[tag=${tag},limit=1] ${spot.x} ${SPAWN_Y} ${spot.z}`);
+    await rcon(`data merge entity @e[tag=${tag},limit=1] {NoGravity:0b,NoAI:${mobStatic ? '1b' : '0b'}}`);
+    const actualHp = parseRconFloat(await rcon(`data get entity @e[tag=${tag},limit=1] Health`)) ?? (healths[key] ?? 20);
+    mobState[key] = {
+      key, tag, kind, entityId: ent.id,
+      health: actualHp, maxHealth: actualHp, alive: actualHp > 0,
+    };
+    posCache.set(key, { pos: { x: spot.x, y: SPAWN_Y, z: spot.z }, at: Date.now() });
+  }
+  await waitTicks(2);
+}
+
+async function refreshMobs() {
+  if (activeMobKeys.length === 0) return;
+  for (const key of activeMobKeys) {
+    const state = mobState[key];
+    if (!state || !state.alive) continue;
+    let h = parseRconFloat(await rcon(`data get entity @e[tag=${state.tag},limit=1] Health`));
+    if (h == null) {
+      if (await mobEntityExists(state.tag)) continue;
+      h = 0;
+    }
+    state.health = Math.max(0, h);
+    state.alive = state.health > 0;
+  }
+}
+
+async function refreshPositions(keys = activeKeys) {
+  const playerKeys = keys.filter((key) => !isMobId(roster, key));
+  const mobKeys = keys.filter((key) => isMobId(roster, key));
+  const wanted = new Set(playerKeys.map((key) => NAME[key]));
+  const found = new Set();
+  if (playerKeys.length > 0) {
+    try {
+      const text = String(await rcon('execute as @a run data get entity @s Pos') ?? '');
+      const regex = /(\w+) has the following entity data: \[(-?[\d.]+)d, (-?[\d.]+)d, (-?[\d.]+)d\]/g;
+      let match;
+      while ((match = regex.exec(text)) !== null) {
+        const key = KEY_BY_NAME[match[1]];
+        if (!key || !wanted.has(match[1])) continue;
+        posCache.set(key, {
+          pos: { x: Number(match[2]), y: Number(match[3]), z: Number(match[4]) },
+          at: Date.now(),
+        });
+        found.add(key);
+      }
+    } catch {}
+    // Serial fallback: never issue these concurrently (see note above).
+    for (const key of playerKeys) {
+      if (found.has(key)) continue;
+      const cached = posCache.get(key);
+      if (cached && Date.now() - cached.at < POS_TTL_MS) continue;
+      await serverPos(key);
+    }
+  }
+  for (const key of mobKeys) {
+    const state = mobState[key];
+    if (!state || !state.alive) continue;
+    const ent = findEntity(bots.A1, key);
+    if (ent?.position) {
       posCache.set(key, {
-        pos: { x: Number(match[2]), y: Number(match[3]), z: Number(match[4]) },
+        pos: { x: ent.position.x, y: ent.position.y, z: ent.position.z },
         at: Date.now(),
       });
-      found.add(key);
+      continue;
     }
-  } catch {}
-  // Serial fallback: never issue these concurrently (see note above).
-  for (const key of keys) {
-    if (found.has(key)) continue;
-    const cached = posCache.get(key);
-    if (cached && Date.now() - cached.at < POS_TTL_MS) continue;
-    await serverPos(key);
+    try {
+      const text = String(await rcon(`data get entity @e[tag=${state.tag},limit=1] Pos`) ?? '');
+      const match = text.match(/\[(-?[\d.]+)d, (-?[\d.]+)d, (-?[\d.]+)d\]/);
+      if (match) {
+        posCache.set(key, {
+          pos: { x: Number(match[1]), y: Number(match[2]), z: Number(match[3]) },
+          at: Date.now(),
+        });
+      }
+    } catch {}
   }
 }
 
 function findEntity(bot, key) {
   if (!bot) return null;
+  if (isMobId(roster, key)) {
+    const id = mobState[key]?.entityId;
+    if (id == null) return null;
+    const mob = bot.entities?.[id];
+    return mob?.position ? mob : null;
+  }
   const name = NAME[key];
   const live = Object.values(bot.entities ?? {}).find((entity) => entity?.username === name && entity.position);
   if (live) return live;
@@ -384,6 +530,18 @@ function itemTier(name) {
 }
 
 function equipmentOf(key) {
+  if (isMobId(roster, key)) {
+    const kind = roster.kinds[key];
+    const hasBow = kind === 'skeleton' || kind === 'stray' || kind === 'pillager';
+    const hasWeapon = kind === 'vindicator' || kind === 'wither_skeleton' || kind === 'zombified_piglin';
+    return {
+      weaponTier: hasWeapon ? 3 : 0,
+      armorTier: 0,
+      shield: 0,
+      bow: hasBow ? 1 : 0,
+      potion: kind === 'witch' ? 1 : 0,
+    };
+  }
   const bot = bots[key];
   const slots = bot?.inventory?.slots ?? [];
   const held = bot?.heldItem?.name ?? slots?.[36]?.name ?? '';
@@ -404,9 +562,21 @@ function emptyEquipment() {
   return { weaponTier: 0, armorTier: 0, shield: 0, bow: 0, potion: 0 };
 }
 
+function hasProjectileNearby(bot, selfPos) {
+  if (!bot?.entities || !selfPos) return 0;
+  for (const e of Object.values(bot.entities)) {
+    if (!e?.position) continue;
+    const n = String(e.name ?? e.type ?? '').toLowerCase();
+    if (!/arrow|fireball|potion|trident/.test(n)) continue;
+    const d = Math.hypot(e.position.x - selfPos.x, e.position.z - selfPos.z);
+    if (d <= 6.0) return 1;
+  }
+  return 0;
+}
+
 function entityFocusInfo(viewerKey, slotName) {
   if (!slotName) return { focusGroup: 0, aggroOnLearner: 0, attackCooldown: 1 };
-  return entityFocusStats({
+  const base = entityFocusStats({
     roster,
     viewer: viewerKey,
     target: slotName,
@@ -414,18 +584,25 @@ function entityFocusInfo(viewerKey, slotName) {
     activeKeys,
     attackCooldown: cooldownRatio(slotName, stepCount * ACTION_TICKS),
   });
+  if (isMobId(roster, slotName)) {
+    base.aggroOnLearner = 1;
+    base.attackCooldown = 1;
+  }
+  return base;
 }
 
 function buildEntitySlot(key, slotName) {
   const self = posCache.get(key)?.pos ?? bots[key]?.entity?.position ?? null;
   const ally = slotName ? teamOf(roster, slotName) === teamOf(roster, key) : false;
+  const isMob = slotName ? isMobId(roster, slotName) : false;
+  const slotKind = isMob ? roster.kinds[slotName] : 'player';
   if (!slotName || !self) {
     return {
       present: false,
       id: null,
-      kind: 'player',
-      name: slotName ? NAME[slotName] : '',
-      isPlayer: Boolean(slotName),
+      kind: slotKind,
+      name: slotName ? displayNameFor(slotName) : '',
+      isPlayer: Boolean(slotName) && !isMob,
       isAlly: ally,
       isTarget: Boolean(slotName) && !ally,
       x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 0, distance: 16,
@@ -434,16 +611,16 @@ function buildEntitySlot(key, slotName) {
       focusGroup: 0, aggroOnLearner: 0,
     };
   }
-  const pos = posCache.get(slotName)?.pos ?? bots[slotName]?.entity?.position ?? null;
+  const pos = posCache.get(slotName)?.pos ?? (isMob ? findEntity(bots[key], slotName)?.position : bots[slotName]?.entity?.position) ?? null;
   const alive = !isDead(slotName);
   const entity = findEntity(bots[key], slotName);
   if (!pos || !alive) {
     return {
       present: false,
       id: null,
-      kind: 'player',
-      name: NAME[slotName],
-      isPlayer: true,
+      kind: slotKind,
+      name: displayNameFor(slotName),
+      isPlayer: !isMob,
       isAlly: ally,
       isTarget: !ally,
       x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 0, distance: 16,
@@ -457,12 +634,15 @@ function buildEntitySlot(key, slotName) {
   const dz = pos.z - self.z;
   const distance = Math.hypot(dx, dz);
   const aimPos = makeVec(pos, 0) ?? pos;
+  const creeperFuse = isMob && slotKind === 'creeper' && (entity?.metadata?.[16] === 1 || distance < 3.0) ? 1 : 0;
+  const bowDrawn = isMob && (slotKind === 'skeleton' || slotKind === 'stray' || slotKind === 'pillager')
+    && Boolean((entity?.metadata?.[8] ?? 0) & 0x10) ? 1 : 0;
   return {
     present: true,
-    id: entity?.id ?? null,
-    kind: entity?.type ?? 'player',
-    name: NAME[slotName],
-    isPlayer: true,
+    id: entity?.id ?? (isMob ? mobState[slotName]?.entityId ?? null : null),
+    kind: isMob ? slotKind : (entity?.type ?? 'player'),
+    name: displayNameFor(slotName),
+    isPlayer: !isMob,
     isAlly: ally,
     isTarget: !ally,
     x: pos.x, y: pos.y, z: pos.z,
@@ -470,10 +650,13 @@ function buildEntitySlot(key, slotName) {
     vx: entity?.velocity?.x ?? 0,
     vy: entity?.velocity?.y ?? 0,
     vz: entity?.velocity?.z ?? 0,
-    height: entity?.height ?? 1.8,
+    height: entity?.height ?? (slotKind === 'spider' ? 0.9 : 1.8),
     health: healthOf(slotName),
     visible: hasLineOfSight(bots[key], { position: aimPos, height: entity?.height ?? 1.8 }) ? 1 : 0,
     threat: !ally && distance < 4 ? 1 : 0,
+    creeperFuse,
+    bowDrawn,
+    projectileNearby: isMob ? hasProjectileNearby(bots[key], self) : 0,
     ...equipmentOf(slotName),
     ...entityFocusInfo(key, slotName),
   };
@@ -635,8 +818,10 @@ function resolveHealths(options = {}) {
 async function reset(options = {}) {
   roster = normalizeRoster(options);
   activeKeys = rosterBots(roster);
+  activePlayerKeys = playerIdsOf(roster);
+  activeMobKeys = mobIdsOf(roster);
   learner = roster.learner;
-  assertActiveConnected(activeKeys);
+  assertActiveConnected(activePlayerKeys);
   maxSteps = Number.isFinite(Number(options.maxSteps)) ? Number(options.maxSteps) : BASE_MAX_STEPS;
   bBehavior = String(options.bBehavior ?? 'standard');
   teamTermination = Boolean(options.teamTermination ?? false);
@@ -650,14 +835,20 @@ async function reset(options = {}) {
     arenaReady = true;
   }
 
-  // 1. park every bot that is not part of this episode
-  for (const key of ALL_BOTS) {
-    if (!activeKeys.includes(key)) await deactivate(key);
+  // 0. clear mobs from previous episode (or stray mobs whenever mobs are active)
+  if (hadMobsPrev || activeMobKeys.length > 0) {
+    await clearMobs();
   }
-  // 2. respawn / revive the active roster, then fail loudly if a body is missing
-  for (const key of activeKeys) await ensureAlive(key);
-  for (const key of activeKeys) clearControls(key);
-  const missing = activeKeys.filter((key) => !isBotAlive(key));
+  hadMobsPrev = activeMobKeys.length > 0;
+
+  // 1. park every player bot that is not part of this episode's player roster
+  for (const key of ALL_BOTS) {
+    if (!activePlayerKeys.includes(key)) await deactivate(key);
+  }
+  // 2. respawn / revive active player bots, then fail loudly if a body is missing
+  for (const key of activePlayerKeys) await ensureAlive(key);
+  for (const key of activePlayerKeys) clearControls(key);
+  const missing = activePlayerKeys.filter((key) => !isBotAlive(key));
   if (missing.length > 0) {
     throw new Error(`failed to respawn before reset: ${missing.map((key) => NAME[key]).join(',')}`);
   }
@@ -666,18 +857,18 @@ async function reset(options = {}) {
   const swapSides = options.randomSides ? Math.random() < 0.5 : Boolean(options.swapSides);
   const spots = spawnSpots(roster, { distance, arenaX: ARENA_X, zSpacing: SPAWN_Z_SPACING,
                                      aSign: swapSides ? 1 : -1 });
-  for (const key of activeKeys) {
+  for (const key of activePlayerKeys) {
     const spot = spots[key];
     await rcon(`spawnpoint ${NAME[key]} ${spot.x} ${SPAWN_Y} ${spot.z}`);
   }
-  for (const key of activeKeys) {
+  for (const key of activePlayerKeys) {
     const spot = spots[key];
     await rcon(`tp ${NAME[key]} ${spot.x} ${SPAWN_Y} ${spot.z}`);
   }
   await waitTicks(3);
-  await refreshPositions(activeKeys);
+  await refreshPositions(activePlayerKeys);
   // Chunk load / teleport can miss on a fresh arena; re-issue once and verify.
-  for (const key of activeKeys) {
+  for (const key of activePlayerKeys) {
     const spot = spots[key];
     const pos = posCache.get(key)?.pos;
     if (!pos || Math.abs(pos.x - spot.x) > 6 || Math.abs(pos.z - spot.z) > 6) {
@@ -685,17 +876,21 @@ async function reset(options = {}) {
     }
   }
   await waitTicks(2);
-  await refreshPositions(activeKeys);
-  for (const key of activeKeys) await applyLoadout(key, options);
+  await refreshPositions(activePlayerKeys);
+  for (const key of activePlayerKeys) await applyLoadout(key, options);
   await waitTicks(2);
   const healths = resolveHealths(options);
-  for (const key of activeKeys) {
+  for (const key of activePlayerKeys) {
     const lacking = 20 - healths[key];
     if (lacking > 0) await rcon(`damage ${NAME[key]} ${lacking} minecraft:generic`);
   }
+  if (activeMobKeys.length > 0) {
+    await spawnMobs(spots, healths, options);
+  }
   await waitTicks(2);
   await refreshPositions(activeKeys);
-  assertActiveConnected(activeKeys);
+  await refreshMobs();
+  assertActiveConnected(activePlayerKeys);
 
   for (const key of ALL_BOTS) {
     lastHealth[key] = healthOf(key);
@@ -708,7 +903,7 @@ async function reset(options = {}) {
     attackTarget[key] = null;
     recentDamage[key] = 0;
   }
-  const deadAfterHeal = activeKeys.filter((key) => healthOf(key) <= 0);
+  const deadAfterHeal = activePlayerKeys.filter((key) => healthOf(key) <= 0);
   if (deadAfterHeal.length > 0) {
     throw new Error(`bot health <= 0 after reset settle: ${deadAfterHeal.map((key) => NAME[key]).join(',')}`);
   }
@@ -727,12 +922,15 @@ async function reset(options = {}) {
       step: 0,
       maxSteps,
       sizes: roster.sizes,
-      roster: { A: [...roster.A], B: [...roster.B], learner: roster.learner, controllers: { ...roster.controllers } },
-      slotOrder: slotsFor(roster, learner).map((key) => NAME[key]),
+      roster: {
+        A: [...roster.A], B: [...roster.B], learner: roster.learner,
+        controllers: { ...roster.controllers }, kinds: { ...roster.kinds },
+      },
+      slotOrder: slotsFor(roster, learner).map((key) => displayNameFor(key)),
       teamHP,
       teamHPTotal: teamTotal(teamHP),
       selfHealth: healthOf(learner),
-      selectedTarget: selectedTargetName ? NAME[selectedTargetName] : null,
+      selectedTarget: displayNameFor(selectedTargetName),
       targetMask: mask,
       teacherAction: scriptedTeacherAction(learner),
       teacherActionA2: teacherActionA2(),
@@ -911,7 +1109,7 @@ function dualEntityObs() {
 }
 
 async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
-  assertActiveConnected(activeKeys);
+  assertActiveConnected(activePlayerKeys);
   stepCount += 1;
   recentDealtByTeam = { A: 0, B: 0 };
   for (const key of activeKeys) {
@@ -927,6 +1125,9 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
   const order = [...activeKeys];
   if (Math.random() < 0.5) order.reverse();
   for (const key of order) {
+    if (isMobId(roster, key) || (roster.controllers[key] ?? 'scripted') === 'mob') {
+      continue; // Server AI drives mob entities natively.
+    }
     if (key === learner) {
       if (learnerController !== 'learner') {
         // Teacher-demo collection: drive the learner slot with the scripted policy.
@@ -954,6 +1155,7 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
   }
   await waitTicks(ACTION_TICKS);
   await refreshPositions(activeKeys);
+  await refreshMobs();
   const after = snapshotHealth();
 
   const drops = Object.fromEntries(activeKeys.map((key) => [key, Math.max(0, (before[key] ?? 0) - (after[key] ?? 0))]));
@@ -996,8 +1198,11 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
       step: stepCount,
       maxSteps,
       sizes: roster.sizes,
-      roster: { A: [...roster.A], B: [...roster.B], learner: roster.learner, controllers: { ...roster.controllers } },
-      slotOrder: slotsFor(roster, learner).map((key) => NAME[key]),
+      roster: {
+        A: [...roster.A], B: [...roster.B], learner: roster.learner,
+        controllers: { ...roster.controllers }, kinds: { ...roster.kinds },
+      },
+      slotOrder: slotsFor(roster, learner).map((key) => displayNameFor(key)),
       selfHealth: after[learner] ?? 0,
       teamHP,
       teamHPTotal: teamTotal(teamHP),
@@ -1011,7 +1216,7 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
       cooperation,
       lost: Boolean(lost),
       timeout,
-      selectedTarget: selectedTargetName ? NAME[selectedTargetName] : null,
+      selectedTarget: displayNameFor(selectedTargetName),
       targetMask: mask,
       teacherAction: scriptedTeacherAction(learner),
       attackIssued: Boolean(attackIssued[learner]),

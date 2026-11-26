@@ -269,3 +269,55 @@ def test_reset_tactical_heads_and_selective_kl_unlock_pvp_exploration():
         out = actor.forward_obs(obs_seq[0], max_entities=7, identity=ID1)
         p_shield_on = float(torch.softmax(out.action_logits[3], dim=-1)[0, 1])
         assert 0.15 < p_shield_on < 0.40
+
+
+def test_mixed_player_and_mob_ego_obs_encoding_and_side_invariance():
+    from mc_rl.entity_archetypes import CLASS_INDEX, CLASS_SIZE
+    from mc_rl.entity_pointer import obs_to_tokens_v2
+
+    def make_mixed(side_sign: float) -> np.ndarray:
+        # Mirror across 180 deg: side_sign=-1 -> facing +x (yaw=-pi/2), +1 -> facing -x (yaw=+pi/2)
+        s = -1.0 if side_sign < 0 else 1.0
+        yaw = -math.pi / 2 if s < 0 else math.pi / 2
+        raw = [0.0] * 40
+        raw[0] = 1.0; raw[5] = s * 3.5 / 12.0; raw[6] = 0.0; raw[7] = 8.5 / 12.0; raw[8] = 1.0; raw[12] = 1.0; raw[23] = 0.9
+        ents = [
+            {
+                "present": True, "id": 10, "kind": "player", "name": "NvnB14",
+                "isPlayer": True, "isAlly": False, "isTarget": True,
+                "dx": -s * 7.0, "dy": 0.0, "dz": -s * 1.5, "distance": math.hypot(7.0, 1.5),
+                "vx": 0.0, "vy": 0.0, "vz": 0.0, "height": 1.8, "health": 20.0, "visible": 1, "threat": 0,
+                "weaponTier": 3, "armorTier": 0, "shield": 1, "bow": 0, "potion": 0,
+            },
+            {
+                "present": True, "id": 11, "kind": "skeleton", "name": "skeleton_B2",
+                "isPlayer": False, "isAlly": False, "isTarget": True,
+                "dx": -s * 7.0, "dy": 0.0, "dz": 0.0, "distance": 7.0,
+                "vx": 0.0, "vy": 0.0, "vz": 0.0, "height": 1.99, "health": 20.0, "visible": 1, "threat": 0,
+                "weaponTier": 0, "armorTier": 0, "shield": 0, "bow": 1, "potion": 0,
+                "bowDrawn": 1, "projectileNearby": 1, "aggroOnLearner": 1,
+            },
+            {
+                "present": True, "id": 12, "kind": "creeper", "name": "creeper_B3",
+                "isPlayer": False, "isAlly": False, "isTarget": True,
+                "dx": -s * 2.5, "dy": 0.0, "dz": s * 1.0, "distance": math.hypot(2.5, 1.0),
+                "vx": 0.0, "vy": 0.0, "vz": 0.0, "height": 1.7, "health": 20.0, "visible": 1, "threat": 1,
+                "creeperFuse": 1, "aggroOnLearner": 1,
+            },
+        ]
+        return build_nvn_obs(raw, ents, self_yaw=yaw, obs_v2=True, ego_centric=True)
+
+    obs_a = make_mixed(-1.0)
+    obs_b = make_mixed(+1.0)
+    np.testing.assert_allclose(obs_a, obs_b, atol=1e-5)
+
+    _, slot, _, types, equip, special = obs_to_tokens_v2(obs_a, max_entities=7)
+    # Slot 0=player, Slot 1=skeleton (ranged_bow + bow + bowDrawn + projectileNearby), Slot 2=creeper (explosive + fuse)
+    assert int(types[0, :CLASS_SIZE].argmax()) == CLASS_INDEX["player"]
+    assert int(types[1, :CLASS_SIZE].argmax()) == CLASS_INDEX["ranged_bow"]
+    assert int(types[2, :CLASS_SIZE].argmax()) == CLASS_INDEX["explosive"]
+    assert float(slot[1, 5]) == 1.0 and float(slot[2, 6]) == 1.0  # typeSkeleton / typeCreeper flags
+    assert float(slot[0, 1]) == 1.0 and float(slot[1, 1]) == 0.0  # isPlayer
+    assert float(equip[1, 10]) == 1.0                             # skeleton bow flag
+    assert float(special[1, 1]) == 1.0 and float(special[1, 2]) == 1.0  # bowDrawn & projectileNearby
+    assert float(special[2, 0]) == 1.0                            # creeperFuse
