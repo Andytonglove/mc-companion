@@ -77,8 +77,9 @@ BC/PPO/MAPPO/league，见下文）。
 已完成：
   - CTDE-Tactical-v1：独立双 Actor + 角色自涌现 + 4 路并行 EMA-PFSP/双门控 League
     + ego-centric 无侧偏 + 公平铁甲 96% + held-out aggressive 74% / focus 100%
-  - B1：历史交付基线（v2 base + A2 adapter），零样本 mob / player+mob 84%–98%
-未完成：多 learner + mob 统一 bridge、3v3/4v4 全员多 learner 泛化、mob 专项训练、真实专服验收
+  - 统一 NvN Bridge 接入 Mob：2v2/2v3 双 Learner 零样本 Mob & Player+Mob 400 局 93.5%（0 平局）
+  - B1：历史交付基线（v2 base + A2 adapter），单 learner 零样本 mob / player+mob 84%–98%
+未完成：3v3/4v4 全员多 learner 泛化、creeper/混编专项微调、产品层回接与真实专服验收
 ```
 
 ## 最新状态（2026-11-26）
@@ -109,7 +110,22 @@ BC/PPO/MAPPO/league，见下文）。
 - **无硬编码角色自涌现**：A1/A2 从相同 `ego-bc` 权重与对称奖励起步，自发分化为 **A1 侧移主攻手**（`strf=81.2%`）与 **A2 举盾前排**（`shld=65.0%`）；
 - **长连接稳定与高吞吐**：长连接 `RconClient` + 2-tick 同步步长 + `shieldRaised` 持盾状态保持 + `120s` keepalive 加固 + 4 路分片集群（`scripts/nvn_cluster.py`），连续 1,000+ 局零断连、零污染、零平局。
 
-完整根因诊断、实验对比与一键复现见 [docs/NVN_CTDE_TACTICAL_BREAKTHROUGH_2026-11-26.md](docs/NVN_CTDE_TACTICAL_BREAKTHROUGH_2026-11-26.md)。
+#### CTDE-Tactical-v1 多 Learner（A1+A2）零样本 Mob & Player+Mob（统一 Bridge，8 × 50 种子，0/400 平局）
+
+通过统一 `tools/nvn-bridge.mjs`（支持 `bMobs` / 显式 `teams.B` 混编，复现脚本见 [scripts/eval_mixed_mob_suite.py](scripts/eval_mixed_mob_suite.py)），在 **双独立 Learner（`A1+A2`）** 口径下、全 `--random-sides` 零样本实测总胜率 **374/400（93.5%）**：
+
+| 场景（50 独立种子，双 Learner A1+A2） | 敌方阵容（B 队） | W / L / D | 胜率 | 均伤（输出 / 承伤） |
+|---|---|---:|---:|---:|
+| `2v2_2zombie`（1200000） | 2 × Zombie | 50 / 0 / 0 | **100.0%** | 40.00 / 12.82 |
+| `2v2_zombie_skeleton`（1201000） | Zombie + 持弓 Skeleton | 50 / 0 / 0 | **100.0%** | 40.00 / 9.40 |
+| `2v2_zombie_spider`（1207000） | Zombie + Spider | 50 / 0 / 0 | **100.0%** | 36.00 / 8.60 |
+| `2v2_player_zombie`（1203000） | 1 脚本玩家 + Zombie | 50 / 0 / 0 | **100.0%** | 38.88 / 21.36 |
+| `2v2_player_skeleton`（1204000） | 1 脚本玩家 + 持弓 Skeleton | 49 / 1 / 0 | **98.0%** | 39.48 / 20.76 |
+| `2v3_player_zombie_skeleton`（1205000） | 1 脚本玩家 + Zombie + Skeleton（2 打 3） | 46 / 4 / 0 | **92.0%** | 58.00 / 24.86 |
+| `2v2_zombie_creeper`（1202000） | Zombie + 真爆炸 Creeper | 43 / 7 / 0 | **86.0%** | 38.68 / 27.15 |
+| `2v3_2player_zombie`（1206000） | 2 脚本玩家 + Zombie（2 打 3） | 36 / 14 / 0 | **72.0%** | 55.00 / 32.06 |
+
+完整根因诊断、实验对比与一键复现见 [docs/NVN_CTDE_TACTICAL_BREAKTHROUGH_2026-11-26.md](docs/NVN_CTDE_TACTICAL_BREAKTHROUGH_2026-11-26.md) 与阶段复盘 [docs/PROJECT_RETROSPECTIVE_2026-11-26.md](docs/PROJECT_RETROSPECTIVE_2026-11-26.md)。
 
 ### 历史基线与零样本 Mob 参考：B1（保留对照）
 
@@ -206,16 +222,15 @@ v1 1v2 B12（577 obs）
 ### 验证
 
 ```text
-RL Python：165 passed（含 9 条 P0/MARL 回归测试）
-JS 规则与 RCON 测试：34 passed（nvn-rules 17 + rcon 4 + action-bins/combat-rules/nbot-rules 13）
+RL Python：166 passed（含 10 条 P0/MARL/混编回归测试）
+JS 规则与 RCON 测试：35 passed（nvn-rules 18 + rcon 4 + action-bins/combat-rules/nbot-rules 13）
 ```
 
 ### 仍缺
 
-- 统一 `nvn-bridge.mjs` 支持 mob 实体（解锁 2v2/3v3 多 learner vs player+mob 混编）；
 - 3v3/4v4 全员多 learner 泛化（扩展到 3/4 个独立或共享条件化策略）；
-- mob 专项训练（如 creeper）与真实客户端验收；
-- 真实 1.21.6 专服的 EULA/启动与真人主人闭环验收（需用户确认后才执行）。
+- creeper / 2v3 混编专项微调与真实客户端验收；
+- 产品层回接与真实 1.21.6 专服的 EULA/启动与真人主人闭环验收（需用户确认后才执行）。
 
 ## 目录
 

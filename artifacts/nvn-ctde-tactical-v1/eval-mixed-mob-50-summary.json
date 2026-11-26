@@ -1,0 +1,143 @@
+[
+  {
+    "name": "2v2_2zombie",
+    "learners": 2,
+    "b_players": 0,
+    "b_mobs": [
+      "zombie",
+      "zombie"
+    ],
+    "episodes": 50,
+    "wins": 50,
+    "losses": 0,
+    "draws": 0,
+    "win_rate": 1.0,
+    "avg_steps": 42.4,
+    "avg_damage_dealt": 40.0,
+    "avg_damage_taken": 12.82,
+    "seed_start": 1200000
+  },
+  {
+    "name": "2v2_zombie_skeleton",
+    "learners": 2,
+    "b_players": 0,
+    "b_mobs": [
+      "zombie",
+      "skeleton"
+    ],
+    "episodes": 50,
+    "wins": 50,
+    "losses": 0,
+    "draws": 0,
+    "win_rate": 1.0,
+    "avg_steps": 56.8,
+    "avg_damage_dealt": 40.0,
+    "avg_damage_taken": 9.4,
+    "seed_start": 1201000
+  },
+  {
+    "name": "2v2_zombie_creeper",
+    "learners": 2,
+    "b_players": 0,
+    "b_mobs": [
+      "zombie",
+      "creeper"
+    ],
+    "episodes": 50,
+    "wins": 43,
+    "losses": 7,
+    "draws": 0,
+    "win_rate": 0.86,
+    "avg_steps": 19.7,
+    "avg_damage_dealt": 38.68,
+    "avg_damage_taken": 27.15,
+    "seed_start": 1202000
+  },
+  {
+    "name": "2v2_player_zombie",
+    "learners": 2,
+    "b_players": 1,
+    "b_mobs": [
+      "zombie"
+    ],
+    "episodes": 50,
+    "wins": 50,
+    "losses": 0,
+    "draws": 0,
+    "win_rate": 1.0,
+    "avg_steps": 44.6,
+    "avg_damage_dealt": 38.88,
+    "avg_damage_taken": 21.36,
+    "seed_start": 1203000
+  },
+  {
+    "name": "2v2_player_skeleton",
+    "learners": 2,
+    "b_players": 1,
+    "b_mobs": [
+      "skeleton"
+    ],
+    "episodes": 50,
+    "wins": 49,
+    "losses": 1,
+    "draws": 0,
+    "win_rate": 0.98,
+    "avg_steps": 62.3,
+    "avg_damage_dealt": 39.48,
+    "avg_damage_taken": 20.76,
+    "seed_start": 1204000
+  },
+  {
+    "name": "2v3_player_zombie_skeleton",
+    "learners": 2,
+    "b_players": 1,
+    "b_mobs": [
+      "zombie",
+      "skeleton"
+    ],
+    "episodes": 50,
+    "wins": 46,
+    "losses": 4,
+    "draws": 0,
+    "win_rate": 0.92,
+    "avg_steps": 85.1,
+    "avg_damage_dealt": 58.0,
+    "avg_damage_taken": 24.86,
+    "seed_start": 1205000
+  },
+  {
+    "name": "2v3_2player_zombie",
+    "learners": 2,
+    "b_players": 2,
+    "b_mobs": [
+      "zombie"
+    ],
+    "episodes": 50,
+    "wins": 36,
+    "losses": 14,
+    "draws": 0,
+    "win_rate": 0.72,
+    "avg_steps": 52.4,
+    "avg_damage_dealt": 55.0,
+    "avg_damage_taken": 32.06,
+    "seed_start": 1206000
+  },
+  {
+    "name": "2v2_zombie_spider",
+    "learners": 2,
+    "b_players": 0,
+    "b_mobs": [
+      "zombie",
+      "spider"
+    ],
+    "episodes": 50,
+    "wins": 50,
+    "losses": 0,
+    "draws": 0,
+    "win_rate": 1.0,
+    "avg_steps": 38.3,
+    "avg_damage_dealt": 36.0,
+    "avg_damage_taken": 8.6,
+    "seed_start": 1207000
+  }
+]
