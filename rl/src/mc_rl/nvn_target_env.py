@@ -79,6 +79,7 @@ def build_nvn_obs(
     self_yaw: float = 0.0,
     obs_v2: bool = False,
     ego_centric: bool = False,
+    self_equip: list[float] | np.ndarray | None = None,
 ) -> np.ndarray:
     """577-d (or 717-d v2) obs: 7-slot multi-entity block + 7 archetype vectors.
 
@@ -115,6 +116,11 @@ def build_nvn_obs(
     blocks = [base, types.reshape(-1)]
     if obs_v2:
         blocks += [gear.reshape(-1), special.reshape(-1)]
+    if self_equip is not None:
+        se = np.asarray(self_equip, dtype=np.float32).reshape(-1)
+        if se.shape[0] != 4:
+            se = np.pad(se, (0, max(0, 4 - se.shape[0])))[:4]
+        blocks.append(se)
     return np.concatenate(blocks).astype(np.float32)
 
 

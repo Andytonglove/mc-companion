@@ -321,3 +321,98 @@ def test_mixed_player_and_mob_ego_obs_encoding_and_side_invariance():
     assert float(equip[1, 10]) == 1.0                             # skeleton bow flag
     assert float(special[1, 1]) == 1.0 and float(special[1, 2]) == 1.0  # bowDrawn & projectileNearby
     assert float(special[2, 0]) == 1.0                            # creeperFuse
+
+
+def test_latent_role_shared_policy_and_entity_value_net():
+    from mc_rl.train_shared_nvn import EntityValueNet, parse_size_list
+
+    torch.manual_seed(11)
+    model = RecurrentEntityPointerPolicy(hidden=32, heads=4, obs_v2=True, identity_size=0, a2_adapter=False, num_roles=3)
+    critic = EntityValueNet(hidden=32, heads=4)
+    obs = torch.as_tensor(_scene_obs(-1.0, ego_centric=True), dtype=torch.float32)
+    out = model.forward_obs(obs, max_entities=7)
+    assert model.last_role_probs is not None
+    assert model.last_role_probs.shape == (1, 3)
+    assert float(model.last_role_probs.sum().detach()) == pytest.approx(1.0, abs=1e-5)
+
+    # Verify gradients flow through both role_selector and role_embeddings.
+    loss = out.target_logits.pow(2).mean()
+    loss.backward()
+    assert model.role_selector.weight.grad is not None
+    assert model.role_embeddings.grad is not None
+
+    # Variable-N critic works on batch of any size with 5-d team stats.
+    v = critic(obs.unsqueeze(0).repeat(4, 1), torch.zeros(4, 5))
+    assert v.shape == (4, 1)
+    assert parse_size_list("2v2,3v3,4v4") == [(2, 2), (3, 3), (4, 4)]
+
+
+def test_self_equip_awareness_shield_masking_and_kite_shaping():
+    from mc_rl.entity_pointer import SELF_EQUIP_SIZE, SELF_SIZE, V2_OBS_SIZE, V3_OBS_SIZE
+    from mc_rl.train_mappo_independent import unroll_chunk
+    from mc_rl.train_shared_nvn import EntityValueNet, no_shield_kite_shaping, parse_scenario_list
+
+    torch.manual_seed(23)
+    base_v2 = RecurrentEntityPointerPolicy(hidden=32, heads=4, obs_v2=True, num_roles=2, self_equip_size=0)
+    actor = RecurrentEntityPointerPolicy(hidden=32, heads=4, obs_v2=True, num_roles=2, self_equip_size=SELF_EQUIP_SIZE)
+    actor.load_state_dict(base_v2.state_dict(), strict=False)
+    ref = RecurrentEntityPointerPolicy(hidden=32, heads=4, obs_v2=True, num_roles=2, self_equip_size=SELF_EQUIP_SIZE)
+    ref.load_state_dict(actor.state_dict())
+
+    obs_v2 = _scene_obs(-1.0, ego_centric=True)
+    assert obs_v2.shape == (V2_OBS_SIZE,)
+    obs_shield = np.concatenate([obs_v2, np.array([1.0, 0.6, 0.0, 1.0], dtype=np.float32)])
+    obs_noshield = np.concatenate([obs_v2, np.array([0.0, 0.6, 0.0, 0.2], dtype=np.float32)])
+    assert obs_shield.shape == (V3_OBS_SIZE,)
+
+    # Zero-init warm start: shielded logits match v2 exactly!
+    with torch.no_grad():
+        o2 = base_v2.forward_obs(obs_v2, max_entities=7)
+        o3 = actor.forward_obs(obs_shield, max_entities=7)
+        torch.testing.assert_close(o2.target_logits, o3.target_logits, atol=1e-5, rtol=0)
+        for l2, l3 in zip(o2.action_logits, o3.action_logits):
+            torch.testing.assert_close(l2, l3, atol=1e-5, rtol=0)
+
+    # Unshielded: shield=1 is hard-masked out so act() never raises a nonexistent shield.
+    with torch.no_grad():
+        actor.action_heads[3].bias.copy_(torch.tensor([-5.0, 5.0]))  # strongly prefer shield=1 if unmasked
+        a_sh, _, _, _ = actor.act(obs_shield, max_entities=7, deterministic=True)
+        a_no, _, _, _ = actor.act(obs_noshield, max_entities=7, deterministic=True)
+        assert int(a_sh[4]) == 1
+        assert int(a_no[4]) == 0
+
+    # BPTT + KL on unshielded chunks must be finite and flow gradients into self_equip_proj.
+    obs_seq = torch.as_tensor(np.stack([obs_noshield] * 4), dtype=torch.float32)
+    act_seq = torch.tensor([[1, 2, 1, 0, 0, 0, 1, 0]] * 4, dtype=torch.long)
+    lp, ent, kl, _ = unroll_chunk(actor, obs_seq, act_seq, (torch.zeros(32), torch.zeros(32)), None, ref=ref, kl_coef=0.05)
+    loss = -lp.mean() - 0.01 * ent.mean() + 0.05 * kl
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert actor.encoder.self_equip_proj.weight.grad is not None
+
+    # Critic handles v3 obs cleanly.
+    critic = EntityValueNet(hidden=32, heads=4, self_equip_size=SELF_EQUIP_SIZE)
+    assert critic(obs_seq, torch.zeros(4, 5)).shape == (4, 1)
+
+    # Kite shaping: zero when shielded; positive on cooldown retreat & ready approach when unshielded.
+    def mk_v3(dist: float, has_shield: float, cd: float) -> np.ndarray:
+        o = np.zeros(V3_OBS_SIZE, dtype=np.float32)
+        o[SELF_SIZE + 0] = 1.0
+        o[SELF_SIZE + 2] = 0.0
+        o[SELF_SIZE + 8] = dist / 16.0
+        o[V2_OBS_SIZE + 0] = has_shield
+        o[V2_OBS_SIZE + 3] = cd
+        return o
+
+    assert no_shield_kite_shaping(mk_v3(2.5, 1.0, 0.2), mk_v3(3.2, 1.0, 0.4), kite_coef=0.1) == 0.0
+    assert no_shield_kite_shaping(mk_v3(2.5, 0.0, 0.2), mk_v3(3.2, 0.0, 0.4), kite_coef=0.1) == pytest.approx(0.07, abs=1e-5)
+    assert no_shield_kite_shaping(mk_v3(4.0, 0.0, 0.95), mk_v3(3.2, 0.0, 1.0), kite_coef=0.1) == pytest.approx(0.08, abs=1e-5)
+
+    parsed = parse_scenario_list("2v2@default,2v2@sword,1v1@bare,2v2@sword/default,1v2@sword:zombie+skeleton")
+    assert parsed == [
+        (2, 2, [], "default", "default"),
+        (2, 2, [], "sword", "sword"),
+        (1, 1, [], "bare", "bare"),
+        (2, 2, [], "sword", "default"),
+        (1, 0, ["zombie", "skeleton"], "sword", "default"),
+    ]

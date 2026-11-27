@@ -153,9 +153,9 @@ export function normalizeRoster(options = {}) {
   const controllers = {};
   const kinds = {};
   for (const { id, controller, kind } of all) {
-    // A1 is the primary learner; A2/B1/B2 may be learners for league self-play.
-    if (controller === 'learner' && !['A1', 'A2', 'B1', 'B2'].includes(id)) {
-      throw new Error(`only A1/A2/B1/B2 may be the learner (got ${id})`);
+    // Any player bot (A1..A4, B1..B4) may be a learner for full NvN multi-agent training/eval.
+    if (controller === 'learner' && kind !== 'player') {
+      throw new Error(`mob ${id} (${kind}) cannot be a learner`);
     }
     controllers[id] = controller;
     kinds[id] = kind;

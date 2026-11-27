@@ -1,0 +1,678 @@
+"""Train a single shared-weight dynamic latent-role policy across 2v2 / 3v3 / 4v4.
+
+Every A-team agent (A1..A4) runs the SAME ``RecurrentEntityPointerPolicy``
+checkpoint with ``num_roles=K`` dynamic role inference from local observations
+(no hardcoded slot IDs or A2 adapter).  A separate variable-N attention critic
+(``EntityValueNet``) estimates per-agent values cleanly across arbitrary team
+sizes, warmed up before actor updates.
+"""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import time
+
+import numpy as np
+import torch
+from torch import nn
+
+from mc_rl.entity_pointer import (
+    EntityAttentionEncoder,
+    RecurrentEntityPointerPolicy,
+    SELF_EQUIP_SIZE,
+    SELF_SIZE,
+    SLOT_SIZE,
+    V2_OBS_SIZE,
+    V3_OBS_SIZE,
+    masks_from_slot,
+    obs_to_tokens_v2,
+    obs_to_tokens_v3,
+)
+from mc_rl.mappo import (
+    OpponentPool,
+    build_multi_env_chunks,
+    symmetric_agent_rewards,
+    team_stats_from_info,
+)
+from mc_rl.nvn_multi_env import NvnMultiEnv
+from mc_rl.train_entity_pointer_ppo import compute_gae
+from mc_rl.train_mappo_independent import (
+    ANCHORED_HEAD_INDICES,
+    parse_ports,
+    reset_tactical_heads,
+    unroll_chunk,
+)
+
+
+class EntityValueNet(nn.Module):
+    """Variable-N value network: local ego obs + 5-d team stats -> V_i(s)."""
+
+    def __init__(self, hidden: int = 128, heads: int = 4, self_equip_size: int = 0):
+        super().__init__()
+        self.self_equip_size = int(self_equip_size)
+        self.encoder = EntityAttentionEncoder(
+            hidden=hidden, heads=heads, obs_v2=True, self_equip_size=self.self_equip_size,
+        )
+        self.head = nn.Sequential(
+            nn.Linear(hidden + 5, hidden),
+            nn.GELU(),
+            nn.Linear(hidden, 1),
+        )
+
+    def forward(self, obs: torch.Tensor, team_stats: torch.Tensor) -> torch.Tensor:
+        self_equip = None
+        if self.self_equip_size > 0:
+            self_vec, slot, team, types, equip, special, self_equip = obs_to_tokens_v3(
+                obs, max_entities=7, self_equip_size=self.self_equip_size,
+            )
+        else:
+            self_vec, slot, team, types, equip, special = obs_to_tokens_v2(obs, max_entities=7)
+        entity_mask = masks_from_slot(slot)
+        emb, _ = self.encoder(
+            self_vec, slot, team, types, entity_mask, equip, special, self_equip=self_equip,
+        )
+        if team_stats.ndim == 1:
+            team_stats = team_stats.unsqueeze(0)
+        return self.head(torch.cat([emb, team_stats], dim=-1))
+
+
+def parse_size_list(spec: str) -> list[tuple[int, int]]:
+    out = []
+    for tok in spec.split(","):
+        tok = tok.strip().lower()
+        if not tok:
+            continue
+        a_str, b_str = tok.split("v")
+        out.append((int(a_str), int(b_str)))
+    return out or [(2, 2), (3, 3), (4, 4)]
+
+
+def nearest_enemy_dist(obs: np.ndarray, max_entities: int = 7) -> float | None:
+    """Return nearest living enemy distance in blocks from a v2 obs vector."""
+    slots = np.asarray(obs[SELF_SIZE:SELF_SIZE + max_entities * SLOT_SIZE], dtype=np.float32).reshape(max_entities, SLOT_SIZE)
+    enemy_mask = (slots[:, 0] > 0.5) & (slots[:, 2] < 0.5)
+    if not np.any(enemy_mask):
+        return None
+    return float(slots[enemy_mask, 8].min()) * 16.0
+
+
+def approach_and_shield_shaping(
+    obs_prev: np.ndarray,
+    obs_next: np.ndarray | None,
+    shield_act: int,
+    *,
+    approach_coef: float = 0.0,
+    far_shield_penalty: float = 0.0,
+    far_dist: float = 4.2,
+) -> float:
+    """Encourage closing distance and dropping shield when all enemies are far (> far_dist).
+
+    Leaves close-range PvP shielding (<= far_dist) completely untouched.
+    """
+    if approach_coef <= 0.0 and far_shield_penalty <= 0.0:
+        return 0.0
+    d_prev = nearest_enemy_dist(obs_prev)
+    if d_prev is None or d_prev <= far_dist:
+        return 0.0
+    bonus = 0.0
+    if far_shield_penalty > 0.0 and int(shield_act) == 1:
+        bonus -= far_shield_penalty
+    if approach_coef > 0.0 and obs_next is not None:
+        d_next = nearest_enemy_dist(obs_next)
+        if d_next is not None:
+            delta = float(np.clip(d_prev - d_next, -1.5, 1.5))
+            bonus += approach_coef * delta
+    return float(bonus)
+
+
+def no_shield_kite_shaping(
+    obs_prev: np.ndarray,
+    obs_next: np.ndarray | None,
+    *,
+    kite_coef: float = 0.0,
+) -> float:
+    """Encourage cooldown-timed hit-and-run kiting ONLY when unshielded (has_shield == 0).
+
+    - On attack cooldown (cd < 0.78) while inside melee reach (< 3.4 blocks):
+      reward stepping back / spacing out to dodge counter-hits.
+    - When attack is ready (cd >= 0.85) and outside strike range (> 2.7 blocks):
+      reward closing in to land the next hit.
+    """
+    if kite_coef <= 0.0 or obs_next is None or len(obs_prev) < V3_OBS_SIZE:
+        return 0.0
+    has_shield = float(obs_prev[V2_OBS_SIZE + 0])
+    if has_shield >= 0.5:
+        return 0.0
+    attack_cd = float(obs_prev[V2_OBS_SIZE + 3])
+    d_prev = nearest_enemy_dist(obs_prev)
+    d_next = nearest_enemy_dist(obs_next)
+    if d_prev is None or d_next is None:
+        return 0.0
+    if attack_cd < 0.78 and d_prev < 3.4:
+        return float(kite_coef * np.clip(d_next - d_prev, -0.5, 1.0))
+    if attack_cd >= 0.85 and d_prev > 2.7:
+        return float(kite_coef * np.clip(d_prev - d_next, -0.5, 1.0))
+    return 0.0
+
+
+def parse_scenario_list(spec: str) -> list[tuple[int, int, list[str], str, str]]:
+    """Parse scenario specs into ``(a_size, b_players, b_mobs, a_gear, b_gear)`` tuples.
+
+    Examples:
+      - ``"2v2"`` -> ``(2, 2, [], "default", "default")``
+      - ``"2v2@sword"`` -> ``(2, 2, [], "sword", "sword")``
+      - ``"2v2@sword/default"`` -> ``(2, 2, [], "sword", "default")``
+      - ``"1v2@bare:zombie+skeleton"`` -> ``(1, 0, ["zombie", "skeleton"], "bare", "default")``
+      - ``"2v3:1+zombie+skeleton"`` -> ``(2, 1, ["zombie", "skeleton"], "default", "default")``
+    """
+    out: list[tuple[int, int, list[str], str, str]] = []
+    for raw in spec.split(","):
+        tok = raw.strip().lower()
+        if not tok:
+            continue
+        if ":" in tok:
+            left_part, b_part = tok.split(":", 1)
+            parts = [p.strip() for p in b_part.split("+") if p.strip()]
+            if parts and parts[0].isdigit():
+                b_players_override = int(parts[0])
+                b_mobs = parts[1:]
+            else:
+                b_players_override = 0
+                b_mobs = parts
+        else:
+            left_part = tok
+            b_players_override = None
+            b_mobs = []
+
+        a_gear = "default"
+        b_gear = "default"
+        if "@" in left_part:
+            size_part, gear_part = left_part.split("@", 1)
+            if "/" in gear_part:
+                a_gear, b_gear = [g.strip() or "default" for g in gear_part.split("/", 1)]
+            else:
+                a_gear = gear_part.strip() or "default"
+                b_gear = "default" if b_mobs else a_gear
+        else:
+            size_part = left_part
+
+        a_str, b_str = size_part.split("v")
+        a_sz = int(a_str)
+        b_players = int(b_str) if b_players_override is None else b_players_override
+        out.append((a_sz, b_players, b_mobs, a_gear, b_gear))
+    return out or [(2, 2, [], "default", "default"), (3, 3, [], "default", "default"), (4, 4, [], "default", "default")]
+
+
+def load_shared_policy(
+    init: str, *, num_roles: int = 2, self_equip_size: int = 0,
+) -> tuple[RecurrentEntityPointerPolicy, dict]:
+    ck = torch.load(init, map_location="cpu")
+    se_sz = int(self_equip_size or ck.get("self_equip_size", 0))
+    model = RecurrentEntityPointerPolicy(
+        hidden=int(ck.get("hidden", 128)),
+        heads=4,
+        obs_v2=True,
+        identity_size=0,
+        a2_adapter=False,
+        num_roles=int(num_roles or ck.get("num_roles", 2)),
+        self_equip_size=se_sz,
+    )
+    sd = ck.get("state_dict", ck)
+    # Filter out legacy identity_proj / a2_adapter keys when migrating from fixed-ID checkpoints.
+    filtered = {
+        k: v for k, v in sd.items()
+        if not k.startswith("identity_proj") and not k.startswith("a2_adapter")
+    }
+    model.load_state_dict(filtered, strict=False)
+    return model, ck
+
+
+def save_shared_policy(model: RecurrentEntityPointerPolicy, out_path: Path, *, ego_centric: bool) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({
+        "state_dict": model.state_dict(),
+        "hidden": model.hidden,
+        "obs_v2": True,
+        "ego_centric": ego_centric,
+        "identity_size": 0,
+        "a2_adapter": False,
+        "num_roles": model.num_roles,
+        "self_equip_size": model.self_equip_size,
+    }, out_path)
+
+
+def main() -> int:
+    p = argparse.ArgumentParser()
+    p.add_argument("--init", required=True)
+    p.add_argument("--ports", default="8930,8931,8932,8933")
+    p.add_argument("--sizes", default="2v2,3v3,4v4", help="Comma-separated team sizes sampled across shards")
+    p.add_argument(
+        "--scenarios",
+        default="",
+        help="Optional rich scenario list overriding --sizes, e.g. 2v2,1v2,2v3,1v2:zombie+skeleton,2v3:1+zombie+skeleton",
+    )
+    p.add_argument("--num-roles", type=int, default=2)
+    p.add_argument("--self-equip", action="store_true", help="Enable 4-d self-equipment + cooldown obs and shield action masking")
+    p.add_argument("--unlock-back", action="store_true", help="Unlock collapsed BC backpedal logit (class 2 of forward head) for kiting exploration")
+    p.add_argument("--kite-coef", type=float, default=0.0, help="Unshielded hit-and-run kiting shaping coef (only fires when has_shield == 0)")
+    p.add_argument("--steps", type=int, default=20480, help="Total environment steps across all parallel shards")
+    p.add_argument("--rollout", type=int, default=512, help="Total environment steps per update")
+    p.add_argument("--epochs", type=int, default=4)
+    p.add_argument("--seq-len", type=int, default=16)
+    p.add_argument("--lr", type=float, default=2.5e-5)
+    p.add_argument("--critic-lr", type=float, default=3e-4)
+    p.add_argument("--critic-warmup-updates", type=int, default=4)
+    p.add_argument("--ent-coef", type=float, default=0.01)
+    p.add_argument("--kl-coef", type=float, default=0.08)
+    p.add_argument("--role-div-coef", type=float, default=0.02, help="Marginal role-entropy bonus encouraging dynamic role diversity")
+    p.add_argument("--unlock-tactical-heads", action="store_true")
+    p.add_argument("--tactical-init-bias", type=float, default=1.0)
+    p.add_argument("--draw-penalty", type=float, default=2.0)
+    p.add_argument("--reward-alpha", type=float, default=0.5)
+    p.add_argument("--approach-coef", type=float, default=0.0, help="Distance-closing shaping coef when nearest enemy > --far-dist")
+    p.add_argument("--far-shield-penalty", type=float, default=0.0, help="Per-step penalty for raising shield when nearest enemy > --far-dist")
+    p.add_argument("--far-dist", type=float, default=4.2, help="Distance threshold (blocks) for approach/far-shield shaping")
+    p.add_argument("--scripted-min-prob", type=float, default=0.45)
+    p.add_argument("--pool-update-every", type=int, default=6)
+    p.add_argument("--pool-size", type=int, default=10)
+    p.add_argument("--save-every", type=int, default=10)
+    p.add_argument("--seed", type=int, default=101)
+    p.add_argument("--out", required=True)
+    a = p.parse_args()
+
+    torch.manual_seed(a.seed)
+    np.random.seed(a.seed)
+    rng = np.random.default_rng(a.seed)
+
+    se_size = SELF_EQUIP_SIZE if a.self_equip else 0
+    actor, init_meta = load_shared_policy(a.init, num_roles=a.num_roles, self_equip_size=se_size)
+    se_size = actor.self_equip_size
+    ego_centric = bool(init_meta.get("ego_centric", True))
+    ref, _ = load_shared_policy(a.init, num_roles=a.num_roles, self_equip_size=se_size)
+    ref.eval()
+    for q in ref.parameters():
+        q.requires_grad_(False)
+
+    kl_head_indices = ANCHORED_HEAD_INDICES if a.unlock_tactical_heads else None
+    if a.unlock_tactical_heads:
+        reset_tactical_heads(actor, bias_off=a.tactical_init_bias)
+    if a.unlock_back:
+        # Soften forward/back head temperature and unlock the BC-collapsed 'back' class (index 2)
+        # so initial exploration is ~[stay=23%, fwd=64%, back=12%] instead of back=0.0003%.
+        with torch.no_grad():
+            actor.action_heads[0].weight.mul_(0.35)
+            actor.action_heads[0].bias.mul_(0.35)
+            nn.init.normal_(actor.action_heads[0].weight[2], mean=0.0, std=0.05)
+            actor.action_heads[0].bias[2] = -0.2
+        # Anchor attack(2) and use(6) in action_logits (target is always anchored),
+        # leaving forward/back(0) free to learn cooldown-timed kiting.
+        kl_head_indices = (2, 6)
+
+    critic = EntityValueNet(hidden=actor.hidden, heads=4, self_equip_size=se_size)
+    opt_actor = torch.optim.Adam(actor.parameters(), lr=a.lr)
+    opt_critic = torch.optim.Adam(critic.parameters(), lr=a.critic_lr)
+
+    pool = OpponentPool(max_size=a.pool_size)
+    pool.add(ref.state_dict(), label="anchor", pinned=True, min_prob=0.15)
+    pool.add_scripted("standard", label="scripted:standard", pinned=True, min_prob=a.scripted_min_prob)
+
+    ports = parse_ports(8930, a.ports)
+    num_envs = len(ports)
+    if a.scenarios.strip():
+        scenario_list = parse_scenario_list(a.scenarios)
+    else:
+        scenario_list = [(asz, bsz, [], "default", "default") for asz, bsz in parse_size_list(a.sizes)]
+    steps_per_env = max(1, int(a.rollout) // num_envs)
+
+    envs = [NvnMultiEnv(port=pt, ego_centric=ego_centric, self_equip=(se_size > 0)) for pt in ports]
+    opps_per_env = [
+        load_shared_policy(a.init, num_roles=a.num_roles, self_equip_size=se_size)[0].eval()
+        for _ in range(num_envs)
+    ]
+
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    metrics_path = out / "metrics.jsonl"
+    executor = ThreadPoolExecutor(max_workers=num_envs) if num_envs > 1 else None
+    t_start = time.time()
+
+    def prepare_reset(env_idx: int, seed: int):
+        a_sz, b_players, b_mobs, a_gear, b_gear = scenario_list[int(rng.integers(0, len(scenario_list)))]
+        a_keys = [f"A{i}" for i in range(1, a_sz + 1)]
+        b_keys = [f"B{i}" for i in range(1, b_players + 1)]
+        controllers = {k: "learner" for k in a_keys}
+        use_league = (len(b_mobs) == 0) and (a_sz == b_players)
+        if use_league:
+            opp_idx, entry = pool.sample_entry(rng)
+            if entry["kind"] == "scripted":
+                for k in b_keys:
+                    controllers[k] = "scripted"
+                b_learners = False
+                b_behavior = entry["behavior"]
+            else:
+                opps_per_env[env_idx].load_state_dict(entry["a1"])
+                for k in b_keys:
+                    controllers[k] = "learner"
+                b_learners = True
+                b_behavior = "standard"
+        else:
+            opp_idx = -1
+            for k in b_keys:
+                controllers[k] = "scripted"
+            b_learners = False
+            b_behavior = "standard"
+        opts = {
+            "sizes": {"A": a_sz, "B": b_players},
+            "bMobs": list(b_mobs),
+            "controllers": controllers,
+            "bBehavior": b_behavior,
+            "aGear": a_gear,
+            "bGear": b_gear,
+            "distance": 4.0 if b_mobs else 3.5,
+            "teamTermination": True,
+            "cooperationReward": True,
+            "randomSides": True,
+        }
+        return opts, a_keys, b_keys, b_learners, opp_idx, seed
+
+    try:
+        specs = [prepare_reset(e, a.seed + e * 10000) for e in range(num_envs)]
+        if executor is not None:
+            init_res = list(executor.map(
+                lambda item: envs[item[0]].reset(seed=item[1][5], options=item[1][0]),
+                enumerate(specs),
+            ))
+        else:
+            init_res = [envs[0].reset(seed=specs[0][5], options=specs[0][0])]
+
+        obs_list = [r[0] for r in init_res]
+        info_list = [r[1] for r in init_res]
+        a_keys_list = [s[1] for s in specs]
+        b_keys_list = [s[2] for s in specs]
+        b_learners_list = [s[3] for s in specs]
+        opp_idx_list = [s[4] for s in specs]
+        hA = [{k: actor.zero_hidden(1) for k in a_keys_list[e]} for e in range(num_envs)]
+        hB = [{k: opps_per_env[e].zero_hidden(1) for k in b_keys_list[e]} for e in range(num_envs)]
+
+        total_env_steps = 0
+        update = 0
+        while total_env_steps < a.steps:
+            # Store per-(env, agent_slot) streams so trajectories never mix across agents or episodes.
+            # Keyed by stream_id = (env_idx, episode_counter, agent_key)
+            streams: dict[tuple[int, int, str], dict] = {}
+            ep_counter = [0] * num_envs
+            ep_wins = ep_losses = ep_draws = 0
+            all_acts_log = []
+            role_probs_log = []
+
+            def get_stream(e: int, k: str) -> dict:
+                sid = (e, ep_counter[e], k)
+                if sid not in streams:
+                    streams[sid] = {
+                        "obs": [], "act": [], "lp": [], "h": [], "c": [],
+                        "r": [], "v": [], "d": [], "ts": [], "env": e, "key": k, "boot": 0.0,
+                    }
+                return streams[sid]
+
+            for _ in range(steps_per_env):
+                step_actions = []
+                active_sids_this_step: list[list[tuple[str, dict]]] = []
+                for e in range(num_envs):
+                    act_map: dict[str, np.ndarray] = {}
+                    sids_e = []
+                    ts = team_stats_from_info(info_list[e])
+                    dead_map = info_list[e].get("dead", {}) or {}
+                    if b_learners_list[e]:
+                        with torch.no_grad():
+                            for bk in b_keys_list[e]:
+                                if dead_map.get(bk):
+                                    act_map[bk] = np.zeros(8, dtype=np.int64)
+                                    continue
+                                ba, _, _, hb = opps_per_env[e].act(
+                                    obs_list[e][bk], max_entities=7, hidden=hB[e][bk],
+                                )
+                                act_map[bk] = ba.numpy()
+                                hB[e][bk] = (hb[0], hb[1])
+                    for ak in a_keys_list[e]:
+                        if dead_map.get(ak):
+                            act_map[ak] = np.zeros(8, dtype=np.int64)
+                            continue
+                        st = get_stream(e, ak)
+                        hi, ci = hA[e][ak]
+                        st["h"].append(hi.reshape(actor.hidden).clone())
+                        st["c"].append(ci.reshape(actor.hidden).clone())
+                        act, lp, _, hid = actor.act(
+                            obs_list[e][ak], max_entities=7, hidden=hA[e][ak],
+                        )
+                        if actor.last_role_probs is not None:
+                            role_probs_log.append(actor.last_role_probs.detach().cpu().numpy().reshape(-1))
+                        hA[e][ak] = (hid[0], hid[1])
+                        act_np = act.numpy()
+                        act_map[ak] = act_np
+                        all_acts_log.append(act_np)
+                        st["obs"].append(obs_list[e][ak])
+                        st["act"].append(act_np)
+                        st["lp"].append(float(lp))
+                        st["ts"].append(ts)
+                        with torch.no_grad():
+                            o_t = torch.as_tensor(obs_list[e][ak], dtype=torch.float32).unsqueeze(0)
+                            ts_t = torch.as_tensor(ts, dtype=torch.float32).unsqueeze(0)
+                            st["v"].append(float(critic(o_t, ts_t).squeeze()))
+                        sids_e.append((ak, st))
+                    step_actions.append(act_map)
+                    active_sids_this_step.append(sids_e)
+
+                if executor is not None:
+                    step_res = list(executor.map(lambda e: envs[e].step(step_actions[e]), range(num_envs)))
+                else:
+                    step_res = [envs[0].step(step_actions[0])]
+
+                to_reset = []
+                for e, (nobs, team_r, term, trunc, ninfo) in enumerate(step_res):
+                    done = bool(term or trunc)
+                    a_keys = a_keys_list[e]
+                    rewards = symmetric_agent_rewards(
+                        team_r,
+                        ninfo.get("dealtByBot"),
+                        ninfo.get("damageByBot"),
+                        agents=a_keys,
+                        won=bool(ninfo.get("won")),
+                        lost=bool(ninfo.get("lost")),
+                        timeout=bool(ninfo.get("timeout")),
+                        draw_penalty=a.draw_penalty,
+                        alpha=a.reward_alpha,
+                    )
+                    r_by_key = dict(zip(a_keys, rewards))
+                    dead_after = ninfo.get("dead", {}) or {}
+                    for ak, st in active_sids_this_step[e]:
+                        r_val = r_by_key[ak]
+                        if not done and not dead_after.get(ak):
+                            if a.approach_coef > 0.0 or a.far_shield_penalty > 0.0:
+                                r_val += approach_and_shield_shaping(
+                                    st["obs"][-1],
+                                    nobs.get(ak),
+                                    int(st["act"][-1][4]),
+                                    approach_coef=a.approach_coef,
+                                    far_shield_penalty=a.far_shield_penalty,
+                                    far_dist=a.far_dist,
+                                )
+                            if a.kite_coef > 0.0:
+                                r_val += no_shield_kite_shaping(
+                                    st["obs"][-1],
+                                    nobs.get(ak),
+                                    kite_coef=a.kite_coef,
+                                )
+                        st["r"].append(r_val)
+                        st["d"].append(done or bool(dead_after.get(ak)))
+                    obs_list[e] = nobs; info_list[e] = ninfo
+                    total_env_steps += 1
+                    if done:
+                        won = bool(ninfo.get("won"))
+                        lost = bool(ninfo.get("lost"))
+                        if won:
+                            ep_wins += 1
+                        elif lost:
+                            ep_losses += 1
+                        else:
+                            ep_draws += 1
+                        if opp_idx_list[e] >= 0:
+                            pool.record_result(opp_idx_list[e], won=won, draw=(not won and not lost))
+                        ep_counter[e] += 1
+                        to_reset.append((e, prepare_reset(e, a.seed + total_env_steps + e * 10000)))
+
+                if to_reset:
+                    if executor is not None and len(to_reset) > 1:
+                        resets = list(executor.map(
+                            lambda item: (item[0], envs[item[0]].reset(seed=item[1][5], options=item[1][0]), item[1]),
+                            to_reset,
+                        ))
+                    else:
+                        resets = [
+                            (e, envs[e].reset(seed=sp[5], options=sp[0]), sp)
+                            for e, sp in to_reset
+                        ]
+                    for e, (rob, rinf), sp in resets:
+                        obs_list[e] = rob; info_list[e] = rinf
+                        a_keys_list[e] = sp[1]; b_keys_list[e] = sp[2]
+                        b_learners_list[e] = sp[3]; opp_idx_list[e] = sp[4]
+                        hA[e] = {k: actor.zero_hidden(1) for k in sp[1]}
+                        hB[e] = {k: opps_per_env[e].zero_hidden(1) for k in sp[2]}
+
+            # Bootstrap value for unfinished agent streams at rollout end.
+            stream_list = [st for st in streams.values() if len(st["r"]) > 0]
+            for st in stream_list:
+                if st["d"][-1]:
+                    st["boot"] = 0.0
+                else:
+                    e = st["env"]; ak = st["key"]
+                    if ak in obs_list[e]:
+                        with torch.no_grad():
+                            o_t = torch.as_tensor(obs_list[e][ak], dtype=torch.float32).unsqueeze(0)
+                            ts_t = torch.as_tensor(team_stats_from_info(info_list[e]), dtype=torch.float32).unsqueeze(0)
+                            st["boot"] = float(critic(o_t, ts_t).squeeze())
+
+            adv_parts = []; ret_parts = []
+            for st in stream_list:
+                adv_s, ret_s = compute_gae(
+                    np.asarray(st["r"], dtype=np.float32),
+                    np.asarray(st["v"] + [st["boot"]], dtype=np.float32),
+                    np.asarray(st["d"], dtype=bool),
+                )
+                adv_parts.append(adv_s); ret_parts.append(ret_s)
+
+            adv_cat = np.concatenate(adv_parts)
+            ret_cat = np.concatenate(ret_parts)
+            adv_norm = (adv_cat - adv_cat.mean()) / (adv_cat.std() + 1e-8)
+
+            o_t = torch.as_tensor(np.asarray([x for st in stream_list for x in st["obs"]]), dtype=torch.float32)
+            ac_t = torch.as_tensor(np.asarray([x for st in stream_list for x in st["act"]]), dtype=torch.long)
+            lp_old = torch.as_tensor(np.asarray([x for st in stream_list for x in st["lp"]]), dtype=torch.float32)
+            h_t = torch.as_tensor(np.stack([x for st in stream_list for x in st["h"]]), dtype=torch.float32)
+            c_t = torch.as_tensor(np.stack([x for st in stream_list for x in st["c"]]), dtype=torch.float32)
+            ts_all = torch.as_tensor(np.asarray([x for st in stream_list for x in st["ts"]]), dtype=torch.float32)
+            adv_t = torch.as_tensor(adv_norm, dtype=torch.float32)
+            ret_t = torch.as_tensor(ret_cat, dtype=torch.float32)
+
+            chunks = build_multi_env_chunks([st["d"] for st in stream_list], seq_len=a.seq_len)
+            warmup = update < a.critic_warmup_updates
+            for _ in range(a.epochs):
+                order = rng.permutation(len(chunks))
+                for ci_idx in order:
+                    idx = chunks[int(ci_idx)]
+                    idx_t = torch.as_tensor(idx, dtype=torch.long)
+                    first = idx[0]
+
+                    vp = critic(o_t[idx_t], ts_all[idx_t]).squeeze(-1)
+                    v_loss = 0.5 * (vp - ret_t[idx_t]).pow(2).mean()
+                    opt_critic.zero_grad()
+                    v_loss.backward()
+                    torch.nn.utils.clip_grad_norm_(critic.parameters(), 0.5)
+                    opt_critic.step()
+
+                    if warmup:
+                        continue
+                    logp_seq, ent_seq, kl_mean, _ = unroll_chunk(
+                        actor,
+                        o_t[idx_t],
+                        ac_t[idx_t],
+                        (h_t[first], c_t[first]),
+                        None,
+                        ref=ref if a.kl_coef > 0 else None,
+                        kl_coef=a.kl_coef,
+                        kl_head_indices=kl_head_indices,
+                    )
+                    ratio = torch.exp(logp_seq - lp_old[idx_t])
+                    surr = torch.min(ratio * adv_t[idx_t], torch.clamp(ratio, 0.8, 1.2) * adv_t[idx_t])
+                    role_div_loss = torch.zeros((), dtype=torch.float32)
+                    if a.role_div_coef > 0 and actor.role_selector is not None:
+                        # Marginal role entropy over the chunk encourages using all latent roles.
+                        if actor.self_equip_size > 0:
+                            sv, sl, tm, ty, eq, sp, seq = obs_to_tokens_v3(
+                                o_t[idx_t], max_entities=7, self_equip_size=actor.self_equip_size,
+                            )
+                            emb_c, _ = actor.encoder(sv, sl, tm, ty, masks_from_slot(sl), eq, sp, self_equip=seq)
+                        else:
+                            sv, sl, tm, ty, eq, sp = obs_to_tokens_v2(o_t[idx_t], max_entities=7)
+                            emb_c, _ = actor.encoder(sv, sl, tm, ty, masks_from_slot(sl), eq, sp)
+                        rp = torch.softmax(actor.role_selector(emb_c), dim=-1)
+                        mean_p = rp.mean(dim=0).clamp_min(1e-6)
+                        marg_ent = -(mean_p * mean_p.log()).sum()
+                        role_div_loss = -a.role_div_coef * marg_ent
+                    a_loss = -surr.mean() - a.ent_coef * ent_seq.mean() + a.kl_coef * kl_mean + role_div_loss
+                    opt_actor.zero_grad()
+                    a_loss.backward()
+                    torch.nn.utils.clip_grad_norm_(actor.parameters(), 0.5)
+                    opt_actor.step()
+
+            update += 1
+            if (not warmup) and a.pool_update_every > 0 and update % a.pool_update_every == 0:
+                pool.add(actor.state_dict(), label=f"upd-{update}")
+            if a.save_every > 0 and update % a.save_every == 0:
+                save_shared_policy(actor, out / f"ckpt-upd-{update}" / "policy.pt", ego_centric=ego_centric)
+
+            elapsed = time.time() - t_start
+            acts_arr = np.asarray(all_acts_log) if all_acts_log else np.zeros((1, 8))
+            tac = {
+                "bck": round(float((acts_arr[:, 1] == 2).mean()), 3),
+                "strf": round(float((acts_arr[:, 2] != 0).mean()), 3),
+                "atk": round(float((acts_arr[:, 3] == 1).mean()), 3),
+                "shld": round(float((acts_arr[:, 4] == 1).mean()), 3),
+                "jmp": round(float((acts_arr[:, 5] == 1).mean()), 3),
+                "spr": round(float((acts_arr[:, 6] == 1).mean()), 3),
+            }
+            role_mean = (
+                [round(float(x), 3) for x in np.asarray(role_probs_log).mean(axis=0)]
+                if role_probs_log else []
+            )
+            mean_ret = round(float(ret_cat.mean()), 2)
+            mode = "warmup" if warmup else "train"
+            rec = {
+                "update": update, "mode": mode, "total_env_steps": total_env_steps,
+                "agent_samples": int(len(ret_cat)), "mean_ret": mean_ret,
+                "ep_w": ep_wins, "ep_l": ep_losses, "ep_d": ep_draws,
+                "tactics": tac, "role_mean": role_mean,
+                "pool": len(pool), "sps": round(total_env_steps / max(elapsed, 1e-6), 2),
+            }
+            with open(metrics_path, "a") as mf:
+                mf.write(json.dumps(rec) + "\n")
+            print(
+                f"update {update} ({mode}) env_steps {total_env_steps} samples {len(ret_cat)} "
+                f"ret {mean_ret:.1f} ep {ep_wins}W/{ep_losses}L/{ep_draws}D "
+                f"bck={tac['bck']:.2f} shld={tac['shld']:.2f} spr={tac['spr']:.2f} jmp={tac['jmp']:.2f} strf={tac['strf']:.2f} "
+                f"roles={role_mean} pool {len(pool)} sps {rec['sps']}",
+                flush=True,
+            )
+
+        save_shared_policy(actor, out / "policy.pt", ego_centric=ego_centric)
+    finally:
+        if executor is not None:
+            executor.shutdown(wait=False)
+        for env in envs:
+            env.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

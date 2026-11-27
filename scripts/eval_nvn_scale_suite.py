@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Evaluate full-team multi-learner (1v2..4v4) policies across 4 parallel shards.
+
+Supports both:
+- A single shared-weight policy (``--policy path/to/policy.pt``) deployed on
+  every A-team slot (A1..A4), and
+- Alternating role-pair deployment (``--a1 a1.pt --a2 a2.pt``) where odd A
+  slots run ``a1`` (flanker) and even A slots run ``a2`` (shield-tank).
+"""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import socket
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "rl" / "src"))
+
+import numpy as np
+import torch
+from mc_rl.entity_pointer import RecurrentEntityPointerPolicy
+from mc_rl.nvn_multi_env import NvnMultiEnv
+
+ID1 = torch.tensor([1.0, 0.0])
+ID2 = torch.tensor([0.0, 1.0])
+
+
+def wait_ports(ports: list[int], timeout: float = 180.0) -> None:
+    end = time.time() + timeout
+    while time.time() < end:
+        ok = True
+        for p in ports:
+            with socket.socket() as s:
+                s.settimeout(0.5)
+                if s.connect_ex(("127.0.0.1", p)) != 0:
+                    ok = False
+                    break
+        if ok:
+            return
+        time.sleep(1.0)
+    raise SystemExit(f"timeout waiting for ports {ports}")
+
+
+def load_policy(path: str) -> tuple[RecurrentEntityPointerPolicy, dict]:
+    ck = torch.load(path, map_location="cpu")
+    model = RecurrentEntityPointerPolicy(
+        hidden=int(ck.get("hidden", 128)),
+        heads=4,
+        obs_v2=True,
+        identity_size=int(ck.get("identity_size", 0)),
+        a2_adapter=bool(ck.get("a2_adapter", False)),
+        num_roles=int(ck.get("num_roles", 0)),
+        self_equip_size=int(ck.get("self_equip_size", 0)),
+    ).eval()
+    model.load_state_dict(ck.get("state_dict", ck), strict=False)
+    return model, ck
+
+
+def eval_scale_suite(
+    *,
+    name: str,
+    port: int,
+    a_size: int,
+    b_players: int,
+    b_mobs: list[str],
+    episodes: int,
+    seed: int,
+    policy_path: str | None = None,
+    a1_path: str | None = None,
+    a2_path: str | None = None,
+    b_behavior: str = "standard",
+    a_gear: str = "default",
+    b_gear: str = "default",
+    out_path: Path,
+) -> dict:
+    if policy_path:
+        shared, meta = load_policy(policy_path)
+        ego = bool(meta.get("ego_centric", True))
+        use_self_equip = int(meta.get("self_equip_size", 0)) > 0
+        models = {f"A{i}": (shared, None) for i in range(1, a_size + 1)}
+    else:
+        assert a1_path and a2_path
+        m1, meta1 = load_policy(a1_path)
+        m2, meta2 = load_policy(a2_path)
+        ego = bool(meta1.get("ego_centric", True) or meta2.get("ego_centric", True))
+        use_self_equip = int(meta1.get("self_equip_size", 0)) > 0 or int(meta2.get("self_equip_size", 0)) > 0
+        models = {}
+        for i in range(1, a_size + 1):
+            use_a2 = (i % 2 == 0)
+            m = m2 if use_a2 else m1
+            ident = (ID2 if use_a2 else ID1) if m.identity_proj is not None else None
+            models[f"A{i}"] = (m, ident)
+
+    a_keys = [f"A{i}" for i in range(1, a_size + 1)]
+    env = NvnMultiEnv(
+        port=port,
+        sizes={"A": a_size, "B": max(1, b_players + len(b_mobs))},
+        ego_centric=ego,
+        self_equip=use_self_equip,
+    )
+    w = l = d = 0
+    rows = []
+    act_counts = {"total": 0, "back": 0, "strafe": 0, "shield": 0, "jump": 0, "sprint": 0}
+    try:
+        for ep in range(episodes):
+            opts = {
+                "sizes": {"A": a_size, "B": int(b_players)},
+                "bMobs": list(b_mobs),
+                "controllers": {k: "learner" for k in a_keys},
+                "bBehavior": b_behavior,
+                "aGear": a_gear,
+                "bGear": b_gear,
+                "distance": 3.5 if not b_mobs else 4.0,
+                "randomSides": True,
+                "teamTermination": True,
+            }
+            obs_map, info = env.reset(seed=seed + ep, options=opts)
+            hiddens = {k: models[k][0].zero_hidden(1) for k in a_keys}
+            dealt_ep = 0.0
+            taken_ep = 0.0
+            for t in range(240):
+                dead_map = info.get("dead", {}) or {}
+                act_map = {}
+                with torch.no_grad():
+                    for k in a_keys:
+                        if dead_map.get(k):
+                            act_map[k] = np.zeros(8, dtype=np.int64)
+                            continue
+                        m, ident = models[k]
+                        aa, _, _, h_next = m.act(
+                            obs_map[k], max_entities=7, hidden=hiddens[k],
+                            deterministic=True, identity=ident,
+                        )
+                        anp = aa.numpy()
+                        act_map[k] = anp
+                        hiddens[k] = h_next
+                        act_counts["total"] += 1
+                        if anp[1] == 2: act_counts["back"] += 1
+                        if anp[2] != 0: act_counts["strafe"] += 1
+                        if anp[4] == 1: act_counts["shield"] += 1
+                        if anp[5] == 1: act_counts["jump"] += 1
+                        if anp[6] == 1: act_counts["sprint"] += 1
+                obs_map, _, term, trunc, info = env.step(act_map)
+                dealt_ep += float(info.get("damageEnemies", 0.0))
+                taken_ep += float(info.get("damageSelf", 0.0)) + float(info.get("damageAlly", 0.0))
+                if term or trunc:
+                    break
+            if info.get("won"):
+                w += 1
+            elif info.get("lost"):
+                l += 1
+            else:
+                d += 1
+            rows.append({
+                "episode": ep, "steps": t + 1,
+                "won": bool(info.get("won")), "lost": bool(info.get("lost")),
+                "timeout": bool(info.get("timeout")),
+                "damage_dealt": round(dealt_ep, 2), "damage_taken": round(taken_ep, 2),
+            })
+    finally:
+        env.close()
+
+    tot_a = max(act_counts["total"], 1)
+    res = {
+        "name": name, "a_size": a_size, "learners": a_size,
+        "b_players": b_players, "b_mobs": b_mobs, "b_behavior": b_behavior,
+        "a_gear": a_gear, "b_gear": b_gear,
+        "episodes": episodes, "wins": w, "losses": l, "draws": d,
+        "win_rate": round(w / max(episodes, 1), 4),
+        "avg_steps": round(sum(r["steps"] for r in rows) / max(len(rows), 1), 1),
+        "avg_damage_dealt": round(sum(r["damage_dealt"] for r in rows) / max(len(rows), 1), 2),
+        "avg_damage_taken": round(sum(r["damage_taken"] for r in rows) / max(len(rows), 1), 2),
+        "tactics": {
+            "back": round(act_counts["back"] / tot_a, 3),
+            "strafe": round(act_counts["strafe"] / tot_a, 3),
+            "shield": round(act_counts["shield"] / tot_a, 3),
+            "jump": round(act_counts["jump"] / tot_a, 3),
+            "sprint": round(act_counts["sprint"] / tot_a, 3),
+        },
+        "seed_start": seed, "rows": rows,
+    }
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(res, indent=2))
+    print(json.dumps({k: v for k, v in res.items() if k != "rows"}), flush=True)
+    return res
+
+
+def main() -> int:
+    p = argparse.ArgumentParser()
+    p.add_argument("--policy", default="")
+    p.add_argument("--a1", default="")
+    p.add_argument("--a2", default="")
+    p.add_argument("--episodes", type=int, default=50)
+    p.add_argument("--preset", choices=("scale", "asymmetric", "gear"), default="scale")
+    p.add_argument("--skip-existing", action="store_true", help="Reuse existing per-suite JSON files if already present")
+    p.add_argument("--ports", default="8930,8931,8932,8933")
+    p.add_argument("--out-dir", required=True)
+    a = p.parse_args()
+
+    ports = [int(x.strip()) for x in a.ports.split(",") if x.strip()]
+    wait_ports(ports, timeout=180.0)
+    out_dir = Path(a.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print("SCALE EVAL CLUSTER READY", ports, flush=True)
+
+    if a.preset == "gear":
+        suites = [
+            ("1v1_sword_noshield", 1, 1, [], "standard", "sword", "sword", 1500000),
+            ("2v2_sword_noshield", 2, 2, [], "standard", "sword", "sword", 1501000),
+            ("2v2_iron_noshield", 2, 2, [], "standard", "iron_noshield", "iron_noshield", 1502000),
+            ("2v2_bare_noshield", 2, 2, [], "standard", "bare", "bare", 1503000),
+            ("1v1_bare_noshield", 1, 1, [], "standard", "bare", "bare", 1504000),
+            ("2v2_default_shielded", 2, 2, [], "standard", "default", "default", 1505000),
+            ("3v3_default_shielded", 3, 3, [], "standard", "default", "default", 1506000),
+            ("2v2_sword_vs_2mob", 2, 0, ["zombie", "skeleton"], "standard", "sword", "default", 1507000),
+        ]
+    elif a.preset == "asymmetric":
+        suites = [
+            ("1v1_standard_full", 1, 1, [], "standard", "default", "default", 1400000),
+            ("1v1_aggressive_heldout", 1, 1, [], "aggressive", "default", "default", 1401000),
+            ("1v2_standard_full", 1, 2, [], "standard", "default", "default", 1402000),
+            ("2v3_standard_full", 2, 3, [], "standard", "default", "default", 1403000),
+            ("1v3_standard_full", 1, 3, [], "standard", "default", "default", 1404000),
+            ("1v2_mobs_zombie_skeleton", 1, 0, ["zombie", "skeleton"], "standard", "default", "default", 1405000),
+            ("1v3_mobs_pack", 1, 0, ["zombie", "zombie", "skeleton"], "standard", "default", "default", 1406000),
+            ("2v3_player_2mob", 2, 1, ["zombie", "skeleton"], "standard", "default", "default", 1407000),
+        ]
+    else:
+        suites = [
+            ("2v2_standard_full", 2, 2, [], "standard", "default", "default", 1300000),
+            ("3v3_standard_full", 3, 3, [], "standard", "default", "default", 1301000),
+            ("4v4_standard_full", 4, 4, [], "standard", "default", "default", 1302000),
+            ("3v3_aggressive_heldout_full", 3, 3, [], "aggressive", "default", "default", 1303000),
+            ("4v4_fair_iron_full", 4, 4, [], "standard", "iron", "iron", 1304000),
+            ("3v3_player_2mob_full", 3, 1, ["zombie", "skeleton"], "standard", "default", "default", 1305000),
+            ("2v2_aggressive_heldout_full", 2, 2, [], "aggressive", "default", "default", 1306000),
+            ("2v2_fair_iron_full", 2, 2, [], "standard", "iron", "iron", 1307000),
+        ]
+
+    summary = []
+    pending = []
+    for item in suites:
+        name = item[0]
+        out_path = out_dir / f"{name}-{a.episodes}.json"
+        if a.skip_existing and out_path.exists():
+            r = json.loads(out_path.read_text())
+            summary.append({k: v for k, v in r.items() if k != "rows"})
+            print("REUSED", name, r.get("win_rate"), flush=True)
+        else:
+            pending.append(item)
+
+    for start in range(0, len(pending), len(ports)):
+        wave = pending[start:start + len(ports)]
+        with ThreadPoolExecutor(max_workers=len(wave)) as ex:
+            futs = [
+                ex.submit(
+                    eval_scale_suite,
+                    name=name, port=ports[i], a_size=asz, b_players=bp, b_mobs=bm,
+                    episodes=a.episodes, seed=sd,
+                    policy_path=a.policy or None, a1_path=a.a1 or None, a2_path=a.a2 or None,
+                    b_behavior=beh, a_gear=ag, b_gear=bg,
+                    out_path=out_dir / f"{name}-{a.episodes}.json",
+                )
+                for i, (name, asz, bp, bm, beh, ag, bg, sd) in enumerate(wave)
+            ]
+            for f in futs:
+                r = f.result()
+                summary.append({k: v for k, v in r.items() if k != "rows"})
+
+    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
+    print("ALL_SCALE_DONE", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

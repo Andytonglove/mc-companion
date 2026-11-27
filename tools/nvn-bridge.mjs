@@ -714,7 +714,7 @@ function obsFor(key, targetName) {
   result[34] = bot.controlState?.sprint ? 1 : 0;
   result[35] = String(bot.heldItem?.name ?? '').includes('sword') ? 1 : 0;
   result[36] = (bot.usingHeldItem && String(bot.inventory?.slots?.[45]?.name ?? '').includes('shield')) ? 1 : 0;
-  result[37] = 0; // no armor in the snn loadout
+  result[37] = clamp((equipmentOf(key).armorTier ?? 0) / 5, 0, 1);
   const targetPos = targetName ? (posCache.get(targetName)?.pos ?? bots[targetName]?.entity?.position ?? null) : null;
   if (targetName && targetPos) {
     const targetEntity = findEntity(bot, targetName);
@@ -784,16 +784,19 @@ async function applyLoadout(key, options = {}) {
   const name = NAME[key];
   const gear = resolveGear(roster, key, options);
   const presets = {
-    none:    { sword: 'wooden_sword',  shield: false, armor: null },
-    leather: { sword: 'stone_sword',   shield: true,  armor: 'leather' },
-    default: { sword: 'iron_sword',    shield: true,  armor: null },
-    iron:    { sword: 'iron_sword',    shield: true,  armor: 'iron' },
-    diamond: { sword: 'diamond_sword', shield: true,  armor: 'diamond' },
+    bare:          { sword: null,            shield: false, armor: null },
+    none:          { sword: 'wooden_sword',  shield: false, armor: null },
+    sword:         { sword: 'iron_sword',    shield: false, armor: null },
+    iron_noshield: { sword: 'iron_sword',    shield: false, armor: 'iron' },
+    leather:       { sword: 'stone_sword',   shield: true,  armor: 'leather' },
+    default:       { sword: 'iron_sword',    shield: true,  armor: null },
+    iron:          { sword: 'iron_sword',    shield: true,  armor: 'iron' },
+    diamond:       { sword: 'diamond_sword', shield: true,  armor: 'diamond' },
   };
   const kit = presets[gear] ?? presets.default;
   await rcon(`gamemode survival ${name}`);
   await rcon(`clear ${name}`);
-  await rcon(`give ${name} minecraft:${kit.sword} 1`);
+  if (kit.sword) await rcon(`give ${name} minecraft:${kit.sword} 1`);
   if (kit.shield) await rcon(`item replace entity ${name} weapon.offhand with minecraft:shield 1`);
   if (kit.armor) {
     const piece = { head: 'helmet', chest: 'chestplate', legs: 'leggings', feet: 'boots' };
@@ -917,6 +920,7 @@ async function reset(options = {}) {
     targetMask: mask,
     selfYaw: bots[learner]?.entity?.yaw ?? 0,
     selfPitch: bots[learner]?.entity?.pitch ?? 0,
+    selfEquip: selfEquipFor(learner),
     ...dualEntityObs(),
     info: {
       step: 0,
@@ -967,7 +971,9 @@ async function applyAction(key, action, targetName) {
   bot.setControlState('sprint', sprint === 1);
   // Preserve shield across consecutive steps without re-sending activateItem,
   // which would reset Minecraft's 5-tick shield-raise windup delay every step.
-  if (shield === 1) {
+  const hasOffhandShield = Boolean(equipmentOf(key).shield);
+  const effectiveShield = shield === 1 && hasOffhandShield;
+  if (effectiveShield) {
     if (!shieldRaised[key]) {
       try { await bot.activateItem(true); } catch {}
       shieldRaised[key] = true;
@@ -976,8 +982,8 @@ async function applyAction(key, action, targetName) {
     try { bot.deactivateItem(); } catch {}
     shieldRaised[key] = false;
   }
-  if (use === 1 && shield !== 1) { try { await bot.activateItem(); } catch {} }
-  else if (use === 2 && shield !== 1) { try { bot.deactivateItem(); } catch {} }
+  if (use === 1 && !effectiveShield) { try { await bot.activateItem(); } catch {} }
+  else if (use === 2 && !effectiveShield) { try { bot.deactivateItem(); } catch {} }
   if (attack === 1 && targetPos && targetEntity) {
     const tick = stepCount * ACTION_TICKS;
     const attackPos = makeVec(targetPos, 0) ?? targetPos;
@@ -991,7 +997,7 @@ async function applyAction(key, action, targetName) {
       lastAttackTick: lastAttackTick[key],
       weaponName: bot.heldItem?.name ?? null,
       visible: hasLineOfSight(bot, { position: attackPos, height: targetEntity.height ?? 1.8 }),
-      shielding: shield === 1,
+      shielding: effectiveShield,
       assist: false,
     });
     if (legality.ok) {
@@ -1084,6 +1090,16 @@ function teacherActionA2() {
   return roster.A.includes('A2') ? scriptedTeacherAction('A2') : null;
 }
 
+function selfEquipFor(key) {
+  const eq = equipmentOf(key);
+  return [
+    eq.shield ? 1 : 0,
+    clamp((eq.weaponTier ?? 0) / 5, 0, 1),
+    clamp((eq.armorTier ?? 0) / 5, 0, 1),
+    cooldownRatio(key, stepCount * ACTION_TICKS),
+  ];
+}
+
 function learnerEntityObs(key) {
   const chosen = (lastTarget[key] && !isDead(lastTarget[key])) ? lastTarget[key] : nearestEnemyName(key);
   return {
@@ -1092,23 +1108,23 @@ function learnerEntityObs(key) {
     [`targetMask${key}`]: targetMaskFor(roster, key, aliveMap()),
     [`selfYaw${key}`]: bots[key]?.entity?.yaw ?? 0,
     [`selfPitch${key}`]: bots[key]?.entity?.pitch ?? 0,
+    [`selfEquip${key}`]: selfEquipFor(key),
   };
 }
 
 function dualEntityObs() {
   const out = {};
-  if (roster.A.includes('A2') && (includeA2Obs || (roster.controllers.A2 ?? 'scripted') === 'learner')) {
-    Object.assign(out, learnerEntityObs('A2'));
-  }
-  for (const key of ['B1', 'B2']) {
-    if (roster.B.includes(key) && (roster.controllers[key] ?? 'scripted') === 'learner') {
+  for (const key of activePlayerKeys) {
+    if (key === learner) continue;
+    const isLearner = (roster.controllers[key] ?? 'scripted') === 'learner';
+    if (isLearner || (key === 'A2' && includeA2Obs)) {
       Object.assign(out, learnerEntityObs(key));
     }
   }
   return out;
 }
 
-async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
+async function step(action, actionA2 = null, actionB1 = null, actionB2 = null, actionsMap = null) {
   assertActiveConnected(activePlayerKeys);
   stepCount += 1;
   recentDealtByTeam = { A: 0, B: 0 };
@@ -1120,6 +1136,7 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
   await refreshPositions(activeKeys);
   const before = snapshotHealth();
   const learnerController = roster.controllers[learner] ?? 'learner';
+  const actionMap = (actionsMap && typeof actionsMap === 'object') ? actionsMap : {};
   // Simultaneous 2-tick step: randomize dispatch order within the same tick so
   // neither team gets a systematic first-hit edge, without inserting extra ticks.
   const order = [...activeKeys];
@@ -1136,14 +1153,16 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
       } else if (isDead(learner)) {
         selectedTargetName = nearestEnemyName(learner);
       } else {
-        const { action: nine, target } = targetHeadToNine(learner, actionForLearner(action));
+        const rawAct = Array.isArray(actionMap[learner]) ? actionMap[learner] : actionForLearner(action);
+        const { action: nine, target } = targetHeadToNine(learner, rawAct);
         selectedTargetName = target ?? nearestEnemyName(learner);
         lastTarget[learner] = selectedTargetName;
         await applyAction(learner, nine, target);
       }
       continue;
     }
-    const learnerAction = key === 'A2' ? actionA2 : (key === 'B1' ? actionB1 : (key === 'B2' ? actionB2 : null));
+    const legacyAction = key === 'A2' ? actionA2 : (key === 'B1' ? actionB1 : (key === 'B2' ? actionB2 : null));
+    const learnerAction = Array.isArray(actionMap[key]) ? actionMap[key] : legacyAction;
     if (learnerAction && (roster.controllers[key] ?? 'scripted') === 'learner') {
       if (isDead(key)) continue;
       const parsed = targetHeadToNine(key, learnerAction);
@@ -1189,6 +1208,7 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null) {
     targetMask: mask,
     selfYaw: bots[learner]?.entity?.yaw ?? 0,
     selfPitch: bots[learner]?.entity?.pitch ?? 0,
+    selfEquip: selfEquipFor(learner),
     ...dualEntityObs(),
     reward,
     done,
@@ -1259,7 +1279,13 @@ const server = net.createServer((socket) => {
           const response = await reset(request.options ?? {});
           socket.write(`${JSON.stringify(response)}\n`);
         } else if (request.cmd === 'step') {
-          const response = await step(request.action ?? [], request.actionA2 ?? null, request.actionB1 ?? null, request.actionB2 ?? null);
+          const response = await step(
+            request.action ?? [],
+            request.actionA2 ?? null,
+            request.actionB1 ?? null,
+            request.actionB2 ?? null,
+            request.actions ?? null,
+          );
           socket.write(`${JSON.stringify(response)}\n`);
         } else if (request.cmd === 'status') {
           socket.write(`${JSON.stringify({

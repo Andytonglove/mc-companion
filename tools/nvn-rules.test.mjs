@@ -328,3 +328,17 @@ test('unified player+mob rosters via bMobs and explicit teams.B', () => {
     /must use controller "mob"/,
   );
 });
+
+test('3v3 and 4v4 rosters allow all A1..A4 and B1..B4 players as learners', () => {
+  const r4 = normalizeRoster({
+    sizes: { A: 4, B: 4 },
+    controllers: {
+      A1: 'learner', A2: 'learner', A3: 'learner', A4: 'learner',
+      B1: 'learner', B2: 'learner', B3: 'learner', B4: 'learner',
+    },
+  });
+  for (const id of [...r4.A, ...r4.B]) {
+    assert.equal(r4.controllers[id], 'learner');
+  }
+  assert.deepEqual(slotsFor(r4, 'A3'), ['B1', 'B2', 'B3', 'B4', 'A1', 'A2', 'A4']);
+});

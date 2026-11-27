@@ -30,6 +30,8 @@ SPECIAL_SIZE = 8
 OBS_SIZE = SELF_SIZE + K_ENTITIES * SLOT_SIZE + TEAM_SIZE + K_ENTITIES * TYPE_SIZE
 V2_TOKEN_SIZE = SLOT_SIZE + TYPE_SIZE + EQUIPMENT_SIZE + SPECIAL_SIZE
 V2_OBS_SIZE = SELF_SIZE + 7 * V2_TOKEN_SIZE + TEAM_SIZE
+SELF_EQUIP_SIZE = 4
+V3_OBS_SIZE = V2_OBS_SIZE + SELF_EQUIP_SIZE
 NON_TARGET_NVEC = (3, 3, 2, 2, 2, 2, 3)  # forward..use after target
 
 
@@ -84,6 +86,23 @@ def obs_to_tokens_v2(obs, max_entities: int = 7):
     return self_vec, slot, team, types, equip, special
 
 
+def obs_to_tokens_v3(obs, max_entities: int = 7, self_equip_size: int = SELF_EQUIP_SIZE):
+    """Split a 721-d v3 obs into v2 blocks plus trailing self-equipment block."""
+    x = torch.as_tensor(obs, dtype=torch.float32)
+    squeeze = x.ndim == 1
+    if squeeze:
+        x = x.unsqueeze(0)
+    base_dim = SELF_SIZE + max_entities * V2_TOKEN_SIZE + TEAM_SIZE
+    expected = base_dim + self_equip_size
+    if x.shape[-1] != expected:
+        raise ValueError(f"obs dim {x.shape[-1]} != {expected} for v3 max_entities={max_entities}")
+    self_vec, slot, team, types, equip, special = obs_to_tokens_v2(x[:, :base_dim], max_entities=max_entities)
+    self_equip = x[:, base_dim:expected]
+    if squeeze:
+        return self_vec[0], slot[0], team[0], types[0], equip[0], special[0], self_equip[0]
+    return self_vec, slot, team, types, equip, special, self_equip
+
+
 def masks_from_slot(slot: torch.Tensor, target_only: bool = False):
     """valid ``(B,N)`` from slot[...,0]; target mask excludes allies.
 
@@ -104,14 +123,19 @@ class EntityAttentionEncoder(nn.Module):
     """Self token + entity tokens -> masked attention -> pooled embedding."""
 
     def __init__(self, hidden: int = 128, heads: int = 4, dropout: float = 0.0,
-                 obs_v2: bool = False):
+                 obs_v2: bool = False, self_equip_size: int = 0):
         super().__init__()
         if hidden % heads:
             raise ValueError("hidden must be divisible by heads")
         self.hidden = hidden
         self.obs_v2 = bool(obs_v2)
+        self.self_equip_size = int(self_equip_size)
         self.self_proj = nn.Linear(SELF_SIZE, hidden)
         self.team_proj = nn.Linear(TEAM_SIZE, hidden)
+        self.self_equip_proj = nn.Linear(self.self_equip_size, hidden) if self.self_equip_size > 0 else None
+        if self.self_equip_proj is not None:
+            nn.init.zeros_(self.self_equip_proj.weight)
+            nn.init.zeros_(self.self_equip_proj.bias)
         input_size = SLOT_SIZE + TYPE_SIZE + (EQUIPMENT_SIZE + SPECIAL_SIZE if self.obs_v2 else 0)
         self.entity_proj = nn.Sequential(
             nn.Linear(input_size, hidden),
@@ -122,13 +146,15 @@ class EntityAttentionEncoder(nn.Module):
         self.norm = nn.LayerNorm(hidden)
         self.pool = nn.Sequential(nn.Linear(hidden, hidden), nn.GELU())
 
-    def forward(self, self_vec, slot, team, types, entity_mask=None, equipment=None, special=None):
+    def forward(self, self_vec, slot, team, types, entity_mask=None, equipment=None, special=None, self_equip=None):
         if self_vec.ndim == 1:
             self_vec, slot, team, types = (t.unsqueeze(0) for t in (self_vec, slot, team, types))
             if equipment is not None:
                 equipment = equipment.unsqueeze(0)
             if special is not None:
                 special = special.unsqueeze(0)
+            if self_equip is not None:
+                self_equip = self_equip.unsqueeze(0)
         b, n, _ = slot.shape
         if entity_mask is None:
             entity_mask = slot[..., 0] > 0.5
@@ -142,6 +168,8 @@ class EntityAttentionEncoder(nn.Module):
             token_parts += [equipment, special]
         tokens = self.entity_proj(torch.cat(token_parts, dim=-1))
         self_token = self.self_proj(self_vec) + self.team_proj(team)
+        if self.self_equip_proj is not None and self_equip is not None:
+            self_token = self_token + self.self_equip_proj(self_equip)
         seq = torch.cat([self_token.unsqueeze(1), tokens], dim=1)
         # self slot is never masked; absorbed slots are.
         pad = torch.cat([torch.zeros(b, 1, dtype=torch.bool, device=seq.device), ~entity_mask], dim=1)
@@ -273,10 +301,13 @@ class RecurrentEntityPointerPolicy(nn.Module):
     """
 
     def __init__(self, hidden: int = 128, heads: int = 4, dropout: float = 0.0,
-                 obs_v2: bool = False, identity_size: int = 0, a2_adapter: bool = False):
+                 obs_v2: bool = False, identity_size: int = 0, a2_adapter: bool = False,
+                 num_roles: int = 0, self_equip_size: int = 0):
         super().__init__()
         self.hidden = hidden
         self.obs_v2 = bool(obs_v2)
+        self.num_roles = int(num_roles)
+        self.self_equip_size = int(self_equip_size)
         self.a2_adapter = None
         if a2_adapter:
             self.a2_adapter = nn.Sequential(nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, hidden))
@@ -284,7 +315,17 @@ class RecurrentEntityPointerPolicy(nn.Module):
         self.identity_proj = nn.Linear(identity_size, hidden) if identity_size else None
         if self.identity_proj is not None:
             nn.init.zeros_(self.identity_proj.weight); nn.init.zeros_(self.identity_proj.bias)
-        self.encoder = EntityAttentionEncoder(hidden=hidden, heads=heads, dropout=dropout, obs_v2=obs_v2)
+        self.role_selector = nn.Linear(hidden, self.num_roles) if self.num_roles > 0 else None
+        if self.num_roles > 0:
+            self.role_embeddings = nn.Parameter(torch.zeros(self.num_roles, hidden))
+            nn.init.normal_(self.role_embeddings, mean=0.0, std=0.02)
+        else:
+            self.role_embeddings = None
+        self.last_role_probs: Optional[torch.Tensor] = None
+        self.encoder = EntityAttentionEncoder(
+            hidden=hidden, heads=heads, dropout=dropout, obs_v2=obs_v2,
+            self_equip_size=self.self_equip_size,
+        )
         self.rnn = nn.LSTMCell(hidden, hidden)
         self.target = PointerTargetHead(hidden)
         self.action_heads = nn.ModuleList([nn.Linear(hidden, n) for n in NON_TARGET_NVEC])
@@ -296,7 +337,7 @@ class RecurrentEntityPointerPolicy(nn.Module):
                 torch.zeros(batch, self.hidden, device=device))
 
     def forward(self, self_vec, slot, team, types, entity_mask=None, target_mask=None, hidden=None,
-                equipment=None, special=None, identity=None):
+                equipment=None, special=None, identity=None, self_equip=None):
         if identity is not None and identity.ndim == 1:
             identity = identity.unsqueeze(0)
         if self_vec.ndim == 1:
@@ -305,29 +346,52 @@ class RecurrentEntityPointerPolicy(nn.Module):
                 equipment = equipment.unsqueeze(0)
             if special is not None:
                 special = special.unsqueeze(0)
+            if self_equip is not None:
+                self_equip = self_equip.unsqueeze(0)
         b = slot.shape[0]
         if hidden is None:
             hidden = self.zero_hidden(b, slot.device)
-        emb, tokens = self.encoder(self_vec, slot, team, types, entity_mask, equipment, special)
+        emb, tokens = self.encoder(
+            self_vec, slot, team, types, entity_mask, equipment, special, self_equip=self_equip,
+        )
         if self.identity_proj is not None and identity is not None:
             emb = emb + self.identity_proj(identity)
         if self.a2_adapter is not None and identity is not None:
             emb = emb + identity[:, 1:2] * self.a2_adapter(emb)
+        if self.role_selector is not None and self.role_embeddings is not None:
+            role_probs = torch.softmax(self.role_selector(emb), dim=-1)
+            self.last_role_probs = role_probs
+            emb = emb + role_probs @ self.role_embeddings
+        else:
+            self.last_role_probs = None
         h, c = self.rnn(emb, hidden)
         hidden = (h, c)
         target_logits = self.target(h, tokens, target_mask)
         action_logits = [head(h) for head in self.action_heads]
+        # Mask out invalid shield=1 when self_equip[0] (has_shield) is 0.
+        if self.self_equip_size > 0 and self_equip is not None:
+            no_shield = (self_equip[:, 0] < 0.5).unsqueeze(-1)
+            shield_mask = torch.cat([torch.zeros_like(no_shield), no_shield], dim=-1)
+            action_logits[3] = action_logits[3].masked_fill(shield_mask, -1e4)
         return RecurrentPointerOutput(target_logits, action_logits, self.critic(h), h, tokens, hidden)
 
     def forward_obs(self, obs, max_entities: int = K_ENTITIES, hidden=None, identity=None):
-        if self.obs_v2:
+        self_equip = None
+        if self.obs_v2 and self.self_equip_size > 0:
+            self_vec, slot, team, types, equipment, special, self_equip = obs_to_tokens_v3(
+                obs, max_entities, self_equip_size=self.self_equip_size,
+            )
+        elif self.obs_v2:
             self_vec, slot, team, types, equipment, special = obs_to_tokens_v2(obs, max_entities)
         else:
             self_vec, slot, team, types = obs_to_tokens(obs, max_entities)
             equipment = special = None
         entity_mask = masks_from_slot(slot)
         target_mask = masks_from_slot(slot, target_only=True)
-        return self(self_vec, slot, team, types, entity_mask, target_mask, hidden, equipment, special, identity)
+        return self(
+            self_vec, slot, team, types, entity_mask, target_mask, hidden,
+            equipment, special, identity, self_equip=self_equip,
+        )
 
     @torch.no_grad()
     def act(self, obs, max_entities: int = K_ENTITIES, deterministic: bool = False, hidden=None, identity=None):
