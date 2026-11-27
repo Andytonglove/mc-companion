@@ -45,6 +45,7 @@ import { PRIORITY, StopTimeoutError, isPlanStatus } from './types.js';
 import { TaskLedger, DEFAULT_RESULT_TTL_MS } from './ledger.js';
 import { Metrics } from './metrics.js';
 import { compileParams } from '../skills/params.js';
+import type { NvnPolicyPort } from '../rl/nvnPolicyCombat.js';
 
 export const DEFAULT_CLEANUP_MS = 200;
 export const MAX_EVENTS = 10_000;
@@ -64,6 +65,7 @@ export interface SchedulerDeps {
   cleanupMs?: number;
   idleCheck?: () => boolean | Promise<boolean>;
   skillLookup?: (id: string) => SkillDefinition<any> | undefined;
+  nvnCombat?: NvnPolicyPort | null;
 }
 
 type StopStatus = 'cancelled' | 'preempted' | 'timeout';
@@ -1270,6 +1272,7 @@ export class TaskScheduler implements SchedulerPort {
       telemetry: this.deps.telemetry,
       track: <T>(promise: Promise<T>, label?: string): Promise<T> =>
         this.trackOperationForToken(token, promise, label),
+      nvnCombat: this.deps.nvnCombat ?? null,
     };
   }
 
@@ -1286,6 +1289,7 @@ export class TaskScheduler implements SchedulerPort {
       telemetry: this.deps.telemetry,
       track: <T>(promise: Promise<T>, label?: string): Promise<T> =>
         this.trackOperationForToken(token, promise, label),
+      nvnCombat: this.deps.nvnCombat ?? null,
     };
   }
 

@@ -32,6 +32,13 @@ export interface ExecutorConfig {
     timeoutMs: number;
     threshold: number;
   } | null;
+  /** Optional Phase 4 live NvN policy server (`scripts/nvn_live_policy_server.py`). */
+  nvnPolicy: {
+    host: string;
+    port: number;
+    timeoutMs: number;
+    chaseGuard: boolean;
+  } | null;
 }
 
 export class ConfigError extends Error {
@@ -59,6 +66,9 @@ const DEFAULTS = {
   intentJudgeModel: 'intent-judge',
   intentJudgeTimeoutMs: 1500,
   intentJudgeThreshold: 0.45,
+  nvnPolicyHost: '127.0.0.1',
+  nvnPolicyTimeoutMs: 150,
+  nvnPolicyChaseGuard: true,
 };
 
 const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on']);
@@ -199,6 +209,19 @@ function parseIntentJudge(
   return { url, model, timeoutMs: timeout, threshold };
 }
 
+function parseNvnPolicy(
+  env: NodeJS.ProcessEnv,
+  problems: string[],
+): ExecutorConfig['nvnPolicy'] {
+  const portRaw = raw(env, 'MC_NVN_POLICY_PORT');
+  if (portRaw === undefined) return null;
+  const port = parsePort(env, 'MC_NVN_POLICY_PORT', 8940, problems);
+  const host = parseString(env, 'MC_NVN_POLICY_HOST', DEFAULTS.nvnPolicyHost, problems);
+  const timeoutMs = parseInteger(env, 'MC_NVN_POLICY_TIMEOUT_MS', DEFAULTS.nvnPolicyTimeoutMs, problems, 20, 5000);
+  const chaseGuard = parseBoolean(env, 'MC_NVN_CHASE_GUARD', DEFAULTS.nvnPolicyChaseGuard, problems);
+  return { host, port, timeoutMs, chaseGuard };
+}
+
 function buildConfig(env: NodeJS.ProcessEnv): ParsedConfig {
   const problems: string[] = [];
 
@@ -216,6 +239,7 @@ function buildConfig(env: NodeJS.ProcessEnv): ParsedConfig {
   const forwardChat = parseBoolean(env, 'FORWARD_CHAT', DEFAULTS.forwardChat, problems);
   const logLevel = parseEnum(env, 'LOG_LEVEL', ['debug', 'info', 'warn'] as const, DEFAULTS.logLevel, problems);
   const intentJudge = parseIntentJudge(env, problems);
+  const nvnPolicy = parseNvnPolicy(env, problems);
 
   const config: ExecutorConfig = {
     mc: {
@@ -230,6 +254,7 @@ function buildConfig(env: NodeJS.ProcessEnv): ParsedConfig {
     forwardChat,
     logLevel,
     intentJudge,
+    nvnPolicy,
   };
   return { config, problems };
 }

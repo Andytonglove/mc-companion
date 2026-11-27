@@ -11,6 +11,7 @@ test('config: defaults match spec 3.2', () => {
     forwardChat: true,
     logLevel: 'info',
     intentJudge: null,
+    nvnPolicy: null,
   });
 });
 
@@ -34,6 +35,7 @@ test('config: explicit valid values are parsed', () => {
     forwardChat: false,
     logLevel: 'debug',
     intentJudge: null,
+    nvnPolicy: null,
   });
 });
 

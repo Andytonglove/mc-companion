@@ -8,6 +8,7 @@
  * explicit effect-state channel for ambiguous side effects.
  */
 import type { Bot } from 'mineflayer';
+import type { NvnPolicyPort } from '../rl/nvnPolicyCombat.js';
 
 // ---------------------------------------------------------------------------
 // Priority and status vocabularies
@@ -203,6 +204,8 @@ export interface SkillContext {
    * lookAt`, `pathfinder.goto`, `collectBlock.collect` and `tool.equipForBlock`.
    */
   track?: <T>(promise: Promise<T>, label?: string) => Promise<T>;
+  /** Optional Phase 4 live NvN policy client for combat skills and reflexes. */
+  nvnCombat?: NvnPolicyPort | null;
 }
 
 export interface PreconditionResult {

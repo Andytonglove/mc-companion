@@ -40,6 +40,13 @@ import type {
 } from '../core/types.js';
 import { PRIORITY } from '../core/types.js';
 import { sleepAbortable, tracked } from '../skills/abortable.js';
+import { HOSTILE_WHITELIST } from '../skills/combat.js';
+import {
+  applyNvnCombatAction,
+  buildLiveNvnPayload,
+  clearNvnCombatControls,
+  createNvnCombatBodyState,
+} from '../rl/nvnPolicyCombat.js';
 
 const require = createRequire(import.meta.url);
 
@@ -358,6 +365,84 @@ const selfPreservationSkill: SkillDefinition<{ mode?: string; targetId?: number;
   },
 };
 
+const REFLEX_HOSTILE_SET = new Set<string>(HOSTILE_WHITELIST);
+
+/**
+ * Runs a bounded reflex combat window using the Phase 4 NvN policy when
+ * configured and healthy, automatically falling back to `mineflayer-pvp` /
+ * `bot.attack` otherwise.
+ */
+async function runBoundedReflexCombat(
+  ctx: SkillContext,
+  target: any,
+  durationMs: number,
+  signal: AbortSignal,
+): Promise<{ usedNvn: boolean }> {
+  const bot: any = ctx.bot;
+  const nvnClient = ctx.nvnCombat ?? null;
+  const nvnState = createNvnCombatBodyState();
+  const deadline = Date.now() + durationMs;
+  let usedNvn = false;
+
+  if (nvnClient) {
+    const botKey = String(bot.username ?? 'Companion');
+    const anchor = bot.entity?.position ?? target.position ?? { x: 0, y: 64, z: 0 };
+    const allowed = new Set<string>(REFLEX_HOSTILE_SET);
+    if (typeof target.name === 'string' && target.name.length > 0) {
+      allowed.add(target.name.replace(/^minecraft:/, '').toLowerCase());
+    }
+    let ok = await nvnClient.reset([botKey]);
+    if (ok) {
+      try {
+        while (Date.now() < deadline && !signal.aborted) {
+          if (!bot.entities?.[target.id]) break;
+          const remainingRatio = Math.max(0, (deadline - Date.now()) / Math.max(durationMs, 1));
+          const built = buildLiveNvnPayload(bot, {
+            hostPlayer: ctx.hostPlayer,
+            allowedHostiles: allowed,
+            anchor,
+            radius: 12,
+            state: nvnState,
+            priorityTargetId: target.id,
+            remainingRatio,
+          });
+          const res = await nvnClient.act(botKey, built.payload);
+          if (!res) {
+            ok = false;
+            break;
+          }
+          usedNvn = true;
+          await applyNvnCombatAction(bot, res.action, built, nvnState);
+          const stepMs = Math.min(100, Math.max(0, deadline - Date.now()));
+          if (stepMs > 0) await sleepAbortable(stepMs, signal);
+        }
+      } finally {
+        clearNvnCombatControls(bot, nvnState);
+      }
+      if (ok) return { usedNvn };
+    }
+  }
+
+  const remainingMs = Math.max(0, deadline - Date.now());
+  if (remainingMs <= 0 || signal.aborted || !bot.entities?.[target.id]) {
+    return { usedNvn };
+  }
+  const pvp = watchPvp(ctx.bot);
+  try {
+    if (pvp) {
+      void Promise.resolve()
+        .then(() => pvp.attack(target))
+        .catch(() => undefined);
+    } else {
+      await tracked(ctx, 'reflex-attack', bot.attack(target));
+    }
+    await sleepAbortable(remainingMs, signal);
+  } finally {
+    stopPvp(ctx.bot);
+  }
+  return { usedNvn };
+}
+
 const guardHostSkill: SkillDefinition<{ targetId?: number; durationMs?: number }> = {
   id: REFLEX_SKILL_IDS.guardHost,
   title: 'Reflex: guard host',
@@ -372,25 +457,15 @@ const guardHostSkill: SkillDefinition<{ targetId?: number; durationMs?: number }
     const targetId = params?.targetId;
     const target = targetId != null ? bot.entities?.[targetId] : null;
     if (!target) return { ok: false, reason: 'attacker_gone' };
-    const pvp = watchPvp(ctx.bot);
     const durationMs = params?.durationMs ?? 1200;
-    try {
-      if (pvp) {
-        // pvp.attack starts a looping attacker in the plugin; do not await it,
-        // the bounded duration and the explicit stop below are authoritative.
-        void Promise.resolve()
-          .then(() => pvp.attack(target))
-          .catch(() => undefined);
-      } else {
-        await tracked(ctx, 'reflex-attack', bot.attack(target));
-      }
-      await sleepAbortable(durationMs, signal);
-      return { ok: true, data: { targeted: targetId, durationMs } };
-    } finally {
-      stopPvp(ctx.bot);
-    }
+    const { usedNvn } = await runBoundedReflexCombat(ctx, target, durationMs, signal);
+    return {
+      ok: true,
+      data: { targeted: targetId, durationMs, ...(usedNvn ? { controller: 'nvn_policy' } : {}) },
+    };
   },
   cancel(ctx): void {
+    clearNvnCombatControls(ctx.bot);
     stopPvp(ctx.bot);
   },
 };
@@ -441,23 +516,15 @@ const selfDefenseSkill: SkillDefinition<{ targetId?: number; durationMs?: number
     // The action re-selects within 6 blocks; the trigger only required 4.
     const target = nearestHostile(ctx.bot, 6) ?? (params?.targetId != null ? bot.entities?.[params.targetId] : null);
     if (!target) return { ok: false, reason: 'no_hostile' };
-    const pvp = watchPvp(ctx.bot);
     const durationMs = params?.durationMs ?? 1200;
-    try {
-      if (pvp) {
-        void Promise.resolve()
-          .then(() => pvp.attack(target))
-          .catch(() => undefined);
-      } else {
-        await tracked(ctx, 'reflex-attack', bot.attack(target));
-      }
-      await sleepAbortable(durationMs, signal);
-      return { ok: true, data: { targeted: target.id, durationMs } };
-    } finally {
-      stopPvp(ctx.bot);
-    }
+    const { usedNvn } = await runBoundedReflexCombat(ctx, target, durationMs, signal);
+    return {
+      ok: true,
+      data: { targeted: target.id, durationMs, ...(usedNvn ? { controller: 'nvn_policy' } : {}) },
+    };
   },
   cancel(ctx): void {
+    clearNvnCombatControls(ctx.bot);
     stopPvp(ctx.bot);
   },
 };

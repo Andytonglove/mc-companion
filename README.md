@@ -80,8 +80,10 @@ BC/PPO/MAPPO/league，见下文）。
   - Equip-Kite-v1（Phase 3B）：721 维自身装备与冷却观测 + 无盾硬屏蔽 + 后撤解锁与风筝，
     400 局全装备套件 97.25%（无盾铁剑/空手/无盾打僵+骷 四项 100% 全胜）
   - CTDE-Tactical-v1（Phase 1 & 2）：独立双 Actor 角色自涌现 + 统一 Bridge 零样本 Mob/混编 400 局 93.5%
+  - Phase 4 产品层回接（executor/ 伴游战斗模块）：nvnPolicyCombat.ts 持久化推理客户端 + 721 维野外观测与
+    主人 isAlly 协同 + 1 格地形跨障辅助 + attack_mob / guardHost / selfDefense 无缝接管与断线自动回退
   - 交互式 1.21.6 本地旁观斗兽场（tools/nvn-live-arena.mjs + scripts/nvn_live_policy_server.py）
-未完成（Phase 4）：产品层回接（executor/ 伴游战斗模块集成、野外地形/物品栏/吃食物协同）与真实 1.21.6 专服验收
+未完成：真实 1.21.6 正式专服的 EULA/启动与真人主人端到端验收（需用户确认后才执行）
 ```
 
 ## 最新状态（2026-11-27）
@@ -270,14 +272,29 @@ v1 1v2 B12（577 obs）
 ### 验证
 
 ```text
+Executor Node/TS：427/427 passed（含 6 条 Phase 4 NvN 战斗接入、断线回退与配置回归测试）
+跨语言推理 E2E：Node NvnPolicyClient <-> Python nvn_live_policy_server.py 双冻结权重（721-d & 717-d）实测通过
 RL Python：test_nvn_p0_fixes.py 12/12 passed（覆盖 ego 不变性、BPTT、EMA-PFSP、潜角色、721 维自身装备与无盾屏蔽）
 JS 规则测试：tools/nvn-rules.test.mjs 19/19 passed（覆盖 1v1..4v4 全员 learner 与人怪混编）
 冻结资产校验：artifacts/nvn-shared-role-v1 与 artifacts/nvn-equip-kite-v1 SHA256SUMS 全部通过
 ```
 
-### 仍缺（Phase 4）
+### Phase 4 伴游实战启用方式（零侵入、断线自动降级）
 
-- 产品层回接：将单权重推理服务接入 `executor/` 伴游主链路，补齐野外复杂地形寻路切换、物品栏切装/吃食物协同；
+默认未设置 `MC_NVN_POLICY_PORT` 时保持原有 `mineflayer-pvp` 行为；启用单权重 NvN 实战战斗只需两步：
+
+```bash
+# 1) 启动单权重实时推理服务（默认加载 artifacts/nvn-equip-kite-v1/policy.pt，监听 127.0.0.1:8940）
+node tools/start-nvn-policy.mjs
+
+# 2) 启动 executor 时传入 MC_NVN_POLICY_PORT=8940（可选 MC_NVN_POLICY_TIMEOUT_MS=150、MC_NVN_CHASE_GUARD=true）
+MC_NVN_POLICY_PORT=8940 node tools/start-executor.mjs
+```
+
+> 当 `attack_mob`、护主反射 `guardHost` 或自卫反射 `selfDefense` 触发时，将自动调用 NvN 单权重模型实时推理（主人编码为 `isAlly=true`，自动探测周围 4 向地形与 1 格跨障、副手有盾自动装备）；若推理服务不可达或超时，将在毫秒级自动降级回 `mineflayer-pvp`，绝不卡死伴游调度器。
+
+### 仍缺
+
 - 真实 1.21.6 专服的 EULA/启动与真人主人闭环验收（需用户确认后才执行）。
 
 ## 目录

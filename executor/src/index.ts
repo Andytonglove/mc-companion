@@ -38,6 +38,7 @@ import { Telemetry } from './core/telemetry.js';
 import type { CurrentTaskSnapshot, SkillContext, SkillDefinition } from './core/types.js';
 import { REFLEX_SKILLS_BY_ID, ReflexEngine } from './reflex/modes.js';
 import { createPlannerBridge } from './bridge/plannerBridge.js';
+import { NvnPolicyClient } from './rl/nvnPolicyCombat.js';
 import { getSkill, SKILLS } from './skills/registry.js';
 
 type LogLevel = ExecutorConfig['logLevel'];
@@ -216,6 +217,15 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
   // The registry lookup is authoritative for the public thirteen and the RL
   // skill; the internal reflex skills are appended so reflex tasks can take
   // body ownership. Passing plain `getSkill` alone would reject them.
+  const nvnCombat = config.nvnPolicy ? new NvnPolicyClient(config.nvnPolicy) : null;
+  if (config.nvnPolicy) {
+    log('nvn policy combat enabled', {
+      host: config.nvnPolicy.host,
+      port: config.nvnPolicy.port,
+      timeoutMs: config.nvnPolicy.timeoutMs,
+      chaseGuard: config.nvnPolicy.chaseGuard,
+    });
+  }
   const skillLookup = (id: string): SkillDefinition<any> | undefined => getSkill(id) ?? REFLEX_SKILLS_BY_ID.get(id);
   scheduler = new TaskScheduler({
     bot,
@@ -227,6 +237,7 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     cleanupMs: 200,
     idleCheck: () => pluginsIdle(bot),
     skillLookup,
+    nvnCombat,
   });
 
   const planLedger = new PlanLedger();
@@ -411,6 +422,11 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
       scheduler.cancel({ reason: `shutdown:${signal}` });
     } catch (err) {
       warn('scheduler cancel failed', { error: err instanceof Error ? err.message : String(err) });
+    }
+    try {
+      nvnCombat?.close();
+    } catch {
+      // ignore
     }
     try {
       bot.quit(signal);

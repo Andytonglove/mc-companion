@@ -17,6 +17,13 @@ import {
 } from './params.js';
 import { AbortError, ensureNotAborted, sleepAbortable, tracked } from './abortable.js';
 import { canCraftWoodenGear, ensureWoodenGear } from './newgear.js';
+import {
+  applyNvnCombatAction,
+  buildLiveNvnPayload,
+  clearNvnCombatControls,
+  createNvnCombatBodyState,
+  equipOffhandShieldIfAvailable,
+} from '../rl/nvnPolicyCombat.js';
 
 export interface AttackMobParams {
   target: string;
@@ -368,6 +375,19 @@ export const attackMobSkill: SkillDefinition<AttackMobParams> = {
     let attacked = false;
     let reason: string | undefined;
 
+    const nvnClient = ctx.nvnCombat ?? null;
+    const nvnState = createNvnCombatBodyState();
+    const botKey = String(bot.username ?? 'Companion');
+    let nvnHealthy = false;
+    let usedNvn = false;
+    if (nvnClient) {
+      await equipOffhandShieldIfAvailable(bot);
+      nvnHealthy = await nvnClient.reset([botKey]);
+      if (!nvnHealthy) {
+        ctx.log('nvn combat policy unavailable on reset; falling back to mineflayer-pvp');
+      }
+    }
+
     try {
       while (killed.length < bound.count && Date.now() < totalDeadline) {
         if (signal.aborted) break;
@@ -381,6 +401,101 @@ export const attackMobSkill: SkillDefinition<AttackMobParams> = {
           break;
         }
         attempted.add(candidate.id);
+
+        let fallbackToPvp = !nvnHealthy || !nvnClient;
+        if (nvnHealthy && nvnClient) {
+          const attackedIds = new Set<number>();
+          const creditedIds = new Set<number>(killed.map((k) => k.id));
+          let candidateDead = false;
+          let candidateGone = false;
+          const onNvnDead = (entity: any): void => {
+            if (!entity || typeof entity.id !== 'number') return;
+            if (!attackedIds.has(entity.id) || creditedIds.has(entity.id)) return;
+            creditedIds.add(entity.id);
+            const name = typeof entity.name === 'string' ? stripNamespace(entity.name) : candidate.name;
+            killed.push({ id: entity.id, name });
+            if (entity.id === candidate.id) candidateDead = true;
+          };
+          bot.on('entityDead', onNvnDead);
+          const targetDeadline = Math.min(totalDeadline, Date.now() + 30000);
+          try {
+            while (!candidateDead && killed.length < bound.count && Date.now() < targetDeadline && Date.now() < totalDeadline) {
+              if (signal.aborted) break;
+              if (!bot.entities?.[candidate.id]) {
+                candidateGone = true;
+                break;
+              }
+              if (typeof bot.health === 'number' && bot.health <= 8) {
+                reason = 'low_health';
+                break;
+              }
+              const targetPosition = candidate.entity?.position;
+              if (targetPosition && distance3(targetPosition, anchor) > bound.radius + 0.5) {
+                reason = 'target_out_of_range';
+                break;
+              }
+              const selfPosition = bot.entity?.position;
+              if (selfPosition && distance3(selfPosition, anchor) > bound.radius + 4) {
+                reason = 'bot_out_of_bounds';
+                break;
+              }
+              const remainingRatio = Math.max(0, (targetDeadline - Date.now()) / 30000);
+              const built = buildLiveNvnPayload(bot, {
+                hostPlayer: ctx.hostPlayer,
+                allowedHostiles: allowed,
+                anchor,
+                radius: bound.radius,
+                state: nvnState,
+                priorityTargetId: candidate.id,
+                remainingRatio,
+              });
+              const res = await nvnClient.act(botKey, built.payload);
+              if (!res) {
+                nvnHealthy = false;
+                fallbackToPvp = true;
+                ctx.log('nvn combat policy error during fight; falling back to mineflayer-pvp');
+                break;
+              }
+              usedNvn = true;
+              const outcome = await applyNvnCombatAction(bot, res.action, built, nvnState, {
+                onBeforeAttack: (id) => {
+                  attacked = true;
+                  attackedIds.add(id);
+                },
+              });
+              if (outcome.attackedEntityId != null) {
+                attacked = true;
+                attackedIds.add(outcome.attackedEntityId);
+              }
+              if (candidateDead || killed.length >= bound.count) break;
+              try {
+                await sleepAbortable(100, signal);
+              } catch {
+                break;
+              }
+            }
+          } finally {
+            bot.removeListener('entityDead', onNvnDead);
+            clearNvnCombatControls(bot, nvnState);
+          }
+          if (!fallbackToPvp) {
+            if (candidateDead || killed.length >= bound.count) continue;
+            if (candidateGone) {
+              effectState = 'unknown';
+              reason = reason ?? 'target_lost';
+              continue;
+            }
+            if (reason === 'low_health' || signal.aborted) break;
+            reason = reason ?? 'target_timeout';
+            continue;
+          }
+          // If NvN dropped mid-fight and the candidate is still alive, seamlessly finish with mineflayer-pvp.
+          if (signal.aborted || reason === 'low_health' || !bot.entities?.[candidate.id]) {
+            if (reason === 'low_health' || signal.aborted) break;
+            continue;
+          }
+        }
+
         let dead = false;
         let gone = false;
         const onDead = (entity: any): void => {
@@ -440,18 +555,20 @@ export const attackMobSkill: SkillDefinition<AttackMobParams> = {
         reason = reason ?? 'target_timeout';
       }
     } finally {
+      clearNvnCombatControls(bot, nvnState);
       await stopPvp(ctx, bot, bot.pvp?.target ?? null);
     }
 
     if (signal.aborted) throw new AbortError('combat aborted');
 
-    const data = {
+    const data: Record<string, unknown> = {
       kind: 'combat',
       target: bound.target,
       requestedCount: bound.count,
       killed,
       weapon: weaponHit.name,
       effectState,
+      ...(usedNvn ? { controller: 'nvn_policy' } : {}),
     };
     const ok = killed.length >= bound.count;
     if (ok) {
@@ -474,6 +591,7 @@ export const attackMobSkill: SkillDefinition<AttackMobParams> = {
   },
   async cancel(ctx: SkillContext, _params: AttackMobParams, reason: string) {
     const bot: any = ctx.bot;
+    clearNvnCombatControls(bot);
     try {
       const stop = bot.pvp?.stop;
       if (typeof stop === 'function') {
