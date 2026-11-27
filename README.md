@@ -75,16 +75,62 @@ BC/PPO/MAPPO/league，见下文）。
 
 ```text
 已完成：
-  - CTDE-Tactical-v1：独立双 Actor + 角色自涌现 + 4 路并行 EMA-PFSP/双门控 League
-    + ego-centric 无侧偏 + 公平铁甲 96% + held-out aggressive 74% / focus 100%
-  - 统一 NvN Bridge 接入 Mob：2v2/2v3 双 Learner 零样本 Mob & Player+Mob 400 局 93.5%（0 平局）
-  - B1：历史交付基线（v2 base + A2 adapter），单 learner 零样本 mob / player+mob 84%–98%
-未完成：3v3/4v4 全员多 learner 泛化、creeper/混编专项微调、产品层回接与真实专服验收
+  - Shared-Role-v1（Phase 3A）：单权重动态潜角色（num_roles=2）通吃 2v2/3v3/4v4，
+    400 局规模套件 94.50%（纯 PvP 95.71%，3v3_standard 与 4v4_fair_iron 双 100%），零样本 2v3 人怪 88%
+  - Equip-Kite-v1（Phase 3B）：721 维自身装备与冷却观测 + 无盾硬屏蔽 + 后撤解锁与风筝，
+    400 局全装备套件 97.25%（无盾铁剑/空手/无盾打僵+骷 四项 100% 全胜）
+  - CTDE-Tactical-v1（Phase 1 & 2）：独立双 Actor 角色自涌现 + 统一 Bridge 零样本 Mob/混编 400 局 93.5%
+  - 交互式 1.21.6 本地旁观斗兽场（tools/nvn-live-arena.mjs + scripts/nvn_live_policy_server.py）
+未完成（Phase 4）：产品层回接（executor/ 伴游战斗模块集成、野外地形/物品栏/吃食物协同）与真实 1.21.6 专服验收
 ```
 
-## 最新状态（2026-11-26）
+## 最新状态（2026-11-27）
 
-### 当前最佳独立多智能体 NvN 模型：CTDE-Tactical-v1（角色自涌现）
+### 当前最佳通用单权重 NvN 模型：Phase 3 冻结资产
+
+Phase 3 提供两套互补的**单权重动态潜角色**正式冻结资产（1 份 ~1.1MB 权重直接部署任意 `A1..A4` 槽位，零槽位硬编码）：
+
+1. **`Shared-Role-v1`（带盾团战与多规模冠军）**：
+   - 冻结目录：[artifacts/nvn-shared-role-v1/](artifacts/nvn-shared-role-v1/)（含 `policy.pt`、`SHA256SUMS`、800 局 50-seed 评估摘要）
+   - 架构：`RecurrentEntityPointerPolicy`（717-d `obs_v2`、`ego_centric=True`、`num_roles=2`，动态角色分布 `[0.493, 0.507]`）+ 变长 `EntityValueNet` Critic，在 4 路集群上混合 `2v2/3v3/4v4` 训练 20,480 env-steps。
+2. **`Equip-Kite-v1`（721 维自身装备感知 + 无盾/空手/打怪冠军）**：
+   - 冻结目录：[artifacts/nvn-equip-kite-v1/](artifacts/nvn-equip-kite-v1/)（含 `policy.pt`、`SHA256SUMS`、400 局全装备评估摘要）
+   - 架构：在 717-d 基础上追加 4 维自身状态 `selfEquip=[has_shield, weapon_tier, armor_tier, attack_cd]`（零初始化 `self_equip_proj` 平滑热启动）+ 无盾时硬屏蔽举盾动作 + `--unlock-back` 解除 BC 后撤锁死 + 无盾冷却风筝 shaping。
+
+#### 1) `Shared-Role-v1` 规模套件（8 × 50 种子 = 400 局，全员多 Learner，全 `--random-sides`，0/400 平局）
+
+| 场景（50 独立种子，全员 learner） | 双权重 `CTDE-Tactical-v1` (`a1+a2`) | **单权重 `Shared-Role-v1`** | 均伤（输出 / 承伤） |
+|---|---:|---:|---:|
+| `2v2_standard_full`（1300000） | 48/50（96.0%） | **49/50（98.0%）** | 39.50 / 23.66 |
+| `3v3_standard_full`（1301000） | 46/50（92.0%） | **50/50（100.0%）** | 59.82 / 37.20 |
+| `4v4_standard_full`（1302000） | 48/50（96.0%） | **49/50（98.0%）** | 78.90 / 48.00 |
+| `2v2_aggressive_heldout_full`（1306000） | 42/50（84.0%） | **45/50（90.0%）** | 38.64 / 30.70 |
+| `3v3_aggressive_heldout_full`（1303000） | 40/50（80.0%） | **43/50（86.0%）** | 57.88 / 47.06 |
+| `2v2_fair_iron_full`（1307000） | 48/50（96.0%） | **49/50（98.0%）** | 39.35 / 26.01 |
+| `4v4_fair_iron_full`（1304000） | 49/50（98.0%） | **50/50（100.0%）** | 79.69 / 48.99 |
+| `3v3_player_2mob_full`（1305000，零样本） | **48/50（96.0%）** | 43/50（86.0%） | 56.66 / 20.24 |
+| **纯 PvP 7 套件合计（350 局）** | 321/350（91.71%） | **335/350（95.71%）** | **+4.00pp** |
+| **全部 8 套件合计（400 局）** | 369/400（92.25%） | **378/400（94.50%）** | **+2.25pp** |
+
+> 零样本少打多摸底（400 局）：`1v1_aggressive` **100%**、`1v1_standard` **88%**、`2v3_player_2mob` **88%**、`2v3_standard` **60%**、`1v2_mobs` **58%**（详见 [Phase 3 完整报告与复现手册](docs/NVN_PHASE3_SHARED_ROLE_AND_EQUIP_REPORT_2026-11-27.md)）。
+
+#### 2) `Equip-Kite-v1` 全装备套件（8 × 50 种子 = 400 局，全员多 Learner，全 `--random-sides`，0/400 平局）
+
+| 场景（50 独立种子） | 装备 | W / L / D | 胜率 | 步数 | 均伤（输出 / 承伤） |
+|---|---|---:|---:|---:|---:|
+| `1v1_sword_noshield`（1500000） | 铁剑无盾 | 47 / 3 / 0 | **94.0%** | 20.3 | 18.90 / 14.58 |
+| `2v2_sword_noshield`（1501000） | 铁剑无盾 | 50 / 0 / 0 | **100.0%** | 30.5 | 39.92 / 29.56 |
+| `2v2_iron_noshield`（1502000） | 铁甲无盾 | 49 / 1 / 0 | **98.0%** | 53.7 | 40.00 / 27.78 |
+| `2v2_bare_noshield`（1503000） | 空手无盾 | 50 / 0 / 0 | **100.0%** | 161.9 | 39.47 / 28.69 |
+| `1v1_bare_noshield`（1504000） | 空手无盾 | 50 / 0 / 0 | **100.0%** | 122.7 | 19.51 / 13.48 |
+| `2v2_sword_vs_2mob`（1507000） | 无盾铁剑 vs 僵+骷 | 50 / 0 / 0 | **100.0%** | 42.4 | 40.00 / **9.44** |
+| `2v2_default_shielded`（1505000） | 铁剑 + 盾 | 47 / 3 / 0 | **94.0%** | 30.6 | 39.78 / 26.82 |
+| `3v3_default_shielded`（1506000） | 铁剑 + 盾 | 46 / 4 / 0 | **92.0%** | 33.6 | 59.36 / 44.10 |
+| **全部 8 套件合计（400 局）** | **全装备混合** | **389 / 11 / 0** | **97.25%** | — | — |
+
+完整架构细节、消融对比、训练/评测命令及本地 1.21.6 旁观斗兽场实测指南见 [docs/NVN_PHASE3_SHARED_ROLE_AND_EQUIP_REPORT_2026-11-27.md](docs/NVN_PHASE3_SHARED_ROLE_AND_EQUIP_REPORT_2026-11-27.md)。
+
+### Phase 1 & 2 独立双 Actor 里程碑：CTDE-Tactical-v1（角色自涌现）
 
 ```text
 权重：rl/runs/nvn-ego/ctde-tactical-20k/best/{a1,a2}.pt
@@ -202,7 +248,9 @@ v1 1v2 B12（577 obs）
 
 配套记录：
 
+- [NVN_PHASE3_SHARED_ROLE_AND_EQUIP_REPORT_2026-11-27.md](docs/NVN_PHASE3_SHARED_ROLE_AND_EQUIP_REPORT_2026-11-27.md)：Phase 3 单权重动态潜角色（2v2–4v4）、721 维自身装备感知/无盾风筝与完整复现手册
 - [NVN_CTDE_TACTICAL_BREAKTHROUGH_2026-11-26.md](docs/NVN_CTDE_TACTICAL_BREAKTHROUGH_2026-11-26.md)：P0 根因修复、4 路并行 CTDE/League 突破与角色自涌现复现
+- [PROJECT_RETROSPECTIVE_2026-11-26.md](docs/PROJECT_RETROSPECTIVE_2026-11-26.md)：Phase 1–2 阶段复盘
 - [NVN_MOB_TRANSFER_2026-11-21.md](docs/NVN_MOB_TRANSFER_2026-11-21.md)：mob / player+mob 零样本
 - [NVN_GEAR_MATRIX_2026-11-21.md](docs/NVN_GEAR_MATRIX_2026-11-21.md)：旧不对称装备矩阵筛查
 - [NVN_MARL_LEAGUE_ANALYSIS_2026-11-22.md](docs/NVN_MARL_LEAGUE_ANALYSIS_2026-11-22.md)：早期 MARL / league 诊断历史
@@ -222,15 +270,15 @@ v1 1v2 B12（577 obs）
 ### 验证
 
 ```text
-RL Python：166 passed（含 10 条 P0/MARL/混编回归测试）
-JS 规则与 RCON 测试：35 passed（nvn-rules 18 + rcon 4 + action-bins/combat-rules/nbot-rules 13）
+RL Python：test_nvn_p0_fixes.py 12/12 passed（覆盖 ego 不变性、BPTT、EMA-PFSP、潜角色、721 维自身装备与无盾屏蔽）
+JS 规则测试：tools/nvn-rules.test.mjs 19/19 passed（覆盖 1v1..4v4 全员 learner 与人怪混编）
+冻结资产校验：artifacts/nvn-shared-role-v1 与 artifacts/nvn-equip-kite-v1 SHA256SUMS 全部通过
 ```
 
-### 仍缺
+### 仍缺（Phase 4）
 
-- 3v3/4v4 全员多 learner 泛化（扩展到 3/4 个独立或共享条件化策略）；
-- creeper / 2v3 混编专项微调与真实客户端验收；
-- 产品层回接与真实 1.21.6 专服的 EULA/启动与真人主人闭环验收（需用户确认后才执行）。
+- 产品层回接：将单权重推理服务接入 `executor/` 伴游主链路，补齐野外复杂地形寻路切换、物品栏切装/吃食物协同；
+- 真实 1.21.6 专服的 EULA/启动与真人主人闭环验收（需用户确认后才执行）。
 
 ## 目录
 
