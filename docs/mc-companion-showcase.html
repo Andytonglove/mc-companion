@@ -1,0 +1,1784 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>mc-companion — 交互式视觉演说与 RL 深度图解</title>
+  <style>
+    :root {
+      --background: #0b0f17;
+      --card: #121826;
+      --border: #243044;
+      --foreground: #e6edf7;
+      --muted-foreground: #94a3b8;
+      --primary: #3b82f6;
+      --primary-foreground: #ffffff;
+      --secondary: #1e293b;
+      --secondary-foreground: #cbd5e1;
+      --code-foreground: #dbeafe;
+      --success: #22c55e;
+      --warning: #f59e0b;
+      --error: #ef4444;
+      --chart-1: #3b82f6;
+      --chart-2: #10b981;
+      --chart-3: #f59e0b;
+      --chart-4: #a855f7;
+    }
+    html.light {
+      --background: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --foreground: #0f172a;
+      --muted-foreground: #475569;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --secondary: #f1f5f9;
+      --secondary-foreground: #334155;
+      --code-foreground: #1e293b;
+      --success: #16a34a;
+      --warning: #d97706;
+      --error: #dc2626;
+      --chart-1: #2563eb;
+      --chart-2: #059669;
+      --chart-3: #d97706;
+      --chart-4: #7c3aed;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      font-size: 14px; line-height: 1.5; background: var(--background); color: var(--foreground); margin: 0; padding: 0;
+    }
+    button, input { font: inherit; color: inherit; }
+    button { cursor: pointer; background: transparent; border: none; }
+    a { color: inherit; text-decoration: none; }
+    code, pre, kbd, .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    h1, h2, h3, p, pre, ul { margin: 0; }
+
+    .relative { position: relative; } .absolute { position: absolute; } .inset-0 { inset: 0; }
+    .sticky { position: sticky; } .top-0 { top: 0; } .z-40 { z-index: 40; }
+    .block { display: block; } .inline-block { display: inline-block; } .hidden { display: none; }
+    .flex { display: flex; } .inline-flex { display: inline-flex; } .grid { display: grid; }
+    .flex-col { flex-direction: column; } .flex-wrap { flex-wrap: wrap; } .flex-1 { flex: 1 1 0%; }
+    .shrink-0 { flex-shrink: 0; } .min-w-0 { min-width: 0; }
+    .items-start { align-items: flex-start; } .items-center { align-items: center; } .items-end { align-items: flex-end; } .items-stretch { align-items: stretch; }
+    .justify-between { justify-content: space-between; } .justify-center { justify-content: center; }
+    .grid-cols-1 { grid-template-columns: repeat(1, minmax(0, 1fr)); }
+    .grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .grid-cols-12 { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+    .col-span-4 { grid-column: span 4 / span 4; } .col-span-8 { grid-column: span 8 / span 8; }
+
+    .gap-1 { gap: 4px; } .gap-1\.5 { gap: 6px; } .gap-2 { gap: 8px; } .gap-2\.5 { gap: 10px; }
+    .gap-3 { gap: 12px; } .gap-4 { gap: 16px; } .gap-5 { gap: 20px; }
+    .space-y-1 > * + * { margin-top: 4px; } .space-y-1\.5 > * + * { margin-top: 6px; }
+    .space-y-2 > * + * { margin-top: 8px; } .space-y-2\.5 > * + * { margin-top: 10px; }
+    .space-y-3 > * + * { margin-top: 12px; } .space-y-4 > * + * { margin-top: 16px; }
+    .space-y-5 > * + * { margin-top: 20px; } .space-y-8 > * + * { margin-top: 32px; }
+
+    .max-w-7xl { max-width: 80rem; } .mx-auto { margin-left: auto; margin-right: auto; }
+    .m-0 { margin: 0; } .mt-0\.5 { margin-top: 2px; } .mt-1\.5 { margin-top: 6px; }
+    .p-0 { padding: 0; } .p-0\.5 { padding: 2px; } .p-2 { padding: 8px; } .p-2\.5 { padding: 10px; }
+    .p-3 { padding: 12px; } .p-3\.5 { padding: 14px; } .p-4 { padding: 16px; } .p-6 { padding: 24px; }
+    .px-1\.5 { padding-left: 6px; padding-right: 6px; } .px-2 { padding-left: 8px; padding-right: 8px; }
+    .px-2\.5 { padding-left: 10px; padding-right: 10px; } .px-3 { padding-left: 12px; padding-right: 12px; }
+    .px-4 { padding-left: 16px; padding-right: 16px; }
+    .py-0\.5 { padding-top: 2px; padding-bottom: 2px; } .py-1 { padding-top: 4px; padding-bottom: 4px; }
+    .py-1\.5 { padding-top: 6px; padding-bottom: 6px; } .py-2\.5 { padding-top: 10px; padding-bottom: 10px; }
+    .py-3 { padding-top: 12px; padding-bottom: 12px; } .py-6 { padding-top: 24px; padding-bottom: 24px; }
+    .pt-1 { padding-top: 4px; }
+
+    .w-full { width: 100%; } .w-8 { width: 32px; } .w-2\.5 { width: 10px; } .w-24 { width: 96px; }
+    .h-full { height: 100%; } .h-2 { height: 8px; } .h-2\.5 { height: 10px; } .h-4 { height: 16px; }
+    .h-8 { height: 32px; } .h-14 { height: 56px; }
+
+    .text-\[10px\] { font-size: 10px; } .text-xs { font-size: 12px; } .text-sm { font-size: 14px; } .text-base { font-size: 16px; }
+    .text-xl { font-size: 20px; } .text-2xl { font-size: 24px; }
+    .font-medium { font-weight: 500; } .font-semibold { font-weight: 600; } .font-bold { font-weight: 700; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    .uppercase { text-transform: uppercase; } .tracking-tight { letter-spacing: -0.02em; } .tracking-wider { letter-spacing: 0.05em; }
+    .leading-tight { line-height: 1.25; } .text-left { text-align: left; } .text-center { text-align: center; }
+    .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .bg-\[var\(--background\)\] { background-color: var(--background); }
+    .bg-\[var\(--background\)\]\/95 { background-color: color-mix(in srgb, var(--background) 95%, transparent); }
+    .bg-\[var\(--card\)\] { background-color: var(--card); }
+    .bg-\[var\(--card\)\]\/70 { background-color: color-mix(in srgb, var(--card) 70%, transparent); }
+    .bg-\[var\(--primary\)\] { background-color: var(--primary); }
+    .bg-\[var\(--secondary\)\] { background-color: var(--secondary); }
+    .bg-\[var\(--success\)\] { background-color: var(--success); }
+    .text-\[var\(--foreground\)\] { color: var(--foreground); }
+    .text-\[var\(--muted-foreground\)\] { color: var(--muted-foreground); }
+    .text-\[var\(--primary-foreground\)\] { color: var(--primary-foreground); }
+    .text-\[var\(--secondary-foreground\)\] { color: var(--secondary-foreground); }
+    .text-\[var\(--code-foreground\)\] { color: var(--code-foreground); }
+    .accent-\[var\(--primary\)\] { accent-color: var(--primary); }
+
+    .border { border: 1px solid var(--border); } .border-b { border-bottom: 1px solid var(--border); }
+    .border-\[var\(--border\)\] { border-color: var(--border); }
+    .border-\[var\(--primary\)\] { border-color: var(--primary); }
+    .rounded { border-radius: 6px; } .rounded-md { border-radius: 6px; }
+    .rounded-lg { border-radius: 8px; } .rounded-xl { border-radius: 12px; } .rounded-2xl { border-radius: 16px; }
+    .rounded-full { border-radius: 9999px; }
+
+    .overflow-hidden { overflow: hidden; } .overflow-x-auto { overflow-x: auto; }
+    .opacity-60 { opacity: 0.6; } .opacity-90 { opacity: 0.9; } .backdrop-blur { backdrop-filter: blur(10px); }
+    .transition { transition: all 0.16s ease; } .cursor-pointer { cursor: pointer; }
+    .hover\:border-\[var\(--primary\)\]:hover { border-color: var(--primary); }
+
+    @media (min-width: 640px) {
+      .sm\:px-6 { padding-left: 24px; padding-right: 24px; }
+      .sm\:text-3xl { font-size: 30px; }
+      .sm\:grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .sm\:grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .sm\:grid-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    @media (min-width: 768px) {
+      .md\:grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .md\:grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (min-width: 1024px) {
+      .lg\:grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .lg\:grid-cols-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+      .lg\:grid-cols-12 { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+      .lg\:col-span-5 { grid-column: span 5 / span 5; }
+      .lg\:col-span-6 { grid-column: span 6 / span 6; }
+      .lg\:col-span-7 { grid-column: span 7 / span 7; }
+    }
+    @media (min-width: 1280px) {
+      .xl\:flex { display: flex; }
+    }
+  </style>
+  <style>
+    html { scroll-behavior: smooth; }
+    .tab-active {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+    .nav-pill-active {
+      background: var(--primary);
+      color: var(--primary-foreground);
+    }
+    .bar-fill { transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1); }
+    .section-card { scroll-margin-top: 66px; }
+    .code-scroll::-webkit-scrollbar { height: 6px; width: 6px; }
+    .code-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
+
+    /* Interactive SVG Node & Animated Flow */
+    .svg-node { cursor: pointer; transition: opacity 0.22s ease, filter 0.22s ease; }
+    .svg-node:hover rect.box { stroke: var(--primary); stroke-width: 2.3; }
+    .svg-node.is-active rect.box {
+      stroke: var(--primary);
+      stroke-width: 2.8;
+      filter: drop-shadow(0 0 8px color-mix(in srgb, var(--primary) 45%, transparent));
+    }
+    .svg-node.is-alert rect.box {
+      stroke: var(--error);
+      stroke-width: 2.8;
+      filter: drop-shadow(0 0 8px color-mix(in srgb, var(--error) 50%, transparent));
+    }
+    .svg-node.is-dim { opacity: 0.26; }
+
+    .wire { fill: none; stroke: var(--muted-foreground); stroke-width: 1.7; opacity: 0.45; transition: stroke 0.2s, opacity 0.2s, stroke-width 0.2s; }
+    .wire-hot { stroke: var(--primary); stroke-width: 2.8; opacity: 1; }
+    .wire-err { stroke: var(--error); stroke-width: 2.8; opacity: 1; }
+    .wire-ok { stroke: var(--success); stroke-width: 2.6; opacity: 1; }
+    .wire-dim { opacity: 0.14; }
+    .wire-flow { stroke-dasharray: 7 6; animation: dashFlow 1.1s linear infinite; }
+    .paused .wire-flow { animation-play-state: paused; }
+    @keyframes dashFlow { to { stroke-dashoffset: -26; } }
+
+    @keyframes pulseRing {
+      0% { r: 6; opacity: 0.9; }
+      100% { r: 22; opacity: 0; }
+    }
+    .packet-ring { animation: pulseRing 1.1s ease-out infinite; }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+
+  <!-- Sticky Presentation Bar -->
+  <header class="sticky top-0 z-40 border-b border-[var(--border)] bg-[var(--background)]/95 backdrop-blur">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <span class="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-bold text-sm shrink-0">MC</span>
+        <div class="min-w-0">
+          <div class="font-bold text-sm truncate">mc-companion</div>
+          <div class="text-xs text-[var(--muted-foreground)] truncate">MC 1.21.6 陪玩架构 × NvN MARL 图解</div>
+        </div>
+      </div>
+
+      <nav class="hidden xl:flex items-center gap-1 text-xs">
+        <a href="#s-hero" class="nav-link px-2.5 py-1.5 rounded-md transition">总览</a>
+        <a href="#s-sys" class="nav-link px-2.5 py-1.5 rounded-md transition">整体架构</a>
+        <a href="#s-ctde" class="nav-link px-2.5 py-1.5 rounded-md transition">为何CTDE</a>
+        <a href="#s-marl" class="nav-link px-2.5 py-1.5 rounded-md transition">MARL积木</a>
+        <a href="#s-emerge" class="nav-link px-2.5 py-1.5 rounded-md transition">角色涌现</a>
+        <a href="#s-net" class="nav-link px-2.5 py-1.5 rounded-md transition">网络结构图</a>
+        <a href="#s-pitfalls" class="nav-link px-2.5 py-1.5 rounded-md transition">踩坑与破局</a>
+        <a href="#s-bench" class="nav-link px-2.5 py-1.5 rounded-md transition">基准与沙盘</a>
+      </nav>
+
+      <div class="flex items-center gap-1.5 shrink-0 text-xs">
+        <button id="btn-theme-toggle" title="切换浅色/深色主题" class="px-2 py-1 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] transition">☀️ 浅色</button>
+        <button id="btn-prev" class="px-2 py-1 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] transition">←</button>
+        <span id="sec-pos" class="font-mono tabular-nums px-2 py-1 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)]">1/8</span>
+        <button id="btn-next" class="px-2 py-1 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] transition">→</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-8">
+
+    <!-- ===================================================================== -->
+    <!-- SLIDE 1: COMPACT VISUAL HERO                                          -->
+    <!-- ===================================================================== -->
+    <section id="s-hero" class="section-card">
+      <div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-6 space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex flex-wrap gap-2">
+            <span class="px-2.5 py-1 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold">Minecraft Java 1.21.6</span>
+            <span class="px-2.5 py-1 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)]">单权重 1.13 MB · 1v1–4v4 通用</span>
+            <span class="px-2.5 py-1 rounded-full border border-[var(--border)] text-[var(--muted-foreground)]">Phase 3 冻结 + Phase 4 伴游回接</span>
+          </div>
+          <span class="text-[var(--muted-foreground)]">键盘 <kbd class="px-1.5 py-0.5 rounded border border-[var(--border)] font-mono">←</kbd> <kbd class="px-1.5 py-0.5 rounded border border-[var(--border)] font-mono">→</kbd> 翻页</span>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+          <div class="lg:col-span-6 space-y-2.5">
+            <h1 class="text-2xl sm:text-3xl font-bold tracking-tight leading-tight">
+              工程可靠的中文 MC 陪玩 Bot ×<br/>角色自涌现的通用 NvN 强化学习
+            </h1>
+            <p class="text-sm text-[var(--muted-foreground)]">
+              LLM 管「想什么」，确定性技能与反射管「稳执行」，1.1 MB 单权重 MARL 管「多打多自主协同作战」。
+            </p>
+          </div>
+          <div class="lg:col-span-6 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 text-center">
+              <div class="text-2xl font-bold font-mono tabular-nums" style="color:var(--success)">97.25%</div>
+              <div class="text-xs text-[var(--muted-foreground)] mt-0.5">全装备 400 局</div>
+              <div class="text-xs font-mono mt-0.5">Equip-Kite-v1</div>
+            </div>
+            <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 text-center">
+              <div class="text-2xl font-bold font-mono tabular-nums" style="color:var(--chart-1)">95.71%</div>
+              <div class="text-xs text-[var(--muted-foreground)] mt-0.5">2v2–4v4 纯PvP</div>
+              <div class="text-xs font-mono mt-0.5">Shared-Role-v1</div>
+            </div>
+            <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 text-center">
+              <div class="text-2xl font-bold font-mono tabular-nums" style="color:var(--chart-2)">93.50%</div>
+              <div class="text-xs text-[var(--muted-foreground)] mt-0.5">零样本打怪混编</div>
+              <div class="text-xs font-mono mt-0.5">14 种原版 Mob</div>
+            </div>
+            <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 text-center">
+              <div class="text-2xl font-bold font-mono tabular-nums" style="color:var(--chart-3)">0 平局</div>
+              <div class="text-xs text-[var(--muted-foreground)] mt-0.5">1,200+ 随机侧</div>
+              <div class="text-xs font-mono mt-0.5">千局零断连</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- SLIDE 2: FULL SYSTEM ARCHITECTURE DIAGRAM + PLAYABLE E2E WALKTHROUGH  -->
+    <!-- ===================================================================== -->
+    <section id="s-sys" class="section-card space-y-3">
+      <div class="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <span class="text-xs font-mono uppercase tracking-wider" style="color:var(--primary)">01 / FULL SYSTEM ARCHITECTURE &amp; LIVE TRACE</span>
+          <h2 class="text-xl font-bold mt-0.5">项目整体架构：职责、边界与完整链路动画演示</h2>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <div class="inline-flex rounded-lg border border-[var(--border)] p-0.5 bg-[var(--card)]">
+            <button data-trace="escort" class="trace-case-btn tab-active px-2.5 py-1 rounded-md transition">案例① 采矿突发护主实战</button>
+            <button data-trace="fallback" class="trace-case-btn px-2.5 py-1 rounded-md text-[var(--muted-foreground)] transition">案例② 推理超时毫秒熔断</button>
+          </div>
+          <button id="btn-trace-play" class="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium transition">▶ 播放完整链路</button>
+          <button id="btn-trace-step" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] transition">单步 ⏭</button>
+        </div>
+      </div>
+
+      <div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
+        <!-- Step Progress Strip -->
+        <div id="trace-banner" class="rounded-xl border border-[var(--border)] bg-[var(--background)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex items-center gap-2 min-w-0">
+            <span id="trace-step-badge" class="font-mono font-bold px-2 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0">STEP 1/7</span>
+            <span id="trace-step-text" class="font-medium truncate">点击「▶ 播放完整链路」或点击下方架构图任意模块查看职责与安全边界</span>
+          </div>
+          <div id="trace-dots" class="flex items-center gap-1.5 shrink-0"></div>
+        </div>
+
+        <!-- Full Architecture Interactive SVG -->
+        <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-2 overflow-x-auto code-scroll">
+          <svg id="sys-svg" viewBox="0 0 1100 470" class="w-full block" style="min-width: 880px; height: auto;">
+            <defs>
+              <marker id="arr-m" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--muted-foreground)"></path>
+              </marker>
+              <marker id="arr-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--primary)"></path>
+              </marker>
+              <marker id="arr-e" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--error)"></path>
+              </marker>
+              <marker id="arr-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--success)"></path>
+              </marker>
+            </defs>
+
+            <!-- Boundary Zones -->
+            <rect x="12" y="12" width="1076" height="316" rx="14" fill="var(--card)" fill-opacity="0.35" stroke="var(--border)"></rect>
+            <text x="26" y="32" fill="var(--chart-1)" font-size="11" font-family="monospace" font-weight="700">正式陪玩运行域（本机 Loopback · 单 Bot 单主人）</text>
+
+            <!-- Red Isolation Wall -->
+            <line x1="16" y1="344" x2="1084" y2="344" stroke="var(--error)" stroke-width="2" stroke-dasharray="8 6"></line>
+            <rect x="378" y="332" width="344" height="24" rx="12" fill="var(--background)" stroke="var(--error)"></rect>
+            <text x="550" y="348" fill="var(--error)" font-size="11" font-family="monospace" font-weight="700" text-anchor="middle">严密物理隔离墙（不同世界 / 账号 / 端口 / 密码）</text>
+
+            <rect x="12" y="362" width="1076" height="96" rx="14" fill="var(--card)" fill-opacity="0.35" stroke="var(--chart-4)" stroke-dasharray="5 4"></rect>
+            <text x="26" y="382" fill="var(--chart-4)" font-size="11" font-family="monospace" font-weight="700">独立 RL 训练域（4 路分片集群 .server-rl2..5 · 仅导出冻结只读权重）</text>
+
+            <!-- WIRES -->
+            <g id="sys-wires">
+              <path id="w-user-plan" class="wire" d="M 150 96 L 208 96" marker-end="url(#arr-m)"></path>
+              <path id="w-plan-judge" class="wire" d="M 300 144 L 300 186" marker-end="url(#arr-m)"></path>
+              <path id="w-plan-schema" class="wire" d="M 392 96 L 444 96" marker-end="url(#arr-m)"></path>
+              <path id="w-schema-exec" class="wire" d="M 556 96 L 606 96" marker-end="url(#arr-m)"></path>
+              <path id="w-exec-mc" class="wire" d="M 852 104 L 916 104" marker-end="url(#arr-m)"></path>
+              <path id="w-mc-reflex" class="wire" d="M 916 154 L 852 154" marker-end="url(#arr-m)"></path>
+              <path id="w-exec-rl" class="wire" d="M 730 222 L 730 250" marker-end="url(#arr-m)"></path>
+              <path id="w-rl-exec" class="wire" d="M 760 250 L 760 222" marker-end="url(#arr-m)"></path>
+              <path id="w-train-freeze" class="wire" d="M 380 420 L 460 420" marker-end="url(#arr-m)"></path>
+              <path id="w-freeze-rl" class="wire" d="M 744 396 L 744 316" marker-end="url(#arr-ok)"></path>
+              <text x="754" y="330" fill="var(--success)" font-size="10" font-family="monospace">只读 SHA256 policy.pt</text>
+            </g>
+
+            <!-- PRODUCT LAYER NODES -->
+            <g class="svg-node" data-sys-id="user">
+              <rect class="box" x="26" y="54" width="124" height="84" rx="11" fill="var(--card)" stroke="var(--border)" stroke-width="1.6"></rect>
+              <text x="88" y="82" fill="var(--foreground)" font-size="13" font-weight="700" text-anchor="middle">真人主人</text>
+              <text x="88" y="102" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace" text-anchor="middle">自然语言目标</text>
+              <text x="88" y="122" fill="var(--chart-1)" font-size="10" font-family="monospace" text-anchor="middle">“挖铁矿并护我”</text>
+            </g>
+
+            <g class="svg-node" data-sys-id="planner">
+              <rect class="box" x="208" y="48" width="184" height="96" rx="11" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.8"></rect>
+              <text x="220" y="70" fill="var(--foreground)" font-size="13" font-weight="700">Python Planner</text>
+              <text x="220" y="88" fill="var(--chart-1)" font-size="10.5" font-family="monospace">Daemon + LLM 规划</text>
+              <text x="220" y="106" fill="var(--muted-foreground)" font-size="10.5">只输出结构化原子计划</text>
+              <rect x="218" y="114" width="164" height="22" rx="5" fill="var(--error)" fill-opacity="0.16"></rect>
+              <text x="300" y="129" fill="var(--error)" font-size="10" font-family="monospace" text-anchor="middle">禁止: RCON/代码/直接操控</text>
+            </g>
+
+            <g class="svg-node" data-sys-id="judge">
+              <rect class="box" x="208" y="186" width="184" height="78" rx="11" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.6"></rect>
+              <text x="220" y="208" fill="var(--foreground)" font-size="12.5" font-weight="700">自托管 Judge (可选)</text>
+              <text x="220" y="226" fill="var(--chart-3)" font-size="10.5" font-family="monospace">so1 + Qwen0.5B Shadow</text>
+              <text x="220" y="246" fill="var(--muted-foreground)" font-size="10.5">旁路概率评分 · 不阻塞执行</text>
+            </g>
+
+            <g class="svg-node" data-sys-id="schema">
+              <rect class="box" x="444" y="54" width="112" height="84" rx="11" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.8"></rect>
+              <text x="500" y="80" fill="var(--foreground)" font-size="12.5" font-weight="700" text-anchor="middle">JSON Schema</text>
+              <text x="500" y="99" fill="var(--chart-2)" font-size="10.5" font-family="monospace" text-anchor="middle">HTTP 契约闸门</text>
+              <text x="500" y="120" fill="var(--muted-foreground)" font-size="10" text-anchor="middle">202 ≠ 完成</text>
+            </g>
+
+            <!-- Executor Compound Box -->
+            <g class="svg-node" data-sys-id="executor">
+              <rect class="box" x="606" y="42" width="246" height="180" rx="12" fill="var(--card)" stroke="var(--primary)" stroke-width="2"></rect>
+              <text x="620" y="64" fill="var(--foreground)" font-size="13" font-weight="700">Node/TS Executor（唯一身体调度）</text>
+              <!-- Reflex sub-box -->
+              <rect x="618" y="74" width="222" height="44" rx="7" fill="var(--error)" fill-opacity="0.12" stroke="var(--error)" stroke-width="1.2"></rect>
+              <text x="628" y="92" fill="var(--error)" font-size="11" font-weight="700">⚡ 反射层（最高抢占优先级）</text>
+              <text x="628" y="109" fill="var(--muted-foreground)" font-size="10" font-family="monospace">guardHost · selfDefense · lava_escape</text>
+              <!-- 13 skills sub-box -->
+              <rect x="618" y="126" width="222" height="42" rx="7" fill="var(--secondary)"></rect>
+              <text x="628" y="144" fill="var(--foreground)" font-size="11" font-weight="700">🛠️ 13 项确定性技能 (12/12 实服过)</text>
+              <text x="628" y="160" fill="var(--muted-foreground)" font-size="10" font-family="monospace">采矿/合成/建房/装备/吃食物/attack_mob</text>
+              <!-- Phase 4 combat bridge -->
+              <rect x="618" y="175" width="222" height="38" rx="7" fill="var(--success)" fill-opacity="0.12" stroke="var(--success)" stroke-width="1.2"></rect>
+              <text x="628" y="192" fill="var(--success)" font-size="10.5" font-weight="700">Phase 4: nvnPolicyCombat.ts</text>
+              <text x="628" y="206" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">主人=isAlly · 1格跨障 · 150ms回退pvp</text>
+            </g>
+
+            <!-- Live Policy Server -->
+            <g class="svg-node" data-sys-id="rl_server">
+              <rect class="box" x="606" y="250" width="246" height="66" rx="11" fill="var(--card)" stroke="var(--success)" stroke-width="1.8"></rect>
+              <text x="620" y="272" fill="var(--foreground)" font-size="12.5" font-weight="700">RL 实时推理服务 (TCP 8940)</text>
+              <text x="620" y="290" fill="var(--success)" font-size="10.5" font-family="monospace">Equip-Kite-v1 (721d) / Shared-Role-v1</text>
+              <text x="620" y="306" fill="var(--muted-foreground)" font-size="10" font-family="monospace">纯去中心化前向 · chaseGuard 护航</text>
+            </g>
+
+            <!-- MC 1.21.6 Prod Server -->
+            <g class="svg-node" data-sys-id="mc_prod">
+              <rect class="box" x="916" y="54" width="154" height="168" rx="12" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.8"></rect>
+              <text x="993" y="88" fill="var(--foreground)" font-size="13" font-weight="700" text-anchor="middle">MC 1.21.6 专服</text>
+              <text x="993" y="110" fill="var(--chart-2)" font-size="10.5" font-family="monospace" text-anchor="middle">Mineflayer 实时连接</text>
+              <rect x="930" y="128" width="126" height="34" rx="7" fill="var(--background)" stroke="var(--border)"></rect>
+              <text x="993" y="149" fill="var(--foreground)" font-size="10.5" font-family="monospace" text-anchor="middle">2-tick 感知 / 动作</text>
+              <rect x="930" y="172" width="126" height="34" rx="7" fill="var(--background)" stroke="var(--border)"></rect>
+              <text x="993" y="193" fill="var(--warning)" font-size="10" font-family="monospace" text-anchor="middle">unknown 不盲重试</text>
+            </g>
+
+            <!-- RL TRAINING LAYER NODES -->
+            <g class="svg-node" data-sys-id="rl_cluster">
+              <rect class="box" x="26" y="394" width="354" height="52" rx="10" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.6"></rect>
+              <text x="40" y="416" fill="var(--foreground)" font-size="12" font-weight="700">4 路隔离分片集群 (.server-rl2..5)</text>
+              <text x="40" y="435" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">长连接 RCON + 2-tick 同步 + 虚拟 tick 冷却 (10 step/s)</text>
+            </g>
+
+            <g class="svg-node" data-sys-id="rl_train">
+              <rect class="box" x="460" y="394" width="610" height="52" rx="10" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.6"></rect>
+              <text x="474" y="416" fill="var(--foreground)" font-size="12" font-weight="700">CTDE / Shared-Role MARL 训练引擎 → 冻结资产 (SHA256)</text>
+              <text x="474" y="435" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">变长 EntityValueNet Critic · seq_len=16 BPTT · EMA-PFSP 双门控 → 1.13 MB policy.pt</text>
+            </g>
+
+            <!-- Animated Traveling Packet Dot -->
+            <g id="trace-packet" style="display:none;">
+              <circle class="packet-ring" cx="0" cy="0" r="10" fill="none" stroke="var(--primary)" stroke-width="2"></circle>
+              <circle id="trace-packet-core" cx="0" cy="0" r="6" fill="var(--primary)"></circle>
+            </g>
+          </svg>
+        </div>
+
+        <!-- Compact Inspector Bar -->
+        <div id="sys-detail" class="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs"></div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- SLIDE 3: WHY CTDE? (INTERACTIVE VISUAL PARADIGM COMPARISON)           -->
+    <!-- ===================================================================== -->
+    <section id="s-ctde" class="section-card space-y-3">
+      <div class="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <span class="text-xs font-mono uppercase tracking-wider" style="color:var(--primary)">02 / WHY CTDE IN MULTI-AGENT COMBAT?</span>
+          <h2 class="text-xl font-bold mt-0.5">RL 核心追问 ①：为什么多智能体打斗必须用 CTDE？</h2>
+        </div>
+        <div class="inline-flex rounded-lg border border-[var(--border)] p-0.5 text-xs bg-[var(--card)]">
+          <button data-paradigm="iql" class="paradigm-btn px-3 py-1 rounded-md text-[var(--muted-foreground)] transition">① 纯去中心化 (崩塌)</button>
+          <button data-paradigm="central" class="paradigm-btn px-3 py-1 rounded-md text-[var(--muted-foreground)] transition">② 纯中心化 (难部署)</button>
+          <button data-paradigm="ctde" class="paradigm-btn tab-active px-3 py-1 rounded-md transition">③ CTDE (本项目方案 ✓)</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <!-- Animated Canvas: Vision Field + Value Variance -->
+        <div class="lg:col-span-7 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
+          <div class="flex items-center justify-between text-xs">
+            <span id="ctde-canvas-title" class="font-bold">CTDE：训练时 Critic 开“全局上帝视角”，实战时 Actor 仅凭局部 721 维独立决策</span>
+            <span id="ctde-badge" class="font-mono px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)]">低方差 · 可泛化 1v1–4v4</span>
+          </div>
+          <canvas id="ctde-canvas" class="w-full rounded-xl border border-[var(--border)] block" style="height: 290px;"></canvas>
+        </div>
+
+        <!-- Crisp 3-Point Comparison Cards -->
+        <div class="lg:col-span-5 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 flex flex-col justify-between gap-3">
+          <div id="ctde-points" class="space-y-2.5 text-xs"></div>
+          <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3.5 space-y-2 text-xs">
+            <div class="font-bold flex items-center justify-between">
+              <span>我们的 CTDE 进阶：从固定 2v2 → 变长 NvN</span>
+              <span class="font-mono" style="color:var(--success)">Phase 1 → Phase 3</span>
+            </div>
+            <div class="grid grid-cols-2 gap-2 font-mono">
+              <div class="p-2 rounded-lg bg-[var(--card)] border border-[var(--border)]">
+                <div class="text-[var(--muted-foreground)]">Phase 1 Critic</div>
+                <div class="font-semibold mt-0.5">拼接 o1+o2 (1439d)</div>
+                <div class="text-[var(--muted-foreground)]">仅限固定 2v2</div>
+              </div>
+              <div class="p-2 rounded-lg bg-[var(--card)] border border-[var(--primary)]">
+                <div style="color:var(--primary)">Phase 3 EntityValueNet</div>
+                <div class="font-semibold mt-0.5">Attn(obs) ⊕ 5d统计</div>
+                <div style="color:var(--success)">1v1–4v4 无痛混训 ✓</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- SLIDE 4: MARL METHODS ABLATION BUILDER (WHAT EACH METHOD DOES)        -->
+    <!-- ===================================================================== -->
+    <section id="s-marl" class="section-card space-y-3">
+      <div class="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <span class="text-xs font-mono uppercase tracking-wider" style="color:var(--primary)">03 / MARL MECHANISM &amp; ABLATION LAB</span>
+          <h2 class="text-xl font-bold mt-0.5">RL 核心追问 ②：每项 MARL 关键方法到底起了什么作用？</h2>
+        </div>
+        <span class="text-xs text-[var(--muted-foreground)]">点击开启/关闭任意积木，直观看到缺少它时的退化与加上后的跃升</span>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <!-- Interactive Toggle Blocks -->
+        <div class="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-2.5" id="marl-blocks"></div>
+
+        <!-- Visual Effect Meter + Mechanism Mini-Graphic -->
+        <div class="lg:col-span-5 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 flex flex-col justify-between gap-3">
+          <div class="space-y-3">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-sm">当前积木组合效果推演</span>
+              <button id="btn-marl-all" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)]">全部开启</button>
+            </div>
+            <div class="grid grid-cols-3 gap-2 text-center">
+              <div class="p-2.5 rounded-xl border border-[var(--border)] bg-[var(--background)]">
+                <div class="text-xs text-[var(--muted-foreground)]">2v2–4v4 胜率</div>
+                <div id="m-win" class="text-xl font-bold font-mono tabular-nums mt-0.5">95.7%</div>
+              </div>
+              <div class="p-2.5 rounded-xl border border-[var(--border)] bg-[var(--background)]">
+                <div class="text-xs text-[var(--muted-foreground)]">换边对称差</div>
+                <div id="m-bias" class="text-xl font-bold font-mono tabular-nums mt-0.5">~0%</div>
+              </div>
+              <div class="p-2.5 rounded-xl border border-[var(--border)] bg-[var(--background)]">
+                <div class="text-xs text-[var(--muted-foreground)]">战术/风筝</div>
+                <div id="m-tac" class="text-xl font-bold font-mono tabular-nums mt-0.5">涌现 ✓</div>
+              </div>
+            </div>
+            <div id="marl-meter-bars" class="space-y-2 text-xs"></div>
+          </div>
+
+          <!-- Selected Method Visual Card -->
+          <div id="marl-spotlight" class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3.5 space-y-2 text-xs"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- SLIDE 5: WHY DOES ROLE ALLOCATION SELF-EMERGE? (ANIMATED EXPLAINER)   -->
+    <!-- ===================================================================== -->
+    <section id="s-emerge" class="section-card space-y-3">
+      <div class="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <span class="text-xs font-mono uppercase tracking-wider" style="color:var(--primary)">04 / WHY ROLE ALLOCATION SELF-EMERGES</span>
+          <h2 class="text-xl font-bold mt-0.5">RL 核心追问 ③：没有硬编码，角色分工为什么会自动涌现？</h2>
+        </div>
+        <div class="flex flex-wrap gap-1.5 text-xs" id="emerge-stage-btns">
+          <button data-es="0" class="es-btn px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] transition">① 对称起点 (Upd 0)</button>
+          <button data-es="1" class="es-btn px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] transition">② 对称性破缺 (Upd 16)</button>
+          <button data-es="2" class="es-btn tab-active px-2.5 py-1.5 rounded-lg border border-[var(--border)] transition">③ 分工稳态 (Upd 36)</button>
+          <button data-es="3" class="es-btn px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] transition">④ 单权重动态换位 (Phase 3)</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <!-- Live Evolutionary Combat Canvas -->
+        <div class="lg:col-span-7 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-2.5">
+          <div class="flex items-center justify-between text-xs">
+            <span id="emerge-canvas-title" class="font-bold">Update 36：自发涌现“A2 举盾吸火 + A1 侧移收割”纳什分工</span>
+            <span id="emerge-reward-pill" class="font-mono px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)]">胜率 88% · 均承伤骤降</span>
+          </div>
+          <canvas id="emerge-canvas" class="w-full rounded-xl border border-[var(--border)] block" style="height: 300px;"></canvas>
+        </div>
+
+        <!-- Visual Causal Chain + Real Measured Action Bars -->
+        <div class="lg:col-span-5 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 flex flex-col justify-between gap-3 text-xs">
+          <!-- 3-Step Visual Causal Loop -->
+          <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3.5 space-y-2">
+            <div class="font-bold text-sm" id="emerge-mech-title">为什么会自发分化？（3 步正反馈闭环）</div>
+            <div id="emerge-mech-steps" class="space-y-1.5"></div>
+          </div>
+
+          <!-- Real 500-Step Action Distribution Bars -->
+          <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3.5 space-y-2">
+            <div class="flex items-center justify-between font-bold">
+              <span>500 步真实观测动作分化铁证</span>
+              <span class="font-mono text-[var(--muted-foreground)]">侧移 / 举盾 / 跳劈</span>
+            </div>
+            <div id="emerge-real-bars" class="space-y-2 font-mono"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- SLIDE 6: INTERACTIVE PYTORCH NEURAL NETWORK GRAPH                     -->
+    <!-- ===================================================================== -->
+    <section id="s-net" class="section-card space-y-3">
+      <div class="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <span class="text-xs font-mono uppercase tracking-wider" style="color:var(--primary)">05 / INTERACTIVE NEURAL NETWORK DIAGRAM</span>
+          <h2 class="text-xl font-bold mt-0.5">单权重网络结构图（~1.13 MB · 282,773 参数）</h2>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <div class="inline-flex rounded-lg border border-[var(--border)] p-0.5 bg-[var(--card)]">
+            <button data-nn-model="equip" class="nn-model-btn tab-active px-2.5 py-1 rounded-md transition">Equip-Kite-v1 (721d)</button>
+            <button data-nn-model="shared" class="nn-model-btn px-2.5 py-1 rounded-md text-[var(--muted-foreground)] transition">Shared-Role-v1 (717d)</button>
+            <button data-nn-model="ctde" class="nn-model-btn px-2.5 py-1 rounded-md text-[var(--muted-foreground)] transition">CTDE (双Actor)</button>
+          </div>
+          <div class="inline-flex rounded-lg border border-[var(--border)] p-0.5 bg-[var(--card)]">
+            <button data-nn-view="infer" class="nn-view-btn tab-active px-2.5 py-1 rounded-md transition">推理前向</button>
+            <button data-nn-view="train" class="nn-view-btn px-2.5 py-1 rounded-md text-[var(--muted-foreground)] transition">训练态 (+Critic/KL)</button>
+          </div>
+          <button id="btn-nn-shield" class="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] transition">模拟: 无盾 (触发硬屏蔽)</button>
+        </div>
+      </div>
+
+      <div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
+        <div id="nn-wrap" class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-2 overflow-x-auto code-scroll">
+          <svg id="nn-svg" viewBox="0 0 1060 490" class="w-full block" style="min-width: 860px; height: auto;">
+            <defs>
+              <marker id="na-m" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1.5L9 5L0 8.5z" fill="var(--muted-foreground)"></path></marker>
+              <marker id="na-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1.5L9 5L0 8.5z" fill="var(--primary)"></path></marker>
+              <marker id="na-e" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1.5L9 5L0 8.5z" fill="var(--error)"></path></marker>
+            </defs>
+
+            <!-- Zones -->
+            <rect x="12" y="12" width="186" height="346" rx="12" fill="var(--card)" fill-opacity="0.4" stroke="var(--border)" stroke-dasharray="4 4"></rect>
+            <text x="24" y="30" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace" font-weight="700">1. 721-D EGO INPUT</text>
+            <rect x="216" y="12" width="232" height="346" rx="12" fill="var(--card)" fill-opacity="0.4" stroke="var(--border)" stroke-dasharray="4 4"></rect>
+            <text x="228" y="30" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace" font-weight="700">2. ENTITY ATTENTION (98K)</text>
+            <rect x="466" y="12" width="248" height="346" rx="12" fill="var(--card)" fill-opacity="0.4" stroke="var(--border)" stroke-dasharray="4 4"></rect>
+            <text x="478" y="30" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace" font-weight="700">3. ROLE + LSTM (132.6K)</text>
+            <rect x="732" y="12" width="316" height="346" rx="12" fill="var(--card)" fill-opacity="0.4" stroke="var(--border)" stroke-dasharray="4 4"></rect>
+            <text x="744" y="30" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace" font-weight="700">4. POINTER + 7 HEADS</text>
+
+            <g id="nn-tzone">
+              <rect x="12" y="374" width="1036" height="104" rx="12" fill="var(--card)" fill-opacity="0.5" stroke="var(--chart-4)" stroke-dasharray="6 4"></rect>
+              <text x="26" y="394" fill="var(--chart-4)" font-size="10.5" font-family="monospace" font-weight="700">TRAINING-ONLY CTDE CRITIC &amp; SELECTIVE KL（推理部署时裁剪，零延迟）</text>
+            </g>
+
+            <!-- Edges -->
+            <g id="nn-edges">
+              <path data-f="inp_self" data-t="mha" class="wire wire-flow" d="M186 74 C205 74,205 112,228 112" marker-end="url(#na-m)"></path>
+              <path data-f="inp_team" data-t="mha" class="wire wire-flow" d="M186 136 C205 136,205 126,228 126" marker-end="url(#na-m)"></path>
+              <path id="e-eq-mha" data-f="inp_equip" data-t="mha" class="wire wire-flow" d="M186 202 C210 202,210 142,228 142" marker-end="url(#na-m)"></path>
+              <path data-f="inp_ent" data-t="mha" class="wire wire-flow" d="M186 290 C212 290,212 164,228 164" marker-end="url(#na-m)"></path>
+              <path data-f="mha" data-t="pool" class="wire wire-flow" d="M332 194 L332 234" marker-end="url(#na-m)"></path>
+              <path data-f="mha" data-t="pointer" class="wire wire-flow" d="M436 92 C530 44,660 44,746 88" marker-end="url(#na-m)"></path>
+              <text x="588" y="57" fill="var(--chart-2)" font-size="10" font-family="monospace" text-anchor="middle">ent_out (B,7,128) → Pointer Keys</text>
+              <path data-f="pool" data-t="role" class="wire wire-flow" d="M436 272 C454 272,456 150,478 150" marker-end="url(#na-m)"></path>
+              <path data-f="role" data-t="lstm" class="wire wire-flow" d="M590 194 L590 234" marker-end="url(#na-m)"></path>
+              <path data-f="lstm" data-t="lstm" class="wire wire-flow" d="M656 314 C696 340,702 252,672 252" marker-end="url(#na-m)"></path>
+              <text x="688" y="334" fill="var(--chart-3)" font-size="10" font-family="monospace" text-anchor="middle">BPTT=16</text>
+              <path data-f="lstm" data-t="pointer" class="wire wire-flow" d="M700 260 C722 260,720 128,746 128" marker-end="url(#na-m)"></path>
+              <path data-f="lstm" data-t="actions" class="wire wire-flow" d="M700 278 C720 278,722 248,746 248" marker-end="url(#na-m)"></path>
+              <path id="e-eq-mask" data-f="inp_equip" data-t="shield_mask" class="wire wire-flow" d="M105 230 L105 344 L966 344 L966 328" style="stroke:var(--error)" marker-end="url(#na-e)"></path>
+              <text id="e-eq-mask-lbl" x="536" y="338" fill="var(--error)" font-size="10" font-family="monospace" text-anchor="middle">has_shield==0 → shield=1 logit 硬屏蔽 -1e4</text>
+              <g id="nn-tedges">
+                <path data-f="inp_ent" data-t="critic" class="wire wire-flow" d="M105 324 L105 432 L228 432" style="stroke:var(--chart-4)" marker-end="url(#na-m)"></path>
+                <path data-f="critic" data-t="kl_gate" class="wire wire-flow" d="M556 434 L634 434" style="stroke:var(--chart-4)" marker-end="url(#na-m)"></path>
+              </g>
+            </g>
+
+            <!-- Nodes -->
+            <g class="svg-node" data-nn="inp_self"><rect class="box" x="24" y="44" width="162" height="54" rx="9" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.6"></rect><text x="35" y="65" fill="var(--foreground)" font-size="12" font-weight="700">self_vec (7d)</text><text x="35" y="84" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">Linear 7→128 · 1.0K</text></g>
+            <g class="svg-node" data-nn="inp_team"><rect class="box" x="24" y="108" width="162" height="54" rx="9" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.6"></rect><text x="35" y="129" fill="var(--foreground)" font-size="12" font-weight="700">team (3d)</text><text x="35" y="148" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">Linear 3→128 · 0.5K</text></g>
+            <g id="n-equip" class="svg-node" data-nn="inp_equip"><rect class="box" x="24" y="172" width="162" height="58" rx="9" fill="var(--card)" stroke="var(--success)" stroke-width="1.8"></rect><text x="35" y="193" fill="var(--foreground)" font-size="12" font-weight="700">self_equip (4d)</text><text x="35" y="210" fill="var(--success)" font-size="10.5" font-family="monospace">zero-init 4→128</text><text x="35" y="223" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">shield/wpn/arm/cd</text></g>
+            <g class="svg-node" data-nn="inp_ent"><rect class="box" x="24" y="242" width="162" height="82" rx="9" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.6"></rect><text x="35" y="264" fill="var(--foreground)" font-size="12" font-weight="700">7 × Entity (101d)</text><text x="35" y="282" fill="var(--muted-foreground)" font-size="10" font-family="monospace">23slot+58arch+20eq</text><text x="35" y="306" fill="var(--chart-3)" font-size="10.5" font-family="monospace">MLP+LN+GELU · 13.3K</text></g>
+
+            <g class="svg-node is-active" data-nn="mha"><rect class="box" x="228" y="60" width="208" height="134" rx="11" fill="var(--card)" stroke="var(--primary)" stroke-width="2"></rect><text x="242" y="84" fill="var(--foreground)" font-size="12.5" font-weight="700">MultiheadAttention</text><text x="242" y="102" fill="var(--chart-1)" font-size="10.5" font-family="monospace">128d · 4 heads · 66.0K</text><rect x="242" y="112" width="180" height="22" rx="5" fill="var(--secondary)"></rect><text x="332" y="127" fill="var(--secondary-foreground)" font-size="10" font-family="monospace" text-anchor="middle">[self_tok; ent_1..7]</text><text x="242" y="152" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">padding_mask = ~valid</text><text x="242" y="170" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">LayerNorm(attn + seq)</text><text x="242" y="185" fill="var(--chart-2)" font-size="10" font-family="monospace">→ self_out + ent_out</text></g>
+            <g class="svg-node" data-nn="pool"><rect class="box" x="228" y="234" width="208" height="76" rx="10" fill="var(--card)" stroke="var(--border)" stroke-width="1.6"></rect><text x="242" y="256" fill="var(--foreground)" font-size="12" font-weight="700">Masked Mean Pool</text><text x="242" y="275" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">self + mean(ent·mask)</text><text x="242" y="294" fill="var(--chart-1)" font-size="10.5" font-family="monospace">Linear+GELU · 16.5K</text></g>
+
+            <g id="n-role" class="svg-node" data-nn="role"><rect class="box" x="478" y="92" width="222" height="102" rx="11" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.8"></rect><text x="492" y="115" fill="var(--foreground)" font-size="12.5" font-weight="700">Dynamic Latent Role</text><text x="492" y="133" fill="var(--chart-2)" font-size="10.5" font-family="monospace">num_roles=2 · 仅 514 参数!</text><text x="492" y="152" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">p = softmax(sel(emb))</text><text x="492" y="169" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">emb += p @ E_role</text><text id="nn-role-tag" x="492" y="185" fill="var(--success)" font-size="10" font-family="monospace">均衡激活 [0.493, 0.507]</text></g>
+            <g class="svg-node" data-nn="lstm"><rect class="box" x="478" y="234" width="222" height="82" rx="11" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.8"></rect><text x="492" y="257" fill="var(--foreground)" font-size="12.5" font-weight="700">LSTMCell (时序记忆)</text><text x="492" y="275" fill="var(--chart-3)" font-size="10.5" font-family="monospace">128→128 · 132.1K (47%)</text><text x="492" y="294" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">每智能体独立 (h_t, c_t)</text></g>
+
+            <g class="svg-node" data-nn="pointer"><rect class="box" x="746" y="60" width="290" height="104" rx="11" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.8"></rect><text x="760" y="84" fill="var(--foreground)" font-size="12.5" font-weight="700">PointerTargetHead (变长锁敌)</text><text x="760" y="102" fill="var(--chart-1)" font-size="10.5" font-family="monospace">Q(h_t)·K(ent_out)/√128 · 33K</text><text x="760" y="121" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">[no_target, slot_1..7] (8-way)</text><text x="760" y="140" fill="var(--warning)" font-size="10.5" font-family="monospace">队友/阵亡槽置 -1e9 (零误锁)</text></g>
+            <g class="svg-node" data-nn="actions"><rect class="box" x="746" y="186" width="290" height="90" rx="11" fill="var(--card)" stroke="var(--border)" stroke-width="1.8"></rect><text x="760" y="209" fill="var(--foreground)" font-size="12.5" font-weight="700">7 个并发动作头 (2.2K)</text><text x="760" y="228" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">fwd(3)·strf(3)·atk(2)·shld(2)</text><text x="760" y="245" fill="var(--muted-foreground)" font-size="10.5" font-family="monospace">jump(2)·sprint(2)·use(3)</text><text x="760" y="264" fill="var(--success)" font-size="10" font-family="monospace">✓ 已解放战术头 + 后撤(-9.08)</text></g>
+            <g id="n-mask" class="svg-node" data-nn="shield_mask"><rect class="box" x="746" y="288" width="290" height="40" rx="9" fill="var(--card)" stroke="var(--error)" stroke-width="1.8"></rect><text x="760" y="307" fill="var(--foreground)" font-size="11.5" font-weight="700">Hard Shield Mask (-1e4)</text><text id="nn-mask-tag" x="760" y="322" fill="var(--error)" font-size="10" font-family="monospace">无盾时强制 shield=0 (0.0% 误举盾)</text></g>
+
+            <g id="nn-tnodes">
+              <g class="svg-node" data-nn="critic"><rect class="box" x="228" y="404" width="328" height="60" rx="10" fill="var(--card)" stroke="var(--chart-4)" stroke-width="1.8"></rect><text x="242" y="425" fill="var(--foreground)" font-size="12" font-weight="700">EntityValueNet 变长 Critic (115.6K)</text><text x="242" y="444" fill="var(--chart-4)" font-size="10.5" font-family="monospace">Attn(obs) ⊕ team_stats(5d) → V_i(s)</text></g>
+              <g class="svg-node" data-nn="kl_gate"><rect class="box" x="634" y="404" width="402" height="60" rx="10" fill="var(--card)" stroke="var(--warning)" stroke-width="1.8"></rect><text x="648" y="425" fill="var(--foreground)" font-size="12" font-weight="700">选择性 KL + EMA-PFSP + 无盾风筝 Shaping</text><text x="648" y="444" fill="var(--warning)" font-size="10.5" font-family="monospace">锚定基础头 · 释放战术/后撤 · α=0.5 对称分账</text></g>
+            </g>
+          </svg>
+        </div>
+
+        <div id="nn-detail" class="rounded-xl border border-[var(--border)] bg-[var(--background)] px-4 py-3 text-xs"></div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- SLIDE 6.5: PITFALLS, HARD PROBLEMS & BREAKTHROUGHS TIMELINE           -->
+    <!-- ===================================================================== -->
+    <section id="s-pitfalls" class="section-card space-y-3">
+      <div class="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <span class="text-xs font-mono uppercase tracking-wider" style="color:var(--primary)">06 / PITFALLS &amp; BREAKTHROUGHS TIMELINE</span>
+          <h2 class="text-xl font-bold mt-0.5">从初期退化到最终 97.25%：迭代踩坑、核心难点与破局之道</h2>
+        </div>
+        <div class="flex flex-wrap gap-1.5 text-xs" id="pf-stage-tabs"></div>
+      </div>
+
+      <div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
+        <!-- Stage Summary Strip -->
+        <div id="pf-header" class="rounded-xl border border-[var(--border)] bg-[var(--background)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"></div>
+        <!-- Pitfall Cards Grid -->
+        <div id="pf-cards" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs"></div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- SLIDE 7: 50-SEED VISUAL BENCHMARKS + LIVE TACTICAL SANDBOX            -->
+    <!-- ===================================================================== -->
+    <section id="s-bench" class="section-card space-y-4">
+      <div class="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <span class="text-xs font-mono uppercase tracking-wider" style="color:var(--primary)">07 / 50-SEED EVIDENCE &amp; LIVE TACTICAL SANDBOX</span>
+          <h2 class="text-xl font-bold mt-0.5">硬核 50-Seed 胜率矩阵 × 实时战术机制演示沙盘</h2>
+        </div>
+        <div class="inline-flex rounded-lg border border-[var(--border)] p-0.5 text-xs bg-[var(--card)]">
+          <button data-b="scale" class="b-tab tab-active px-2.5 py-1 rounded-md transition">Shared-Role (95.7%)</button>
+          <button data-b="equip" class="b-tab px-2.5 py-1 rounded-md text-[var(--muted-foreground)] transition">Equip-Kite (97.3%)</button>
+          <button data-b="mob" class="b-tab px-2.5 py-1 rounded-md text-[var(--muted-foreground)] transition">零样本 Mob (93.5%)</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <!-- Left: Visual Horizontal Bar Chart -->
+        <div class="lg:col-span-5 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
+          <div class="flex items-center justify-between text-xs">
+            <span id="b-title" class="font-bold">2v2–4v4 全员 Multi-Learner（400 局 · 0 平局）</span>
+            <span id="b-badge" class="font-mono font-bold" style="color:var(--success)">95.71% PvP</span>
+          </div>
+          <div id="b-bars" class="space-y-2.5 text-xs"></div>
+        </div>
+
+        <!-- Right: Live Interactive Tactical Sandbox -->
+        <div class="lg:col-span-7 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="inline-flex rounded-lg border border-[var(--border)] p-0.5 bg-[var(--background)]">
+              <button data-sb="roles" class="sb-tab tab-active px-2.5 py-1 rounded-md transition">2v2–4v4 潜角色集火</button>
+              <button data-sb="kite" class="sb-tab px-2.5 py-1 rounded-md text-[var(--muted-foreground)] transition">无盾冷却风筝</button>
+              <button data-sb="ego" class="sb-tab px-2.5 py-1 rounded-md text-[var(--muted-foreground)] transition">Ego 旋转不变</button>
+            </div>
+            <div class="flex items-center gap-1.5" id="sb-extra-ctrl"></div>
+          </div>
+          <canvas id="sb-canvas" class="w-full rounded-xl border border-[var(--border)] block" style="height: 290px;"></canvas>
+          <div id="sb-hud" class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-[var(--muted-foreground)]"></div>
+        </div>
+      </div>
+
+      <!-- Interactive 6-Step From-Scratch Reproduction Pipeline -->
+      <div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span class="font-mono uppercase tracking-wider" style="color:var(--primary)">FROM SCRATCH PIPELINE</span>
+            <h3 class="font-bold text-base mt-0.5">从零复现完整策略的 6 步工程流水线（点击各步骤查看输入产出与一键命令）</h3>
+          </div>
+          <div class="flex items-center gap-2">
+            <button id="btn-pipe-play" class="px-3 py-1 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium transition">▶ 自动走读</button>
+            <button id="btn-copy" class="px-3 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] transition">复制当前步骤命令</button>
+          </div>
+        </div>
+
+        <!-- 6-Step Visual Pipeline Stepper -->
+        <div id="pipe-steps" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2"></div>
+
+        <!-- Active Step Detail Strip + Command -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+          <div id="pipe-meta" class="lg:col-span-5 rounded-xl border border-[var(--border)] bg-[var(--background)] p-3.5 space-y-2 flex flex-col justify-between"></div>
+          <pre id="c-code" class="lg:col-span-7 code-scroll overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--background)] p-3.5 font-mono text-[var(--code-foreground)]"></pre>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <script>
+    // =========================================================================
+    // SHARED THEME HELPER & KEYBOARD NAVIGATION
+    // =========================================================================
+    function themeColors() {
+      const cs = getComputedStyle(document.documentElement);
+      const g = (v, fb) => (cs.getPropertyValue(v) || '').trim() || fb;
+      return {
+        bg: g('--background', '#0b0f17'), card: g('--card', '#121826'),
+        border: g('--border', '#243044'), fg: g('--foreground', '#e6edf7'),
+        muted: g('--muted-foreground', '#94a3b8'), pri: g('--primary', '#3b82f6'),
+        c1: g('--chart-1', '#3b82f6'), c2: g('--chart-2', '#10b981'),
+        c3: g('--chart-3', '#f59e0b'), c4: g('--chart-4', '#a855f7'),
+        ok: g('--success', '#22c55e'), warn: g('--warning', '#f59e0b'), err: g('--error', '#ef4444')
+      };
+    }
+
+    const SECS = ['s-hero', 's-sys', 's-ctde', 's-marl', 's-emerge', 's-net', 's-pitfalls', 's-bench'];
+    let curSec = 0;
+    function setNav(i) {
+      curSec = Math.max(0, Math.min(SECS.length - 1, i));
+      document.getElementById('sec-pos').textContent = `${curSec + 1}/${SECS.length}`;
+      document.querySelectorAll('.nav-link').forEach((a, idx) => {
+        a.classList.toggle('nav-pill-active', idx === curSec);
+        a.classList.toggle('text-[var(--muted-foreground)]', idx !== curSec);
+      });
+    }
+    function goSec(i) { setNav(i); document.getElementById(SECS[curSec]).scrollIntoView({ behavior: 'smooth' }); }
+    document.getElementById('btn-prev').onclick = () => goSec(curSec - 1);
+    document.getElementById('btn-next').onclick = () => goSec(curSec + 1);
+    document.addEventListener('keydown', e => {
+      if (e.target.tagName === 'INPUT') return;
+      if (e.key === 'ArrowRight') goSec(curSec + 1);
+      if (e.key === 'ArrowLeft') goSec(curSec - 1);
+    });
+    const io = new IntersectionObserver(es => es.forEach(e => {
+      if (e.isIntersecting) { const idx = SECS.indexOf(e.target.id); if (idx >= 0) setNav(idx); }
+    }), { rootMargin: '-35% 0px -55% 0px' });
+    SECS.forEach(id => io.observe(document.getElementById(id)));
+    setNav(0);
+
+    // =========================================================================
+    // SECTION 1: FULL SYSTEM ARCHITECTURE + PLAYABLE E2E WALKTHROUGH
+    // =========================================================================
+    const SYS_INFO = {
+      user:      { role: '输入目标', resp: '通过聊天发送中文自然语言指令（如“挖 8 块铁矿并保护我”）', bound: '仅单主人授权；任何高风险操作（如正式专服启动）需显式确认' },
+      planner:   { role: '大脑 · 规划', resp: '常驻 Python Daemon，调 LLM 将自然语言拆成结构化原子计划', bound: '硬红线：绝不执行代码、RCON、控制台命令或直接碰身体控制' },
+      judge:     { role: '旁路 · 裁判', resp: '自托管 so1 + Qwen0.5B Shadow 模式输出真实质量概率分', bound: '纯旁路观测评估，不阻塞也不篡改主执行链路' },
+      schema:    { role: '契约 · 闸门', resp: '跨语言 JSON Schema 强校验（Node & Python 共消费）', bound: '拒绝非法参数；HTTP 202 仅代表受理，绝不当作执行完成' },
+      executor:  { role: '身体 · 执行', resp: '唯一身体调度器 + 13 确定性技能 + 反射层 + Phase 4 战斗回接', bound: '反射最高优先级抢占；effectState=unknown 绝不盲目自动重试' },
+      rl_server: { role: '战脑 · 推理', resp: '加载 ~1.13 MB 冻结单权重，接收 721 维 Ego 观测输出 8 维动作', bound: '150ms 强超时熔断；超时/断连毫秒回退 mineflayer-pvp' },
+      mc_prod:   { role: '世界 · 专服', resp: 'Minecraft Java 1.21.6 正式服，2-tick 实时感知与动作闭环', bound: '与训练服物理隔离（独立世界、端口、账号、密码）' },
+      rl_cluster:{ role: '训练 · 隔离集群', resp: '4 台隔离 MC 1.21.6 + 长连接 RCON + 虚拟 tick 冷却', bound: '吞吐 7.2–10.2 step/s，连续 1,000+ 局零断连零污染' },
+      rl_train:  { role: '训练 · MARL 引擎', resp: 'CTDE / Shared-Role / BPTT / EMA-PFSP 产出冻结资产', bound: '仅通过 SHA256 只读权重 policy.pt 单向交付给推理服务' }
+    };
+
+    const TRACES = {
+      escort: [
+        { node: 'user',      wire: 'w-user-plan',    pt: [178, 96],  ok: false, text: '主人发话：“帮我挖 8 块铁矿，有怪保护我” → 发往 Python Planner' },
+        { node: 'planner',   wire: 'w-plan-judge',   pt: [300, 165], ok: false, text: 'Planner 调 LLM 生成原子计划 [mine_ore(iron,8)]；同步发给 Judge 影子评分' },
+        { node: 'schema',    wire: 'w-schema-exec',  pt: [580, 96],  ok: false, text: 'JSON Schema 强校验通过，HTTP 投递至 Node/TS Executor 唯一身体调度器' },
+        { node: 'executor',  wire: 'w-exec-mc',      pt: [884, 104], ok: false, text: 'Executor 执行确定性采矿技能（双证校验）并与 MC 1.21.6 专服实时同步' },
+        { node: 'mc_prod',   wire: 'w-mc-reflex',    pt: [884, 154], alert: true, text: '⚡ 突发事件：僵尸 + 骷髅袭击主人！guardHost 反射瞬间抢占调度权' },
+        { node: 'rl_server', wire: 'w-exec-rl',      pt: [730, 236], ok: true,  text: 'nvnPolicyCombat 编码主人为 isAlly=true + 721 维观测 → 调 Equip-Kite-v1 实时推理' },
+        { node: 'executor',  wire: 'w-rl-exec',      pt: [760, 236], ok: true,  text: '模型输出无盾跳劈 + 风筝 + 1 格跨障击杀怪群 → 安全清空按键，恢复采矿！' }
+      ],
+      fallback: [
+        { node: 'mc_prod',   wire: 'w-mc-reflex',    pt: [884, 154], alert: true, text: '野外遭遇敌对生物，selfDefense 反射触发并进入 Phase 4 NvN 战斗接管' },
+        { node: 'executor',  wire: 'w-exec-rl',      pt: [730, 236], alert: true, text: 'nvnPolicyCombat 向 TCP 8940 发送 721 维观测（强限时 150ms）' },
+        { node: 'rl_server', wire: 'w-exec-rl',      pt: [730, 250], alert: true, text: '⚠️ 模拟故障：推理进程重启 / 断线超时 (>150ms)！' },
+        { node: 'executor',  wire: 'w-exec-mc',      pt: [884, 104], ok: true,  text: '✅ 毫秒级自动熔断：进入短暂冷却并无缝降级回 mineflayer-pvp，绝不卡死身体调度！' }
+      ]
+    };
+
+    let activeTraceKey = 'escort', traceIdx = -1, traceTimer = null;
+
+    function showSysDetail(id) {
+      const d = SYS_INFO[id];
+      document.querySelectorAll('#sys-svg .svg-node').forEach(g => {
+        g.classList.toggle('is-active', g.dataset.sysId === id);
+        g.classList.remove('is-alert');
+      });
+      document.getElementById('sys-detail').innerHTML = `
+        <div class="p-3 rounded-xl border border-[var(--border)] bg-[var(--background)]"><div class="text-[var(--muted-foreground)]">模块定位</div><div class="font-bold text-sm mt-0.5">${d.role}</div></div>
+        <div class="p-3 rounded-xl border border-[var(--border)] bg-[var(--background)]"><div class="text-[var(--muted-foreground)]">核心职责</div><div class="mt-0.5">${d.resp}</div></div>
+        <div class="p-3 rounded-xl border border-[var(--border)] bg-[var(--background)]"><div class="text-[var(--muted-foreground)]">安全 / 工程边界</div><div class="mt-0.5" style="color:var(--warning)">${d.bound}</div></div>
+      `;
+    }
+
+    function renderTraceStep(idx) {
+      const steps = TRACES[activeTraceKey];
+      traceIdx = ((idx % steps.length) + steps.length) % steps.length;
+      const st = steps[traceIdx];
+
+      document.getElementById('trace-step-badge').textContent = `STEP ${traceIdx + 1}/${steps.length}`;
+      document.getElementById('trace-step-text').textContent = st.text;
+      document.getElementById('trace-dots').innerHTML = steps.map((_, i) =>
+        `<span class="w-2.5 h-2.5 rounded-full inline-block" style="background:${i === traceIdx ? (st.alert ? 'var(--error)' : 'var(--primary)') : 'var(--border)'}"></span>`
+      ).join('');
+
+      // Reset wires & nodes
+      document.querySelectorAll('#sys-wires .wire').forEach(w => {
+        w.classList.remove('wire-hot', 'wire-err', 'wire-ok', 'wire-flow');
+        if (w.id !== 'w-freeze-rl') w.setAttribute('marker-end', 'url(#arr-m)');
+      });
+      document.querySelectorAll('#sys-svg .svg-node').forEach(g => {
+        g.classList.remove('is-active', 'is-alert');
+        if (g.dataset.sysId === st.node) g.classList.add(st.alert ? 'is-alert' : 'is-active');
+      });
+      const w = document.getElementById(st.wire);
+      if (w) {
+        w.classList.add('wire-flow', st.alert ? 'wire-err' : (st.ok ? 'wire-ok' : 'wire-hot'));
+        w.setAttribute('marker-end', st.alert ? 'url(#arr-e)' : (st.ok ? 'url(#arr-ok)' : 'url(#arr-p)'));
+      }
+      const pkt = document.getElementById('trace-packet');
+      pkt.style.display = 'block';
+      pkt.setAttribute('transform', `translate(${st.pt[0]}, ${st.pt[1]})`);
+      const col = st.alert ? 'var(--error)' : (st.ok ? 'var(--success)' : 'var(--primary)');
+      document.getElementById('trace-packet-core').setAttribute('fill', col);
+      pkt.querySelector('.packet-ring').setAttribute('stroke', col);
+      showSysDetail(st.node);
+    }
+
+    function stopTrace() {
+      if (traceTimer) { clearInterval(traceTimer); traceTimer = null; }
+      document.getElementById('btn-trace-play').textContent = '▶ 播放完整链路';
+    }
+    document.getElementById('btn-trace-play').onclick = () => {
+      if (traceTimer) { stopTrace(); return; }
+      document.getElementById('btn-trace-play').textContent = '⏸ 暂停链路';
+      renderTraceStep(traceIdx + 1);
+      traceTimer = setInterval(() => renderTraceStep(traceIdx + 1), 2100);
+    };
+    document.getElementById('btn-trace-step').onclick = () => { stopTrace(); renderTraceStep(traceIdx + 1); };
+    document.querySelectorAll('.trace-case-btn').forEach(b => b.onclick = () => {
+      stopTrace();
+      activeTraceKey = b.dataset.trace;
+      traceIdx = -1;
+      document.querySelectorAll('.trace-case-btn').forEach(x => {
+        const on = x.dataset.trace === activeTraceKey;
+        x.classList.toggle('tab-active', on);
+        x.classList.toggle('text-[var(--muted-foreground)]', !on);
+      });
+      renderTraceStep(0);
+    });
+    document.querySelectorAll('#sys-svg .svg-node').forEach(g => g.onclick = () => { stopTrace(); showSysDetail(g.dataset.sysId); });
+    renderTraceStep(0);
+
+    // =========================================================================
+    // SECTION 2: WHY CTDE? ANIMATED CANVAS COMPARISON
+    // =========================================================================
+    const CTDE_DATA = {
+      iql: {
+        title: '纯去中心化（IQL / Independent PPO）：队友同时在变，Critic 眼里环境剧烈非平稳！',
+        badge: '方差爆炸 · 策略震荡',
+        points: [
+          ['❌ 非平稳性致命伤', 'A1 刚学会打法，A2 策略同步更新 → A1 的 Critic 看到的回报均值剧烈漂移。', 'var(--error)'],
+          ['❌ 信用分配模糊', '不知道团战输赢是自己失误还是队友走位问题，梯度充满噪声。', 'var(--warning)'],
+          ['✓ 唯一优点', '推理期只需要局部观测，部署轻量。', 'var(--muted-foreground)']
+        ]
+      },
+      central: {
+        title: '纯中心化（Joint Policy）：把全队拼成一个大动作空间，规模一变直接报废！',
+        badge: '维数爆炸 · 无法泛化人数',
+        points: [
+          ['❌ 组合爆炸', '单人 8 动作头，4 人联合动作空间指数膨胀，在线小样本根本训不动。', 'var(--error)'],
+          ['❌ 人数写死', '按 2v2 拼死的联合网络，换到 3v3 / 4v4 或队友阵亡直接维度不匹配。', 'var(--error)'],
+          ['❌ 实战延迟高', '伴游实战中必须依赖单 Bot 局部实时决策，不能等全局同步锁步。', 'var(--warning)']
+        ]
+      },
+      ctde: {
+        title: 'CTDE（集中训练 + 分散执行）：训练期 Critic 开上帝视角稳压方差，部署只带 1.1 MB Actor！',
+        badge: '低方差训练 · 零延迟部署 ✓',
+        points: [
+          ['✅ 集中训练（稳梯度）', 'EntityValueNet 同时看局部注意力 + 全局 5 维队伍统计，前 4 轮预热 Critic 彻底消除非平稳噪声。', 'var(--success)'],
+          ['✅ 分散执行（轻部署）', '实战直接裁掉 Critic！每个 Bot 仅凭自身 721 维 Ego 观测独立秒级决策。', 'var(--chart-1)'],
+          ['✅ 变长人数通吃', 'EntityValueNet + Pointer 均基于集合注意力，1v1 到 4v4 一套架构无缝混训。', 'var(--chart-2)']
+        ]
+      }
+    };
+
+    let activeParadigm = 'ctde';
+    function setParadigm(k) {
+      activeParadigm = k;
+      document.querySelectorAll('.paradigm-btn').forEach(b => {
+        const on = b.dataset.paradigm === k;
+        b.classList.toggle('tab-active', on);
+        b.classList.toggle('text-[var(--muted-foreground)]', !on);
+      });
+      const d = CTDE_DATA[k];
+      document.getElementById('ctde-canvas-title').textContent = d.title;
+      document.getElementById('ctde-badge').textContent = d.badge;
+      document.getElementById('ctde-points').innerHTML = d.points.map(([t, desc, col]) => `
+        <div class="p-3 rounded-xl border border-[var(--border)] bg-[var(--background)] space-y-1">
+          <div class="font-bold" style="color:${col}">${t}</div>
+          <div class="text-[var(--muted-foreground)]">${desc}</div>
+        </div>
+      `).join('');
+    }
+    document.querySelectorAll('.paradigm-btn').forEach(b => b.onclick = () => setParadigm(b.dataset.paradigm));
+    setParadigm('ctde');
+
+    // CTDE Canvas animation (Left: Vision topology | Right: Live Critic Variance / Win Curve)
+    const ctdeCanvas = document.getElementById('ctde-canvas');
+    const ctdeCtx = ctdeCanvas.getContext('2d');
+    let globalT = 0;
+
+    function drawCTDE() {
+      const dpr = window.devicePixelRatio || 1;
+      const W = Math.max(320, ctdeCanvas.getBoundingClientRect().width);
+      const H = 290;
+      if (ctdeCanvas.width !== Math.round(W * dpr) || ctdeCanvas.height !== Math.round(H * dpr)) {
+        ctdeCanvas.width = Math.round(W * dpr); ctdeCanvas.height = Math.round(H * dpr);
+      }
+      ctdeCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const C = themeColors();
+      ctdeCtx.fillStyle = C.bg; ctdeCtx.fillRect(0, 0, W, H);
+
+      const splitX = W * 0.56;
+      ctdeCtx.strokeStyle = C.border; ctdeCtx.setLineDash([4, 4]);
+      ctdeCtx.beginPath(); ctdeCtx.moveTo(splitX, 16); ctdeCtx.lineTo(splitX, H - 16); ctdeCtx.stroke();
+      ctdeCtx.setLineDash([]);
+
+      // Left half: Visual Vision Topology
+      const cx = splitX * 0.5, cy = H * 0.54;
+      const a1 = [cx - 56, cy - 28 + Math.sin(globalT * 2) * 8];
+      const a2 = [cx - 56, cy + 44 + Math.cos(globalT * 2) * 8];
+      const b1 = [cx + 58, cy - 18 + Math.cos(globalT * 1.8) * 10];
+      const b2 = [cx + 58, cy + 36 + Math.sin(globalT * 1.8) * 10];
+
+      // Global critic aura in CTDE / Central
+      if (activeParadigm === 'ctde' || activeParadigm === 'central') {
+        ctdeCtx.save();
+        ctdeCtx.strokeStyle = activeParadigm === 'ctde' ? C.c4 : C.err;
+        ctdeCtx.fillStyle = activeParadigm === 'ctde' ? C.c4 : C.err;
+        ctdeCtx.globalAlpha = 0.09;
+        ctdeCtx.beginPath(); ctdeCtx.ellipse(cx, cy + 8, 108, 78, 0, 0, Math.PI * 2); ctdeCtx.fill();
+        ctdeCtx.globalAlpha = 0.7; ctdeCtx.setLineDash([6, 4]); ctdeCtx.lineWidth = 1.6;
+        ctdeCtx.stroke();
+        ctdeCtx.restore();
+      }
+      // Local vision cones for A1 & A2
+      if (activeParadigm !== 'central') {
+        [a1, a2].forEach(([x, y]) => {
+          ctdeCtx.save();
+          ctdeCtx.strokeStyle = activeParadigm === 'ctde' ? C.c1 : C.warn;
+          ctdeCtx.globalAlpha = 0.45; ctdeCtx.lineWidth = 1.5;
+          ctdeCtx.beginPath(); ctdeCtx.arc(x, y, 42, 0, Math.PI * 2); ctdeCtx.stroke();
+          ctdeCtx.restore();
+        });
+      }
+      // Draw agents
+      [[a1, 'A1', C.c1], [a2, 'A2', C.c2], [b1, 'B1', C.err], [b2, 'B2', C.err]].forEach(([[x, y], lbl, col]) => {
+        ctdeCtx.fillStyle = col; ctdeCtx.beginPath(); ctdeCtx.arc(x, y, 13, 0, Math.PI * 2); ctdeCtx.fill();
+        ctdeCtx.fillStyle = C.fg; ctdeCtx.font = 'bold 11px monospace'; ctdeCtx.textAlign = 'center';
+        ctdeCtx.fillText(lbl, x, y + 4);
+      });
+
+      ctdeCtx.fillStyle = C.fg; ctdeCtx.font = 'bold 12px monospace'; ctdeCtx.textAlign = 'center';
+      const leftLbl = activeParadigm === 'ctde' ? '训练: 紫圈全局 Critic | 实战: 蓝圈独立 Actor'
+        : (activeParadigm === 'iql' ? '各自盲训: 队友被当成环境噪声!' : '全局强耦合: 联合动作维数爆炸!');
+      ctdeCtx.fillText(leftLbl, cx, 26);
+
+      // Right half: Animated Value Loss / Win Rate Stability Curve
+      const gx = splitX + 24, gw = W - splitX - 42, gy = 48, gh = H - 84;
+      ctdeCtx.strokeStyle = C.border; ctdeCtx.strokeRect(gx, gy, gw, gh);
+      ctdeCtx.fillStyle = C.muted; ctdeCtx.font = '11px monospace'; ctdeCtx.textAlign = 'left';
+      ctdeCtx.fillText('训练期梯度稳定度 / 胜率曲线', gx, 30);
+
+      ctdeCtx.beginPath();
+      const col = activeParadigm === 'ctde' ? C.ok : (activeParadigm === 'iql' ? C.err : C.warn);
+      ctdeCtx.strokeStyle = col; ctdeCtx.lineWidth = 2.4;
+      const steps = 60;
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        let yVal = 0.5;
+        if (activeParadigm === 'ctde') {
+          yVal = 0.22 + 0.70 * (1 - Math.exp(-3.4 * u)) + Math.sin(u * 14 + globalT * 2) * 0.02;
+        } else if (activeParadigm === 'iql') {
+          yVal = 0.35 + Math.sin(u * 26 + globalT * 4) * 0.22 + Math.cos(u * 11 - globalT * 3) * 0.12;
+        } else {
+          yVal = 0.18 + 0.25 * u + Math.sin(u * 12 + globalT * 2) * 0.05;
+        }
+        const px = gx + u * gw;
+        const py = gy + gh - Math.max(0.05, Math.min(0.95, yVal)) * gh;
+        if (i === 0) ctdeCtx.moveTo(px, py); else ctdeCtx.lineTo(px, py);
+      }
+      ctdeCtx.stroke();
+      ctdeCtx.fillStyle = col; ctdeCtx.font = 'bold 11px monospace'; ctdeCtx.textAlign = 'right';
+      ctdeCtx.fillText(activeParadigm === 'ctde' ? '平滑爬升 → 95.7%' : (activeParadigm === 'iql' ? '非平稳剧烈震荡' : '样本效率极低'), gx + gw - 6, gy + 18);
+    }
+
+    // =========================================================================
+    // SECTION 3: MARL ABLATION MECHANISM BUILDER
+    // =========================================================================
+    const MARL_TECHS = [
+      {
+        id: 'ego', name: 'Ego-Centric 旋转不变', tag: '观测对称', on: true,
+        winDelta: 14, sym: true,
+        what: '坐标/速度按自身朝向旋转，彻底消除出生侧记忆。',
+        without: 'A 在 -x 7/0/3，换到 +x 瞬间崩成 0/9/1。',
+        with: '镜像 -x vs +x 达到 4/6 vs 5/5，0 平局。'
+      },
+      {
+        id: 'bptt', name: 'Critic 预热 + BPTT(16)', tag: '稳态记忆', on: true,
+        winDelta: 15,
+        what: '前 4 轮冻结 Actor 用大 lr 预热 Critic，不跨局连续切片训 LSTM。',
+        without: '随机 40 万参数 Critic 拿噪声锤死热启动策略。',
+        with: '6k 步即稳压 BC 锚点，LSTM 真正学出冷却/追击节奏。'
+      },
+      {
+        id: 'unlock', name: '选择性 KL + 解锁战术/后撤', tag: '破天花板', on: true,
+        winDelta: 22, tac: true,
+        what: '基础头留弱 KL 防崩，解放被 BC 压死的战术头与 -9.08 后撤 logit。',
+        without: '全头前向 KL 把策略死锁在 54% 天花板，永不举盾不风筝。',
+        with: 'standard 54%→88%，无盾风筝率 0.002%→22%，全装备 97.25%。'
+      },
+      {
+        id: 'pfsp', name: 'EMA-PFSP + 双门控晋级', tag: '防遗忘', on: true,
+        winDelta: 12,
+        what: '永久 pin 锚点与标准对手，优先抽难对手，双门控全过才入池。',
+        without: '自博弈陷入石头剪刀布循环，打赢自己却打不过标准脚本。',
+        with: 'update 36 以 standard 12/12 + anchor 12/12 全胜稳健晋级。'
+      },
+      {
+        id: 'reward', name: '对称分账 (α=0.5) + 平局罚', tag: '防搭便车', on: true,
+        winDelta: 10,
+        what: '个体贡献与团队胜负各占 50%，叠加 -2.0 超时平局惩罚与零延迟归因。',
+        without: 'r2=team-r1 把伤害免费送给 A2；双方消极对峙拖出大量平局。',
+        with: '600+ / 1,200+ 局测试全程 0 平局，激发真实协同分工。'
+      },
+      {
+        id: 'pointer', name: '变长 Attention + 潜角色', tag: '跨规模/Mob', on: true,
+        winDelta: 11,
+        what: '集合注意力 + 指针锁敌 + 514 参数动态潜角色，零槽位硬编码。',
+        without: '只能写死 2v2 双权重，换 3v3/4v4 或原版 Mob 维度崩塌。',
+        with: '单份 1.1 MB 权重通吃 1v1–4v4 (95.7%) 与零样本 Mob (93.5%)。'
+      }
+    ];
+
+    let focusedTech = 'unlock';
+    function renderMARL() {
+      document.getElementById('marl-blocks').innerHTML = MARL_TECHS.map(t => `
+        <div data-tid="${t.id}" class="marl-card cursor-pointer rounded-xl border p-3 transition ${t.id === focusedTech ? 'border-[var(--primary)] bg-[var(--card)]' : 'border-[var(--border)] bg-[var(--card)]/70'} ${t.on ? '' : 'opacity-60'}">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-bold text-xs">${t.name}</span>
+            <button data-toggle-tid="${t.id}" class="px-2 py-0.5 rounded-full text-xs font-mono ${t.on ? 'bg-[var(--success)] text-[var(--primary-foreground)]' : 'bg-[var(--secondary)] text-[var(--muted-foreground)]'}">${t.on ? 'ON' : 'OFF'}</button>
+          </div>
+          <div class="flex items-center justify-between mt-1.5 text-xs">
+            <span class="font-mono px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--border)]">${t.tag}</span>
+            <span class="font-mono" style="color:${t.on ? 'var(--success)' : 'var(--error)'}">${t.on ? `+${t.winDelta}pp` : '已关闭'}</span>
+          </div>
+        </div>
+      `).join('');
+
+      const win = Math.min(96.0, 12 + MARL_TECHS.reduce((s, t) => s + (t.on ? t.winDelta : 0), 0));
+      const egoOn = MARL_TECHS.find(t => t.id === 'ego').on;
+      const unlockOn = MARL_TECHS.find(t => t.id === 'unlock').on;
+      const ptrOn = MARL_TECHS.find(t => t.id === 'pointer').on;
+      const pfspOn = MARL_TECHS.find(t => t.id === 'pfsp').on;
+
+      document.getElementById('m-win').textContent = `${win.toFixed(1)}%`;
+      document.getElementById('m-win').style.color = win >= 85 ? 'var(--success)' : (win >= 60 ? 'var(--warning)' : 'var(--error)');
+      document.getElementById('m-bias').textContent = egoOn ? '~0%' : '70% 偏';
+      document.getElementById('m-bias').style.color = egoOn ? 'var(--success)' : 'var(--error)';
+      document.getElementById('m-tac').textContent = unlockOn ? '涌现 ✓' : '锁死 ✗';
+      document.getElementById('m-tac').style.color = unlockOn ? 'var(--chart-1)' : 'var(--error)';
+
+      document.getElementById('marl-meter-bars').innerHTML = [
+        ['跨规模泛化 (2v2→4v4)', ptrOn ? 96 : 38, 'var(--chart-1)'],
+        ['战术与角色涌现度', (unlockOn ? 65 : 8) + (MARL_TECHS.find(t => t.id === 'reward').on ? 30 : 0), 'var(--chart-2)'],
+        ['长期训练抗遗忘稳态', (pfspOn ? 50 : 12) + (MARL_TECHS.find(t => t.id === 'bptt').on ? 45 : 10), 'var(--chart-4)']
+      ].map(([l, v, c]) => `
+        <div>
+          <div class="flex justify-between font-mono"><span>${l}</span><span>${v}%</span></div>
+          <div class="h-2 rounded-full bg-[var(--background)] overflow-hidden mt-0.5"><div class="bar-fill h-full" style="width:${v}%; background:${c}"></div></div>
+        </div>
+      `).join('');
+
+      const cur = MARL_TECHS.find(t => t.id === focusedTech);
+      document.getElementById('marl-spotlight').innerHTML = `
+        <div class="font-bold text-sm">${cur.name}</div>
+        <div class="text-[var(--muted-foreground)]">${cur.what}</div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+          <div class="p-2 rounded-lg bg-[var(--card)] border border-[var(--border)]"><span style="color:var(--error)" class="font-bold">去掉它：</span>${cur.without}</div>
+          <div class="p-2 rounded-lg bg-[var(--card)] border border-[var(--border)]"><span style="color:var(--success)" class="font-bold">加上它：</span>${cur.with}</div>
+        </div>
+      `;
+
+      document.querySelectorAll('.marl-card').forEach(el => el.onclick = e => {
+        if (e.target.dataset.toggleTid) return;
+        focusedTech = el.dataset.tid;
+        renderMARL();
+      });
+      document.querySelectorAll('[data-toggle-tid]').forEach(btn => btn.onclick = e => {
+        e.stopPropagation();
+        const t = MARL_TECHS.find(x => x.id === btn.dataset.toggleTid);
+        t.on = !t.on; focusedTech = t.id;
+        renderMARL();
+      });
+    }
+    document.getElementById('btn-marl-all').onclick = () => { MARL_TECHS.forEach(t => t.on = true); renderMARL(); };
+    renderMARL();
+
+    // =========================================================================
+    // SECTION 4: WHY ROLE ALLOCATION SELF-EMERGES (ANIMATED 4-STAGE DEMO)
+    // =========================================================================
+    const EMERGE_STAGES = [
+      {
+        title: 'Stage ① Update 0：完全对称起点（同权重、同奖励、零分工）',
+        pill: '胜率 54% · 互相吃满集火',
+        mech: [
+          ['起点对称', 'A1 与 A2 从一模一样的 ego-bc 权重初始化，奖励函数完全对称。'],
+          ['无分工困境', '两人同时直线硬冲，既不举盾也不侧移，被敌方集火迅速双双掉血。'],
+          ['探索解锁', '开启 --unlock-tactical-heads 后，每个智能体获得 ~25% 随机战术探索。']
+        ]
+      },
+      {
+        title: 'Stage ② Update 16：对称性破缺（偶然配合触发超高团队正反馈）',
+        pill: '胜率 72% · 梯度放大差异',
+        mech: [
+          ['偶发高回报', '某局探索中：A2 刚好挡在前面举盾吃下 100% 剑伤，A1 绕侧无伤输出！'],
+          ['对称奖励放大', 'α=0.5 团队奖励让“A2 扛伤 + A1 绕打”同时拿高分，PPO 梯度锁定分工倾向。'],
+          ['马太效应', 'A2 越爱举盾 → 敌方仇恨越锁 A2 → A1 越敢无盾侧移猛攻！']
+        ]
+      },
+      {
+        title: 'Stage ③ Update 36：自发涌现纳什分工（双门控 12/12 全胜晋级）',
+        pill: '胜率 88% · A1 侧移 81% / A2 举盾 65%',
+        mech: [
+          ['主攻手 A1', '侧移率飙升至 81.2%，后期更进一步演化出 81.4% 跳劈暴击！'],
+          ['盾牌前排 A2', '举盾率稳定在 65.0%，主动卡位吸收敌方第一轮爆发伤害。'],
+          ['零硬编码证明', '全程没有 a2_adapter、没有角色标签，纯粹由 MARL 博弈涌现。']
+        ]
+      },
+      {
+        title: 'Stage ④ Phase 3 Shared-Role：仅 514 参数实现单权重动态换位',
+        pill: '3v3/4v4 双 100% · [0.493, 0.507]',
+        mech: [
+          ['摆脱槽位绑定', '双权重没法直接扩到 3v3/4v4；改用单权重 + 2 维 Dynamic Latent Role。'],
+          ['看局势实时换位', '前排残血自动切回 Role 0 后撤绕打，满血队友自动切 Role 1 顶上举盾！'],
+          ['极简高效', 'role_selector 仅 514 参数，1 份 1.1 MB 权重在 2v2–4v4 全面反超双权重。']
+        ]
+      }
+    ];
+
+    let emergeStage = 2;
+    function setEmergeStage(s) {
+      emergeStage = s;
+      document.querySelectorAll('.es-btn').forEach(b => {
+        const on = Number(b.dataset.es) === s;
+        b.classList.toggle('tab-active', on);
+        b.classList.toggle('bg-[var(--card)]', !on);
+      });
+      const st = EMERGE_STAGES[s];
+      document.getElementById('emerge-canvas-title').textContent = st.title;
+      document.getElementById('emerge-reward-pill').textContent = st.pill;
+      document.getElementById('emerge-mech-steps').innerHTML = st.mech.map(([k, v], i) => `
+        <div class="flex gap-2 items-start">
+          <span class="font-mono font-bold px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] shrink-0" style="color:var(--primary)">${i + 1}</span>
+          <div><strong>${k}：</strong><span class="text-[var(--muted-foreground)]">${v}</span></div>
+        </div>
+      `).join('');
+    }
+    document.querySelectorAll('.es-btn').forEach(b => b.onclick = () => setEmergeStage(Number(b.dataset.es)));
+    setEmergeStage(2);
+
+    document.getElementById('emerge-real-bars').innerHTML = [
+      ['ego-bc 锚点', 0, 0, 0],
+      ['CTDE A1 (主攻)', 81.2, 0, 0],
+      ['CTDE A2 (盾前排)', 0, 65.0, 0],
+      ['upd40 A1 (跳劈)', 81.6, 0, 81.4],
+      ['upd40 A2 (盾+跳)', 0, 39.8, 39.4]
+    ].map(([n, st, sh, jp]) => `
+      <div class="grid grid-cols-12 items-center gap-1.5">
+        <span class="col-span-4 truncate">${n}</span>
+        <div class="col-span-8 grid grid-cols-3 gap-1">
+          <div class="h-4 rounded bg-[var(--card)] overflow-hidden relative"><div class="h-full" style="width:${st}%; background:var(--chart-1)"></div><span class="absolute inset-0 flex items-center justify-center text-[10px]">${st}%</span></div>
+          <div class="h-4 rounded bg-[var(--card)] overflow-hidden relative"><div class="h-full" style="width:${sh}%; background:var(--chart-2)"></div><span class="absolute inset-0 flex items-center justify-center text-[10px]">${sh}%</span></div>
+          <div class="h-4 rounded bg-[var(--card)] overflow-hidden relative"><div class="h-full" style="width:${jp}%; background:var(--chart-4)"></div><span class="absolute inset-0 flex items-center justify-center text-[10px]">${jp}%</span></div>
+        </div>
+      </div>
+    `).join('');
+
+    // Animated Role Emergence Canvas
+    const emergeCanvas = document.getElementById('emerge-canvas');
+    const emergeCtx = emergeCanvas.getContext('2d');
+    function drawEmerge() {
+      const dpr = window.devicePixelRatio || 1;
+      const W = Math.max(320, emergeCanvas.getBoundingClientRect().width);
+      const H = 300;
+      if (emergeCanvas.width !== Math.round(W * dpr) || emergeCanvas.height !== Math.round(H * dpr)) {
+        emergeCanvas.width = Math.round(W * dpr); emergeCanvas.height = Math.round(H * dpr);
+      }
+      emergeCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const C = themeColors();
+      emergeCtx.fillStyle = C.bg; emergeCtx.fillRect(0, 0, W, H);
+
+      // Subtle arena frame
+      emergeCtx.strokeStyle = C.border; emergeCtx.strokeRect(14, 14, W - 28, H - 28);
+      const cy = H * 0.54;
+      const ex = W * 0.68, e1y = cy - 42, e2y = cy + 42;
+
+      // Draw enemies
+      [[ex, e1y, 'B1'], [ex, e2y, 'B2']].forEach(([x, y, id]) => {
+        emergeCtx.fillStyle = C.err; emergeCtx.beginPath(); emergeCtx.arc(x, y, 15, 0, Math.PI * 2); emergeCtx.fill();
+        emergeCtx.fillStyle = C.fg; emergeCtx.font = 'bold 11px monospace'; emergeCtx.textAlign = 'center';
+        emergeCtx.fillText(id, x, y + 4);
+      });
+
+      const osc = Math.sin(globalT * 2.2);
+      const swap = emergeStage === 3 && Math.sin(globalT * 0.9) > 0;
+      let a1, a2, a3 = null;
+
+      if (emergeStage === 0) {
+        // Both charge straight in, take heavy fire
+        a1 = { x: W * 0.42 + osc * 12, y: cy - 34, shield: false, lbl: 'A1 (硬冲)', col: C.c1 };
+        a2 = { x: W * 0.42 - osc * 12, y: cy + 34, shield: false, lbl: 'A2 (硬冲)', col: C.c1 };
+      } else if (emergeStage === 1) {
+        // Symmetry breaking: A2 occasionally shields, A1 starts curving out
+        a1 = { x: W * 0.46 + osc * 18, y: cy - 72, shield: false, lbl: 'A1 (试探绕侧)', col: C.c1 };
+        a2 = { x: W * 0.48, y: cy + 16, shield: osc > -0.2, lbl: 'A2 (偶发举盾)', col: C.c2 };
+      } else if (emergeStage === 2) {
+        // Emergent Tank + Flanker
+        a1 = { x: ex - 44 + Math.cos(globalT * 2.6) * 34, y: e1y - 44 + Math.sin(globalT * 2.6) * 18, shield: false, lbl: 'A1 侧移主攻(81%)', col: C.c1 };
+        a2 = { x: W * 0.50, y: cy + 6, shield: true, lbl: 'A2 举盾前排(65%)', col: C.c2 };
+      } else {
+        // Phase 3 Dynamic Role Swap (3v3!)
+        a1 = swap
+          ? { x: W * 0.50, y: cy - 6, shield: true, lbl: 'A1 → 补位盾[R1]', col: C.c2 }
+          : { x: ex - 52 + Math.cos(globalT * 2.6) * 28, y: e1y - 48, shield: false, lbl: 'A1 侧移主攻[R0]', col: C.c1 };
+        a2 = swap
+          ? { x: ex - 52 + Math.cos(globalT * 2.6) * 28, y: e2y + 44, shield: false, lbl: 'A2 残血转绕打[R0]', col: C.c1 }
+          : { x: W * 0.50, y: cy + 12, shield: true, lbl: 'A2 举盾吸伤[R1]', col: C.c2 };
+        a3 = { x: W * 0.34 + Math.sin(globalT * 2) * 20, y: cy + 70, shield: false, lbl: 'A3 同权重集火[R0]', col: C.c4 };
+      }
+
+      // Aggro & Attack lines
+      emergeCtx.save();
+      emergeCtx.setLineDash([5, 4]); emergeCtx.lineWidth = 1.8;
+      if (emergeStage >= 2) {
+        // Enemies aggro onto shield tank!
+        const tank = a2.shield ? a2 : a1;
+        emergeCtx.strokeStyle = C.err;
+        [[ex, e1y], [ex, e2y]].forEach(([x, y]) => {
+          emergeCtx.beginPath(); emergeCtx.moveTo(x, y); emergeCtx.lineTo(tank.x + 18, tank.y); emergeCtx.stroke();
+        });
+        // Flankers strike B1 freely
+        emergeCtx.strokeStyle = C.ok;
+        [a1, a2, a3].filter(a => a && !a.shield).forEach(f => {
+          emergeCtx.beginPath(); emergeCtx.moveTo(f.x, f.y); emergeCtx.lineTo(ex, e1y); emergeCtx.stroke();
+        });
+      } else {
+        emergeCtx.strokeStyle = C.err;
+        emergeCtx.beginPath(); emergeCtx.moveTo(ex, e1y); emergeCtx.lineTo(a1.x, a1.y); emergeCtx.stroke();
+        emergeCtx.beginPath(); emergeCtx.moveTo(ex, e2y); emergeCtx.lineTo(a2.x, a2.y); emergeCtx.stroke();
+      }
+      emergeCtx.restore();
+
+      [a1, a2, a3].filter(Boolean).forEach(a => {
+        if (a.shield) {
+          emergeCtx.strokeStyle = C.c2; emergeCtx.lineWidth = 4;
+          emergeCtx.beginPath(); emergeCtx.arc(a.x, a.y, 22, -0.95, 0.95); emergeCtx.stroke();
+        }
+        emergeCtx.fillStyle = a.col; emergeCtx.beginPath(); emergeCtx.arc(a.x, a.y, 15, 0, Math.PI * 2); emergeCtx.fill();
+        emergeCtx.fillStyle = C.fg; emergeCtx.font = 'bold 11px monospace'; emergeCtx.textAlign = 'center';
+        emergeCtx.fillText(a.lbl, a.x, a.y - 24);
+      });
+
+      emergeCtx.fillStyle = C.muted; emergeCtx.font = '11px monospace'; emergeCtx.textAlign = 'left';
+      emergeCtx.fillText(emergeStage >= 2 ? '红虚线=敌方仇恨被盾牌吸收 | 绿虚线=侧翼无伤收割' : '双方对称硬拼，承伤无差异', 24, H - 22);
+    }
+
+    // =========================================================================
+    // SECTION 5: INTERACTIVE 13-NODE PYTORCH NEURAL NETWORK DIAGRAM
+    // =========================================================================
+    const NN_META = {
+      inp_self:    ['self_vec (7d → 128)', '1,024 params', '移除世界坐标，仅留血量/距墙/半径/朝向等旋转不变量。'],
+      inp_team:    ['team (3d → 128)', '512 params', '编码在场实体数、队友数、锁敌状态，辅助跨规模感知。'],
+      inp_equip:   ['self_equip (4d → 128, Zero-Init)', '640 params', '零初始化热接 717d 旧权重，感知 [有盾, 武器, 护甲, 攻击冷却]。'],
+      inp_ent:     ['7 × Entity (101d → 128)', '13,312 params', '共享 MLP+LN+GELU 编码 7 个实体槽（位置/物种/装备/特殊状态）。'],
+      mha:         ['4-Head MultiheadAttention', '66,304 params', 'key_padding_mask 屏蔽空槽，输出聚合 self_out 与个体 ent_out(7×128)。'],
+      pool:        ['Masked Mean Pool', '16,512 params', '仅对有效存活实体做均值池化，确保 1v1 到 4v4 特征尺度一致。'],
+      role:        ['Dynamic Latent Role (num_roles=2)', '仅 514 params!', 'p=softmax(sel(emb)); emb += p@E_role — 零槽位硬编码实现动态分工。'],
+      lstm:        ['LSTMCell (128 → 128)', '132,096 params', '每名智能体独立维护 (h,c)，训练期严格按回合做 seq_len=16 切片 BPTT。'],
+      pointer:     ['PointerTargetHead', '33,025 params', 'Q(h_t)·K(ent_out)/√128，队友与阵亡槽硬置 -1e9，人数无关零误锁。'],
+      actions:     ['7 Concurrent Action Heads', '2,193 params', '单步并发输出 fwd/strf/atk/shld/jmp/spr/use；已解锁战术头与后撤。'],
+      shield_mask: ['Hard Shield Mask (-1e4)', '0 params', 'has_shield==0 时强置 shield=1 为 -1e4（非 -inf 防 NaN），无盾误举盾=0%。'],
+      critic:      ['EntityValueNet (Training-Only)', '115,585 params', 'Attn(obs) ⊕ 5d team_stats → V_i(s)，前 4 轮冻结 Actor 预热稳梯度。'],
+      kl_gate:     ['选择性 KL + EMA-PFSP + 风筝 Shaping', '训练引擎', '锚定基础头、释放战术/后撤头，对称分账 α=0.5 杜绝平局与遗忘。']
+    };
+
+    let nnModel = 'equip', nnView = 'infer', nnSel = 'mha', nnHasShield = false;
+    function renderNN() {
+      document.querySelectorAll('.nn-model-btn').forEach(b => {
+        const on = b.dataset.nnModel === nnModel;
+        b.classList.toggle('tab-active', on);
+        b.classList.toggle('text-[var(--muted-foreground)]', !on);
+      });
+      document.querySelectorAll('.nn-view-btn').forEach(b => {
+        const on = b.dataset.nnView === nnView;
+        b.classList.toggle('tab-active', on);
+        b.classList.toggle('text-[var(--muted-foreground)]', !on);
+      });
+      const eq = nnModel === 'equip', ro = nnModel !== 'ctde', tr = nnView === 'train';
+      document.getElementById('n-equip').classList.toggle('is-dim', !eq);
+      document.getElementById('n-mask').classList.toggle('is-dim', !eq);
+      document.getElementById('e-eq-mha').classList.toggle('wire-dim', !eq);
+      document.getElementById('e-eq-mask').classList.toggle('wire-dim', !eq);
+      document.getElementById('e-eq-mask-lbl').style.opacity = eq ? '1' : '0.2';
+      document.getElementById('n-role').classList.toggle('is-dim', !ro);
+      document.getElementById('nn-role-tag').textContent = ro ? '均衡激活 [0.493, 0.507]' : '双独立权重模式（无潜角色）';
+      document.getElementById('nn-tzone').style.opacity = tr ? '1' : '0.2';
+      document.getElementById('nn-tnodes').style.opacity = tr ? '1' : '0.2';
+      document.getElementById('nn-tedges').style.opacity = tr ? '1' : '0.15';
+      document.getElementById('nn-mask-tag').textContent = nnHasShield ? '当前: 有盾 (放行 shield=1 格挡)' : '当前: 无盾 → shield=1 已硬屏蔽 -1e4!';
+
+      document.querySelectorAll('#nn-svg .svg-node').forEach(g => g.classList.toggle('is-active', g.dataset.nn === nnSel));
+      document.querySelectorAll('#nn-edges .wire').forEach(w => {
+        const hot = w.dataset.f === nnSel || w.dataset.t === nnSel;
+        w.classList.toggle('wire-hot', hot && w.id !== 'e-eq-mask');
+        if (w.id !== 'e-eq-mask') w.setAttribute('marker-end', hot ? 'url(#na-p)' : 'url(#na-m)');
+      });
+
+      const [t, p, d] = NN_META[nnSel];
+      document.getElementById('nn-detail').innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2"><span class="font-bold text-sm">${t}</span><span class="font-mono px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)]" style="color:var(--primary)">${p}</span></div>
+          <span class="text-[var(--muted-foreground)]">${d}</span>
+        </div>
+      `;
+    }
+    document.querySelectorAll('#nn-svg .svg-node').forEach(g => g.onclick = () => {
+      nnSel = g.dataset.nn;
+      if ((nnSel === 'critic' || nnSel === 'kl_gate') && nnView !== 'train') nnView = 'train';
+      renderNN();
+    });
+    document.querySelectorAll('.nn-model-btn').forEach(b => b.onclick = () => { nnModel = b.dataset.nnModel; renderNN(); });
+    document.querySelectorAll('.nn-view-btn').forEach(b => b.onclick = () => { nnView = b.dataset.nnView; renderNN(); });
+    document.getElementById('btn-nn-shield').onclick = e => {
+      nnHasShield = !nnHasShield;
+      e.target.textContent = nnHasShield ? '模拟: 有盾 (放行举盾)' : '模拟: 无盾 (触发硬屏蔽)';
+      renderNN();
+    };
+    renderNN();
+
+    // =========================================================================
+    // SECTION 5.5: PITFALLS & BREAKTHROUGHS TIMELINE
+    // =========================================================================
+    const PF_STAGES = [
+      {
+        id: 'b1', label: '① 早期 B1', metric: '固定侧 90% → 换边 0%',
+        summary: '看似 90% 高分，实则藏着世界坐标泄漏、硬编码角色与不对称配装三大假象。',
+        items: [
+          { title: '极端 Side Bias（换边崩塌）', symptom: '-x 侧 7/0/3，换到 +x 侧骤降至 0/9/1', cause: '喂入世界坐标 localX/z/self_yaw + 视角硬编码 A1', fix: 'ego_centric=True 自我中心旋转 + entityFocusStats 对称', result: '镜像 4/6 vs 5/5 · 0 平局' },
+          { title: '铁甲 0/10 假失败', symptom: '看似模型完全打不穿铁甲（0/10）', cause: 'applyLoadout() 写死 A 队永远无甲，只给 B 队穿铁甲', fix: '抽出 resolveGear() 支持 aGear/bGear 对称配装', result: '公平铁甲 0/10 → 96%→100%' },
+          { title: '硬编码伪分工', symptom: '靠 a2_adapter 外挂充当双角色', cause: '冻结 A1 只训 A2 残差，无法扩展人数也非真涌现', fix: '彻底废弃 adapter，改对称起点独立 Actor / 潜角色', result: '真角色自涌现' }
+        ]
+      },
+      {
+        id: 'p1', label: '② Phase 1 攻坚', metric: '0W/2L/8D → 88% 逆转',
+        summary: '11-22～24 MARL 连续退化，逐层审计源码揪出环境、时钟、基础设施与算法 5 大连环坑。',
+        items: [
+          { title: '6-tick 步长失真 + 奖励泄漏', symptom: '大量拖平局，A2 免费搭便车', cause: '每 bot 后插 waitTicks(1) 拖成串行；r2=team-r1 错归因', fix: '恢复 2-tick 同步 + attributeDamage + 对称分账 α=0.5', result: '600+ 局全程 0 平局' },
+          { title: '第 8 局断崖崩塌 + 时钟漂移', symptom: '长跑污染断连；单服 84% vs 4 服 54%；盾挡不住剑', cause: '短连接 RCON 120ms + Date.now() 冷却 + 每步重发举盾前摇', fix: '长连接 RCON(12ms) + 虚拟 tick 冷却 + shieldRaised 保持', result: '连续千局零断连 · 盾挡 100%' },
+          { title: '冷启动 Critic + KL 锁死战术头', symptom: '越训越差，或死锁在 54% 天花板零举盾', cause: '随机 Critic lr=1e-5 毒害策略；全头 KL 压死非教师头', fix: '4 轮 Critic 预热(3e-4) + BPTT(16) + --unlock-tactical-heads', result: 'standard 88% · agg +44pp' }
+        ]
+      },
+      {
+        id: 'p3a', label: '③ Phase 3A 跨规模', metric: '3v3/4v4 双 100%',
+        summary: '从双权重 2v2 升级为单权重通吃 2v2–4v4，并解决混训少打多引发的追骷髅超时陷阱。',
+        items: [
+          { title: '双权重 & 固定 Critic 写死 2v2', symptom: 'a1/a2 两套权重和 1439 维 Critic 无法直扩 3v3/4v4', cause: '输入拼接与槽位绑定导致人数扩展受限', fix: '单权重 + 514 参数 Dynamic Latent Role + 变长 EntityValueNet', result: '纯 PvP 95.71% · 双满分' },
+          { title: '混训少打多导致追骷髅超时', symptom: 'v2 混训把 2v3 提到 70%，但打骷髅出现 18 局超时平局', cause: '高举盾率 (0.56) 在 MC 里减速 80%，追不上后撤弓箭骷髅', fix: '保留 Shared-Role-v1 + 推理层轻量 chaseGuard (dist>4.5 放盾疾跑)', result: '零退化根治追骷髅' },
+          { title: '非对称场景污染 PFSP 胜率', symptom: '把少打多或怪局混进对手池记分会拉歪采样分布', cause: 'PFSP 误将天然劣势局算成主对手难打', fix: '非对称/含怪场景自动切标准对手并跳过 PFSP 记分', result: '4 路混训稳态收敛' }
+        ]
+      },
+      {
+        id: 'p3b', label: '④ Phase 3B 装备风筝', metric: '后撤 0.002% → 97.25%',
+        summary: '脱掉盾牌后暴露出“空手乱举盾”与“后撤 logit 被 BC 压死在 -9.08”两大深坑。',
+        items: [
+          { title: '无装备感知，无盾乱举盾', symptom: '空手/无盾铁剑时仍高频尝试举盾减速挨打', cause: '717 维观测不含自身装备与冷却，策略默认自己有盾', fix: '零初始化追加 4 维 self_equip + 无盾硬屏蔽 shield=-1e4 (防NaN)', result: '无盾举盾严格 0.0%' },
+          { title: 'BC 把后撤 logit 压死在 -9.08', symptom: '无盾冷却期只会站撸换血，后撤概率仅 0.002%', cause: '早期脚本教师几乎不后撤，BC 把 back 头训到极端饱和', fix: '--unlock-back 温度柔和 0.35x 并重置 back 行，解除后撤 KL', result: '后撤涌现 18–22%' },
+          { title: '冷却风筝如何不干扰带盾格挡', symptom: '若全局鼓励后撤会破坏带盾近战抗伤节奏', cause: '带盾与无盾最优微操截然相反', fix: '无盾条件 Shaping：仅 has_shield==0 且 cd<0.78 奖后撤、cd≥0.85 奖压进', result: '全装备 97.25% · 四项满分' }
+        ]
+      },
+      {
+        id: 'p4', label: '⑤ Phase 4 野外落地', metric: '427/427 测试全绿',
+        summary: '把竞技场 1.1 MB 模型真正接回伴游主链路，攻克野外地形、防误伤主人与故障容错。',
+        items: [
+          { title: '野外起伏地形卡脚', symptom: '竞技场是平地，野外 1 格台阶容易卡住走位', cause: '模型动作空间不含复杂寻路建桥', fix: 'nvnPolicyCombat 实时探测 4 向地形，自动注入 1 格跨障辅助', result: '野外绕打丝滑不卡脚' },
+          { title: '护主协同绝不误伤主人', symptom: '护主反射接管后需与真人主人并肩打怪', cause: '若未标记队友身份，Pointer 可能误锁主人', fix: '将主人实时编码为 isAlly=true，Pointer 硬屏蔽 -1e9 绝不误锁', result: '人机零误伤协同' },
+          { title: '推理服务异常不能拖垮陪玩', symptom: 'Python 进程若重启或卡顿可能锁死唯一身体调度器', cause: '跨语言 TCP 调用存在网络/进程异常风险', fix: '强限时 150ms 超时熔断 → 毫秒降级 mineflayer-pvp + 清空按键', result: '零侵入高可用兜底' }
+        ]
+      }
+    ];
+
+    let activePf = 'p1';
+    function renderPitfalls() {
+      document.getElementById('pf-stage-tabs').innerHTML = PF_STAGES.map(s => `
+        <button data-pf="${s.id}" class="pf-btn px-2.5 py-1.5 rounded-lg border transition ${s.id === activePf ? 'tab-active' : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'}">${s.label}</button>
+      `).join('');
+      const st = PF_STAGES.find(s => s.id === activePf);
+      document.getElementById('pf-header').innerHTML = `
+        <span class="font-medium">${st.summary}</span>
+        <span class="font-mono font-bold px-2.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] shrink-0" style="color:var(--success)">${st.metric}</span>
+      `;
+      document.getElementById('pf-cards').innerHTML = st.items.map(it => `
+        <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3.5 space-y-2 flex flex-col justify-between">
+          <div class="space-y-1.5">
+            <div class="font-bold text-sm">${it.title}</div>
+            <div class="p-2 rounded-lg bg-[var(--card)] border border-[var(--border)]"><span style="color:var(--error)" class="font-bold">坑/现象：</span><span class="text-[var(--muted-foreground)]">${it.symptom}</span></div>
+            <div><span style="color:var(--warning)" class="font-bold">真因：</span><span class="text-[var(--muted-foreground)]">${it.cause}</span></div>
+            <div><span style="color:var(--chart-1)" class="font-bold">破局：</span><span>${it.fix}</span></div>
+          </div>
+          <div class="pt-1 font-mono font-bold" style="color:var(--success)">→ ${it.result}</div>
+        </div>
+      `).join('');
+      document.querySelectorAll('.pf-btn').forEach(b => b.onclick = () => { activePf = b.dataset.pf; renderPitfalls(); });
+    }
+    renderPitfalls();
+
+    // =========================================================================
+    // SECTION 6: COMPACT 50-SEED BENCHMARKS + LIVE TACTICAL SANDBOX
+    // =========================================================================
+    const BENCHES = {
+      scale: {
+        title: 'Shared-Role-v1 单权重 2v2–4v4（400 局 · 0 平局）', badge: '95.71% 纯PvP',
+        rows: [
+          ['3v3_standard', 100, '50/0/0', 'var(--success)'],
+          ['4v4_fair_iron', 100, '50/0/0', 'var(--success)'],
+          ['2v2_standard', 98, '49/1/0', 'var(--chart-1)'],
+          ['4v4_standard', 98, '49/1/0', 'var(--chart-1)'],
+          ['2v2_fair_iron', 98, '49/1/0', 'var(--chart-1)'],
+          ['2v2_aggressive (held-out)', 90, '45/5/0', 'var(--chart-2)'],
+          ['3v3_aggressive (held-out)', 86, '43/7/0', 'var(--chart-2)'],
+          ['3v3_player_2mob (零样本)', 86, '43/7/0', 'var(--chart-4)']
+        ]
+      },
+      equip: {
+        title: 'Equip-Kite-v1 全装备混合（400 局 · 无盾 0% 误举盾）', badge: '97.25% 总胜率',
+        rows: [
+          ['2v2 铁剑无盾', 100, '50/0/0', 'var(--success)'],
+          ['2v2 空手无盾', 100, '50/0/0', 'var(--success)'],
+          ['1v1 空手无盾', 100, '50/0/0', 'var(--success)'],
+          ['2v2 无盾 vs 僵+骷', 100, '承伤 9.44', 'var(--success)'],
+          ['2v2 铁甲无盾', 98, '49/1/0', 'var(--chart-1)'],
+          ['1v1 铁剑无盾', 94, '47/3/0', 'var(--chart-1)'],
+          ['2v2 铁剑+盾', 94, '47/3/0', 'var(--chart-2)'],
+          ['3v3 铁剑+盾', 92, '46/4/0', 'var(--chart-2)']
+        ]
+      },
+      mob: {
+        title: 'CTDE-Tactical-v1 零样本 Mob & 人怪（400 局 · 0 平局）', badge: '93.50% 零样本',
+        rows: [
+          ['2v2 vs 2 Zombie', 100, '50/0/0', 'var(--success)'],
+          ['2v2 vs 僵尸+骷髅', 100, '50/0/0', 'var(--success)'],
+          ['2v2 vs 僵尸+蜘蛛', 100, '50/0/0', 'var(--success)'],
+          ['2v2 vs 玩家+僵尸', 100, '50/0/0', 'var(--success)'],
+          ['2v2 vs 玩家+骷髅', 98, '49/1/0', 'var(--chart-1)'],
+          ['2v3 vs 玩家+僵+骷', 92, '46/4/0', 'var(--chart-2)'],
+          ['2v2 vs 僵+真爆炸苦力怕', 86, '43/7/0', 'var(--warning)'],
+          ['2v3 vs 2玩家+僵尸', 72, '36/14/0', 'var(--chart-4)']
+        ]
+      }
+    };
+
+    function renderBench(k) {
+      document.querySelectorAll('.b-tab').forEach(b => {
+        const on = b.dataset.b === k;
+        b.classList.toggle('tab-active', on);
+        b.classList.toggle('text-[var(--muted-foreground)]', !on);
+      });
+      const b = BENCHES[k];
+      document.getElementById('b-title').textContent = b.title;
+      document.getElementById('b-badge').textContent = b.badge;
+      document.getElementById('b-bars').innerHTML = b.rows.map(([n, pct, tag, col]) => `
+        <div class="space-y-1">
+          <div class="flex justify-between font-mono"><span>${n}</span><span><strong>${pct}%</strong> <span class="text-[var(--muted-foreground)]">(${tag})</span></span></div>
+          <div class="h-2.5 rounded-full bg-[var(--background)] overflow-hidden"><div class="bar-fill h-full rounded-full" style="width:${pct}%; background:${col}"></div></div>
+        </div>
+      `).join('');
+    }
+    document.querySelectorAll('.b-tab').forEach(b => b.onclick = () => renderBench(b.dataset.b));
+    renderBench('scale');
+
+    // Live Tactical Sandbox Canvas
+    const sbCanvas = document.getElementById('sb-canvas');
+    const sbCtx = sbCanvas.getContext('2d');
+    let sbMode = 'roles', sbN = 3, sbEquip = true, sbYaw = 0.5, sbEgo = true;
+    let sbA = [], sbE = [];
+
+    function resetSB() {
+      sbA = []; sbE = [];
+      if (sbMode === 'roles') {
+        for (let i = 0; i < sbN; i++) sbA.push({ id: `A${i+1}`, x: 130 + (i%2)*28, y: 70 + i*(150/Math.max(1,sbN-1)), hp: 20, role: i%2, cd: 0.9 });
+        for (let j = 0; j < sbN; j++) sbE.push({ id: `B${j+1}`, x: 450 - (j%2)*28, y: 70 + j*(150/Math.max(1,sbN-1)), hp: 20 });
+      } else if (sbMode === 'kite') {
+        sbA = [{ id: 'A1', x: 190, y: 145, hp: 20, cd: 1 }];
+        sbE = [{ id: 'B1', x: 390, y: 145, hp: 20, cd: 0.7 }];
+      }
+    }
+
+    function renderSBCtrl() {
+      const box = document.getElementById('sb-extra-ctrl');
+      if (sbMode === 'roles') {
+        box.innerHTML = [2, 3, 4].map(n => `<button data-n="${n}" class="sb-n px-2 py-1 rounded border border-[var(--border)] ${sbN===n?'tab-active':'bg-[var(--background)]'}">${n}v${n}</button>`).join('');
+        box.querySelectorAll('.sb-n').forEach(b => b.onclick = () => { sbN = Number(b.dataset.n); resetSB(); renderSBCtrl(); });
+      } else if (sbMode === 'kite') {
+        box.innerHTML = `<button id="sb-k-tog" class="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--background)]">${sbEquip ? '当前: Equip-Kite-v1' : '当前: 旧权重 (无风筝)'}</button>`;
+        document.getElementById('sb-k-tog').onclick = () => { sbEquip = !sbEquip; resetSB(); renderSBCtrl(); };
+      } else {
+        box.innerHTML = `<button id="sb-e-tog" class="px-2 py-1 rounded border border-[var(--border)] bg-[var(--background)]">${sbEgo?'Ego':'World'}</button><input id="sb-yaw" type="range" min="0" max="360" value="${Math.round(sbYaw*57.3)}" class="w-24 accent-[var(--primary)]" />`;
+        document.getElementById('sb-e-tog').onclick = () => { sbEgo = !sbEgo; renderSBCtrl(); };
+        document.getElementById('sb-yaw').oninput = e => { sbYaw = Number(e.target.value)*Math.PI/180; };
+      }
+    }
+
+    function drawSB() {
+      const dpr = window.devicePixelRatio || 1;
+      const W = Math.max(320, sbCanvas.getBoundingClientRect().width), H = 290;
+      if (sbCanvas.width !== Math.round(W*dpr) || sbCanvas.height !== Math.round(H*dpr)) { sbCanvas.width = Math.round(W*dpr); sbCanvas.height = Math.round(H*dpr); }
+      sbCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const C = themeColors();
+      sbCtx.fillStyle = C.bg; sbCtx.fillRect(0, 0, W, H);
+      sbCtx.strokeStyle = C.border; sbCtx.strokeRect(10, 10, W-20, H-20);
+      const sx = W / 580;
+
+      if (sbMode === 'roles') {
+        const alive = sbE.filter(e => e.hp > 0);
+        const tgt = alive.length ? alive.reduce((p, c) => c.hp < p.hp ? c : p, alive[0]) : null;
+        if (tgt) {
+          sbE.forEach((e, i) => { if (e.hp>0) { e.x = Math.max(240, Math.min(520, e.x + Math.cos(globalT+i)*0.5)); e.y = Math.max(40, Math.min(250, e.y + Math.sin(globalT*1.3+i)*0.7)); } });
+          sbA.forEach((a, i) => {
+            const dx = tgt.x - a.x, dy = tgt.y - a.y, d = Math.hypot(dx, dy) + 1e-5;
+            a.role = (i === 0) ? 1 : 0;
+            const spd = a.role === 1 ? 0.75 : 1.35;
+            const ux = dx/d, uy = dy/d, px = -uy, py = ux;
+            const sf = a.role === 0 ? Math.sin(globalT*2.3+i)*0.9 : 0;
+            if (d > 44) { a.x += ux*spd + px*sf; a.y += uy*spd + py*sf; }
+            else { a.x += px*sf; a.y += py*sf; a.cd += 0.028; if (a.cd >= 1) { a.cd = 0; tgt.hp = Math.max(0, tgt.hp - (a.role===0?2.1:1.0)); } }
+          });
+        } else resetSB();
+
+        sbA.forEach(a => {
+          if (!tgt) return;
+          sbCtx.save(); sbCtx.strokeStyle = a.role===0?C.c1:C.c2; sbCtx.setLineDash([4,4]); sbCtx.globalAlpha=0.6;
+          sbCtx.beginPath(); sbCtx.moveTo(a.x*sx, a.y); sbCtx.lineTo(tgt.x*sx, tgt.y); sbCtx.stroke(); sbCtx.restore();
+        });
+        sbE.forEach(e => {
+          if (e.hp<=0) return;
+          sbCtx.fillStyle = C.err; sbCtx.beginPath(); sbCtx.arc(e.x*sx, e.y, 12, 0, Math.PI*2); sbCtx.fill();
+          sbCtx.fillStyle = C.card; sbCtx.fillRect(e.x*sx-14, e.y+15, 28, 4);
+          sbCtx.fillStyle = C.err; sbCtx.fillRect(e.x*sx-14, e.y+15, 28*(e.hp/20), 4);
+        });
+        sbA.forEach(a => {
+          if (a.role===1) { sbCtx.strokeStyle=C.c2; sbCtx.lineWidth=3; sbCtx.beginPath(); sbCtx.arc(a.x*sx, a.y, 17, -0.9, 0.9); sbCtx.stroke(); }
+          sbCtx.fillStyle = a.role===0?C.c1:C.c2; sbCtx.beginPath(); sbCtx.arc(a.x*sx, a.y, 12, 0, Math.PI*2); sbCtx.fill();
+          sbCtx.fillStyle = C.fg; sbCtx.font='bold 10px monospace'; sbCtx.textAlign='center'; sbCtx.fillText(`${a.id}[R${a.role}]`, a.x*sx, a.y-17);
+        });
+        document.getElementById('sb-hud').innerHTML = `<span>单权重 ${sbN}v${sbN} 动态潜角色</span><span>集火目标: ${tgt?`${tgt.id} (${tgt.hp.toFixed(0)}HP)`:'清场'}</span>`;
+      } else if (sbMode === 'kite') {
+        const a = sbA[0], e = sbE[0], ppb = 34, dist = Math.abs(e.x-a.x)/ppb;
+        a.cd = Math.min(1, a.cd + 0.018); e.cd = Math.min(1, e.cd + 0.015);
+        if (dist > 2.2) e.x -= 1.0;
+        if (sbEquip) {
+          if (a.cd < 0.78 && dist < 3.4) a.x -= 1.65;
+          else if (a.cd >= 0.85 && dist > 2.3) a.x += 2.1;
+          if (a.cd >= 0.95 && dist <= 2.9) { a.cd = 0; e.hp = Math.max(0, e.hp - 3.6); }
+          if (e.cd >= 1 && dist <= 2.45) { e.cd = 0; a.hp = Math.max(0, a.hp - 1.9); }
+        } else {
+          if (dist > 2.1) a.x += a.cd < 0.65 ? 0.3 : 1.0;
+          if (a.cd >= 0.95 && dist <= 2.8) { a.cd = 0; e.hp = Math.max(0, e.hp - 2.3); }
+          if (e.cd >= 1 && dist <= 2.7) { e.cd = 0; a.hp = Math.max(0, a.hp - 3.0); }
+        }
+        a.x = Math.max(60, Math.min(460, a.x)); e.x = Math.max(a.x+64, Math.min(530, e.x));
+        if (a.hp<=0 || e.hp<=0) resetSB();
+
+        sbCtx.save(); sbCtx.strokeStyle=C.c3; sbCtx.setLineDash([5,4]);
+        sbCtx.beginPath(); sbCtx.arc(e.x*sx, e.y, 3.4*ppb*sx, 0, Math.PI*2); sbCtx.stroke(); sbCtx.restore();
+        sbCtx.fillStyle = sbEquip?C.ok:C.c4; sbCtx.beginPath(); sbCtx.arc(a.x*sx, a.y, 14, 0, Math.PI*2); sbCtx.fill();
+        sbCtx.fillStyle = C.err; sbCtx.beginPath(); sbCtx.arc(e.x*sx, e.y, 14, 0, Math.PI*2); sbCtx.fill();
+        sbCtx.fillStyle = C.fg; sbCtx.font='bold 11px monospace'; sbCtx.textAlign='center';
+        sbCtx.fillText(sbEquip?'Equip-Kite (0%误举盾)':'旧权重 (后撤锁死)', a.x*sx, a.y-22);
+        sbCtx.fillText(`HP ${a.hp.toFixed(0)}`, a.x*sx, a.y+28); sbCtx.fillText(`HP ${e.hp.toFixed(0)}`, e.x*sx, e.y+28);
+        sbCtx.fillStyle = C.card; sbCtx.fillRect(a.x*sx-30, a.y+35, 60, 6);
+        sbCtx.fillStyle = a.cd>=0.85?C.ok:C.c3; sbCtx.fillRect(a.x*sx-30, a.y+35, 60*a.cd, 6);
+        document.getElementById('sb-hud').innerHTML = `<span>距离 ${dist.toFixed(1)} 格 · 冷却 ${a.cd.toFixed(2)}</span><span>${sbEquip?(a.cd<0.78&&dist<3.4?'← 冷却期后撤脱距':'→ 满蓄力压进跳劈'):'站撸换血'}</span>`;
+      } else {
+        const cx = W*0.5, cy = H*0.52, dy = sbEgo ? 0 : sbYaw;
+        const ex = cx + Math.cos(dy - 0.35)*95, ey = cy + Math.sin(dy - 0.35)*95;
+        sbCtx.strokeStyle = C.c1; sbCtx.lineWidth = 2.4; sbCtx.beginPath(); sbCtx.moveTo(cx, cy); sbCtx.lineTo(cx+Math.cos(dy)*58, cy+Math.sin(dy)*58); sbCtx.stroke();
+        sbCtx.strokeStyle = C.err; sbCtx.lineWidth = 2; sbCtx.beginPath(); sbCtx.moveTo(cx, cy); sbCtx.lineTo(ex, ey); sbCtx.stroke();
+        sbCtx.fillStyle = C.c1; sbCtx.beginPath(); sbCtx.arc(cx, cy, 13, 0, Math.PI*2); sbCtx.fill();
+        sbCtx.fillStyle = C.err; sbCtx.beginPath(); sbCtx.arc(ex, ey, 12, 0, Math.PI*2); sbCtx.fill();
+        sbCtx.fillStyle = C.fg; sbCtx.font='bold 11px monospace'; sbCtx.textAlign='center';
+        sbCtx.fillText(sbEgo ? 'Ego-Centric: 无论怎么换边，输入恒定!' : `World-Frame: yaw=${Math.round(sbYaw*57.3)}° 特征剧烈翻转!`, cx, 28);
+        document.getElementById('sb-hud').innerHTML = `<span>观测向量: (${(Math.cos(dy-0.35)*3.2).toFixed(2)}, ${(Math.sin(dy-0.35)*3.2).toFixed(2)})</span><span>${sbEgo?'镜像 4/6 vs 5/5 ✓':'镜像 7/0 vs 0/9 ✗'}</span>`;
+      }
+    }
+
+    document.querySelectorAll('.sb-tab').forEach(b => b.onclick = () => {
+      sbMode = b.dataset.sb;
+      document.querySelectorAll('.sb-tab').forEach(x => { const on = x.dataset.sb===sbMode; x.classList.toggle('tab-active', on); x.classList.toggle('text-[var(--muted-foreground)]', !on); });
+      resetSB(); renderSBCtrl();
+    });
+    resetSB(); renderSBCtrl();
+
+    // Unified Animation Loop for all 3 Canvases
+    function loop() {
+      globalT += 0.016;
+      drawCTDE();
+      drawEmerge();
+      drawSB();
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+
+    // Interactive 6-Step From-Scratch Reproduction Pipeline
+    const PIPE = [
+      {
+        step: 'STEP 1', short: '起 4 路集群', tag: '7–10 step/s',
+        title: '启动 4 路隔离 MC 1.21.6 训练集群',
+        inOut: '空环境 → TCP 8930..8933 就绪',
+        key: '独立目录 .server-rl2..5 与正式服物理隔离；长连接 RCON + 虚拟 tick 冷却；macOS 加 caffeinate -i 防休眠。',
+        cmd: `caffeinate -i python3 scripts/nvn_cluster.py --shards 4 --log-dir rl/runs/nvn-ego/cluster-logs\n# 等待输出：CLUSTER READY 8930,8931,8932,8933`
+      },
+      {
+        step: 'STEP 2', short: '采 BC 锚点', tag: '100 局 · 98.2%',
+        title: '采集 Ego-Centric 双教师数据并训 BC 热启动锚点',
+        inOut: '脚本教师 → ego-bc-anchor.pt (717d)',
+        key: '强制 --random-sides --ego-centric 消除出生侧偏差；训 8 epochs 既作为 PPO 起点，也永久 pin 进 PFSP 对手池。',
+        cmd: `rl/.venv/bin/python -B -m mc_rl.collect_dual_bc --port 8930 --episodes 100 --random-sides --ego-centric --out rl/runs/nvn-ego/dual-bc/dataset.npz\nrl/.venv/bin/python -B -m mc_rl.train_dual_bc --dataset rl/runs/nvn-ego/dual-bc/dataset.npz --epochs 8 --lr 1e-4 --ego-centric --out rl/runs/nvn-ego/dual-bc/model`
+      },
+      {
+        step: 'STEP 3', short: '训 Shared-Role', tag: '20,480 步',
+        title: 'Phase 3A：混训 2v2/3v3/4v4 单权重动态潜角色',
+        inOut: 'ego-bc-anchor.pt → Shared-Role-v1 (95.7%)',
+        key: '解锁 4 个战术头 + 514 参数潜角色 + 4 轮 Critic 预热 (3e-4) + seq_len=16 BPTT + EMA-PFSP 对手池。',
+        cmd: `rl/.venv/bin/python -B -m mc_rl.train_shared_nvn \\\n  --init artifacts/nvn-ctde-tactical-v1/ego-bc-anchor.pt --ports 8930,8931,8932,8933 \\\n  --sizes 2v2,3v3,4v4 --num-roles 2 --unlock-tactical-heads --tactical-init-bias 1.0 \\\n  --steps 20480 --rollout 512 --epochs 4 --seq-len 16 --critic-warmup-updates 4 \\\n  --critic-lr 3e-4 --lr 2.5e-5 --kl-coef 0.08 --role-div-coef 0.02 --seed 101 --out rl/runs/nvn-ego/repro-shared-v1`
+      },
+      {
+        step: 'STEP 4', short: '接入装备观测', tag: '10,240 步',
+        title: 'Phase 3B Stage 1：零初始化热接入 721 维装备感知',
+        inOut: 'Shared-Role-v1 → Stage1 ckpt (721d)',
+        key: '--self-equip 零初始化接入 4 维自身装备/冷却并硬屏蔽无盾举盾(-1e4)，在 12 种全装备+人怪场景预热 20 轮。',
+        cmd: `rl/.venv/bin/python -B -m mc_rl.train_shared_nvn \\\n  --init artifacts/nvn-shared-role-v1/policy.pt --ports 8930,8931,8932,8933 \\\n  --scenarios 2v2@default,3v3@default,4v4@default,2v2@sword,1v1@sword,2v2@iron_noshield,2v2@bare,1v1@bare,2v3@default,2v2@sword:0+zombie+skeleton \\\n  --num-roles 2 --self-equip --steps 10240 --rollout 512 --critic-warmup-updates 4 \\\n  --kite-coef 0.12 --far-shield-penalty 0.03 --seed 404 --out rl/runs/nvn-ego/repro-equip-stage1`
+      },
+      {
+        step: 'STEP 5', short: '解锁后撤风筝', tag: '15,360 步',
+        title: 'Phase 3B Stage 2：解锁 -9.08 后撤坍缩与无盾风筝精调',
+        inOut: 'Stage1 ckpt → Equip-Kite-v1 (97.25%)',
+        key: '--unlock-back 将被 BC 压死的后撤头柔和释放，叠加无盾风筝 shaping (kite-coef 0.15) 精调 30 轮拿下四项 100%。',
+        cmd: `rl/.venv/bin/python -B -m mc_rl.train_shared_nvn \\\n  --init rl/runs/nvn-ego/repro-equip-stage1/ckpt-upd-20/policy.pt --ports 8930,8931,8932,8933 \\\n  --num-roles 2 --self-equip --unlock-back --steps 15360 --rollout 512 --critic-warmup-updates 3 \\\n  --kite-coef 0.15 --approach-coef 0.06 --far-shield-penalty 0.03 --far-dist 4.5 \\\n  --seed 505 --out rl/runs/nvn-ego/repro-equip-kite-v1`
+      },
+      {
+        step: 'STEP 6', short: '50-Seed & 上线', tag: 'SHA256 冻结',
+        title: '独立 50-Seed 验收、冻结资产并接入伴游 / 旁观斗兽场',
+        inOut: 'policy.pt → 伴游实战 & 观战服',
+        key: '先跑 400 局随机侧独立评测并校验 SHA256，再两行命令接入 Executor（150ms 超时降级）或 1.21.6 旁观斗兽场。',
+        cmd: `# 1) 50-Seed 独立评估 + SHA256 校验\nrl/.venv/bin/python -B scripts/eval_nvn_scale_suite.py --policy artifacts/nvn-equip-kite-v1/policy.pt --preset gear --episodes 50 --out-dir rl/runs/nvn-ego/eval-gear-50\n# 2) Phase 4 伴游实战启用（或运行 node tools/nvn-live-arena.mjs 观战）\nnode tools/start-nvn-policy.mjs\nMC_NVN_POLICY_PORT=8940 MC_NVN_CHASE_GUARD=true node tools/start-executor.mjs`
+      }
+    ];
+
+    let curPipe = 0, pipeTimer = null;
+    function renderPipe(idx) {
+      curPipe = ((idx % PIPE.length) + PIPE.length) % PIPE.length;
+      document.getElementById('pipe-steps').innerHTML = PIPE.map((p, i) => `
+        <button data-pi="${i}" class="pi-btn text-left p-2.5 rounded-xl border transition ${i === curPipe ? 'tab-active' : 'border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)]'}">
+          <div class="flex items-center justify-between font-mono text-[10px] ${i === curPipe ? 'opacity-90' : 'text-[var(--muted-foreground)]'}"><span>${p.step}</span><span>${i < PIPE.length - 1 ? '→' : '✓'}</span></div>
+          <div class="font-bold text-xs mt-0.5 truncate">${p.short}</div>
+          <div class="font-mono text-[10px] mt-0.5 truncate ${i === curPipe ? 'opacity-90' : 'text-[var(--muted-foreground)]'}">${p.tag}</div>
+        </button>
+      `).join('');
+      const cur = PIPE[curPipe];
+      document.getElementById('pipe-meta').innerHTML = `
+        <div class="space-y-1.5">
+          <div class="font-bold text-sm">${cur.step} · ${cur.title}</div>
+          <div class="font-mono px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)]" style="color:var(--success)">${cur.inOut}</div>
+          <div class="text-[var(--muted-foreground)]">${cur.key}</div>
+        </div>
+        <div class="text-[var(--muted-foreground)] font-mono pt-1">进度：${curPipe + 1} / ${PIPE.length} 步</div>
+      `;
+      document.getElementById('c-code').textContent = cur.cmd;
+      document.querySelectorAll('.pi-btn').forEach(b => b.onclick = () => { stopPipe(); renderPipe(Number(b.dataset.pi)); });
+    }
+    function stopPipe() {
+      if (pipeTimer) { clearInterval(pipeTimer); pipeTimer = null; }
+      document.getElementById('btn-pipe-play').textContent = '▶ 自动走读';
+    }
+    document.getElementById('btn-pipe-play').onclick = () => {
+      if (pipeTimer) { stopPipe(); return; }
+      document.getElementById('btn-pipe-play').textContent = '⏸ 暂停走读';
+      renderPipe(curPipe + 1);
+      pipeTimer = setInterval(() => renderPipe(curPipe + 1), 2400);
+    };
+    document.getElementById('btn-copy').onclick = async e => {
+      try { await navigator.clipboard.writeText(PIPE[curPipe].cmd); e.target.textContent = '已复制 ✓'; setTimeout(() => e.target.textContent = '复制当前步骤命令', 1400); } catch {}
+    };
+    renderPipe(0);
+
+    const tb = document.getElementById('btn-theme-toggle');
+    if (tb) tb.onclick = () => { const l = document.documentElement.classList.toggle('light'); tb.textContent = l ? '🌙 深色' : '☀️ 浅色'; };
+
+  </script>
+</body>
+</html>

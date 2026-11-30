@@ -60,15 +60,34 @@ export interface ExecutorConfig {
   bridge: { host: string; port: number };
   forwardChat: boolean;
   logLevel: 'debug' | 'info' | 'warn';
+  intentJudge: {
+    url: string;
+    model: string;
+    timeoutMs: number;
+    threshold: number;
+    routeAll: boolean;
+  } | null;
+  nvnPolicy: {
+    host: string;
+    port: number;
+    timeoutMs: number;
+    chaseGuard: boolean;
+  } | null;
 }
 export class ConfigError extends Error { readonly problems: string[] }
-export function configProblems(env: NodeJS.ProcessEnv): string[];      // pure
+export function configProblems(env?: NodeJS.ProcessEnv): string[];      // pure
 export function loadConfig(env?: NodeJS.ProcessEnv): ExecutorConfig;   // throws ConfigError
 ```
 
 Defaults: `MC_HOST=127.0.0.1`, `MC_PORT=55916`, `MC_VERSION=''` (auto),
 `MC_USERNAME=Companion`, `MC_AUTH=offline`, `HOST_PLAYER=Player`,
 `BRIDGE_HOST=127.0.0.1`, `BRIDGE_PORT=8765`, `FORWARD_CHAT=true`, `LOG_LEVEL=info`.
+Optional JEV intent routing (`MC_INTENT_JUDGE_URL` unset ⇒ `null`):
+`MC_INTENT_JUDGE_MODEL=intent-judge`, `MC_INTENT_JUDGE_TIMEOUT_MS=1500` (50..10000),
+`MC_INTENT_JUDGE_THRESHOLD=0.45` (0..1), `MC_INTENT_JUDGE_ALL=false`.
+Optional Phase 4 live NvN policy (`MC_NVN_POLICY_PORT` unset ⇒ `null`):
+`MC_NVN_POLICY_HOST=127.0.0.1`, `MC_NVN_POLICY_TIMEOUT_MS=150` (20..5000),
+`MC_NVN_CHASE_GUARD=true`.
 Ports are integers 1..65535; enums are closed; booleans accept
 `1/0, true/false, yes/no, on/off` case-insensitively. Collect **all** problems and
 throw once — never silently fall back.
@@ -389,7 +408,7 @@ with `interrupt: 'all'`; `unstuck`/`regroup` with `interrupt: 'at-or-below'`.
 Reflexes run as tasks with `origin: 'reflex'`, `priority: 0` (submission priority
 0 is reserved for reflex tasks).
 
-### `src/index.ts`, `src/plugins.ts`, `src/core/observation.ts`, `src/core/chatRouter.ts`
+### `src/index.ts`, `src/plugins.ts`, `src/core/observation.ts`, `src/core/chatRouter.ts`, `src/core/intentJudge.ts`
 
 ```ts
 export interface PluginReport { armorListenersRemoved: number; autoEat: 'replacement';
@@ -402,21 +421,28 @@ export function buildObservation(bot: Bot, opts: { hostPlayer: string; sessionId
   chat?: ChatHistory; currentTask?: () => CurrentTaskSnapshot | null; now?: () => number;
   entityRadius?: number; maxEntities?: number }): Observation;
 
+export type IntentRoute = 'stop' | 'follow' | 'come' | 'collect' | 'query' | 'control' | 'chat';
+export interface IntentVerdict { route: IntentRoute; confidence: number; probabilities: Record<string, number> }
+export interface IntentJudgeOptions { url: string; model: string; timeoutMs: number; threshold: number; fetchImpl?: typeof fetch }
+export const INTENT_ROUTES: readonly IntentRoute[];
+export function classifyIntent(text: string, options: IntentJudgeOptions): Promise<IntentVerdict | null>;
+
 export interface ChatRouterDeps { hostPlayer: string; forwardChat: boolean; scheduler: TaskScheduler;
-  commands: CommandLog; telemetry?: TelemetrySink; log?: (m: string, e?: object) => void;
+  commands: CommandSink; plans?: PlanCanceller; telemetry?: TelemetrySink; log?: (m: string, e?: object) => void;
   chatHistory?: ChatHistory; now?: () => number }
 export class ChatRouter {
   constructor(deps: ChatRouterDeps);
-  handle(username: string, message: string, opts?: { self?: boolean }): ChatRouteResult;
+  handle(username: string, message: string, opts?: { self?: boolean; route?: IntentRoute | null }): ChatRouteResult;
 }
 export interface ChatRouteResult { handled: boolean; trusted: boolean; kind?: CommandKind;
   rule?: string; commandId?: number; taskId?: string; intentRevision?: number }
 ```
 
 `index.ts` wires config → bot → plugins → telemetry/metrics → scheduler →
-commands → plans → chat router → reflex → bridge, logs a structured startup line
-without secrets, handles SIGINT/SIGTERM by stopping the bridge and quitting the
-bot, and exits non-zero on config/boot failure.
+commands → plans → chat router (with optional JEV `classifyIntent` hybrid routing;
+stop words stay 0ms synchronous) → reflex → bridge, logs a structured startup line
+without secrets, handles SIGINT/SIGTERM by stopping the bridge/NvN policy client and
+quitting the bot, and exits non-zero on config/boot failure.
 
 `plugins.ts` loads pathfinder, collectblock, tool, pvp, armor-manager; it removes
 only the `playerCollect` listeners that armor-manager added (preserving explicit
@@ -467,11 +493,52 @@ previous response without a new action). Owner conflicts and mutations while
 another client owns the session are 409; a terminal episode does not release
 HTTP ownership; `POST /stop` releases body and HTTP owner but not the servers.
 
+### `rl/nvnPolicyCombat.ts` (Phase 4 live NvN inference adapter)
+
+```ts
+export interface LiveNvnEntity { id: number | null; name: string; present: boolean; isPlayer: boolean;
+  isAlly: boolean; isTarget: boolean; kind: string; distance: number; dx: number; dy: number; dz: number;
+  vx: number; vy: number; vz: number; height: number; health: number; bearing: number; visible: boolean;
+  threat: number; weaponTier: number; armorTier: number; shield: number; bow: number; potion: number;
+  creeperFuse: number; bowDrawn: number; projectileNearby: number; focusGroup: number;
+  aggroOnLearner: number; attackCooldown: number }
+export interface LiveNvnBotPayload { raw: number[]; entities: LiveNvnEntity[]; selfYaw: number;
+  selfEquip: [number, number, number, number] }
+export interface NvnPolicyActionResult { action: number[]; roles?: number[] }
+export interface NvnPolicyPort { reset(botIds: string[]): Promise<boolean>;
+  act(botId: string, payload: LiveNvnBotPayload, opts?: { chaseGuard?: boolean }): Promise<NvnPolicyActionResult | null>;
+  close(): void }
+export class NvnPolicyClient implements NvnPolicyPort { ... }
+export function buildLiveNvnPayload(bot: Bot, opts: BuildPayloadOptions): BuiltLivePayload;
+export function applyNvnCombatAction(bot: Bot, action: readonly number[], built: BuiltLivePayload,
+  state: NvnCombatBodyState, opts?: { now?: number; onBeforeAttack?: (entityId: number) => void }): Promise<AppliedActionOutcome>;
+export function clearNvnCombatControls(bot: Bot, state?: NvnCombatBodyState): void;
+export function equipOffhandShieldIfAvailable(bot: Bot): Promise<boolean>;
+```
+
+When `MC_NVN_POLICY_PORT` is configured, `attack_mob` and reflexes (`guardHost` /
+`selfDefense`) call `NvnPolicyClient` over persistent newline-delimited TCP JSON
+(`{"cmd":"ping"|"reset"|"act", ...}`) hosted by `scripts/nvn_live_policy_server.py`.
+On timeout or disconnect, `NvnPolicyClient` enters reconnect backoff and returns
+`null` so combat immediately falls back to `mineflayer-pvp`.
+
+### `judge/` (`v1/systemone` local typed-decision HTTP service)
+
+`judge/src/mc_judge/server.py` exposes `GET /health` and `POST /v1/systemone`
+(256 KiB body limit; malformed requests ⇒ `400`, backend failure ⇒ `5xx`).
+It scores closed-set choice questions via single-forward option logits (`so1`
+backend) or deterministic rules (`rule` backend), returning `choice`,
+`confidence`, and normalized `probabilities` without free-text generation.
+
 ## 4. Cross-language seams
 
 - `schemas/bridge/v1/*.schema.json` + `cases.json` are shared with the Python
   planner tests. Node and Python must agree on every case.
 - Bridge protocol: spec §6. The Python coordinator talks only to these routes.
-- RL protocol: spec §10.6 + `docs/RL_TASKS.md` (`mc-rl-v2`), consumed by `rl/src/mc_rl/env.py`.
-- Ports: formal 25566/25575/8766, RL 25567/25576/8890; code defaults stay
-  55916/8765 per spec §2.3 unless a test sets env explicitly.
+- JEV protocol: `v1/systemone` (`judge/` ↔ `executor/src/core/intentJudge.ts` and `planner/src/mc_planner/jev_client.py`).
+- Live NvN policy TCP protocol: newline-delimited JSON (`scripts/nvn_live_policy_server.py` ↔ `executor/src/rl/nvnPolicyCombat.ts` and `tools/nvn-live-arena.mjs`).
+- RL protocol: spec §10.6 + `docs/RL_TASKS.md` (`mc-rl-v2`), consumed by `rl/src/mc_rl/env.py`; NvN training bridge `tools/nvn-bridge.mjs` ↔ `rl/src/mc_rl/nvn_*_env.py`.
+- Ports: formal MC 25566 / RCON 25575 / Bridge 8766; local JEV 8792 (or 8791);
+  Phase 4 NvN policy 8940; single RL 25567/25576/8890; 4-shard NvN cluster
+  25568..25598 / TCP 8930..8933. Code defaults in `config.ts` stay 55916/8765
+  per spec §2.3 unless env is set explicitly.

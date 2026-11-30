@@ -164,14 +164,22 @@ export function releaseNavigation(ctx: SkillContext, skillId: string): void {
   }
 }
 
-/** Cancels mineflayer-collectblock targets; never reports completion by itself. */
+/** Cancels mineflayer-collectblock targets and active digging; never reports completion by itself. */
 export function cancelCollectBlock(ctx: SkillContext, skillId: string): void {
   if (!stillOwnsBody(ctx, skillId)) return;
-  const collectBlock = (ctx.bot as unknown as { collectBlock?: { cancelTask?: () => void } }).collectBlock;
+  const bot = ctx.bot as unknown as {
+    collectBlock?: { cancelTask?: () => void };
+    stopDigging?: () => void;
+  };
   try {
-    collectBlock?.cancelTask?.();
+    bot.collectBlock?.cancelTask?.();
   } catch {
     // The scheduler verifies the body settled; a throw here would mask that.
+  }
+  try {
+    bot.stopDigging?.();
+  } catch {
+    // Same as above: best-effort immediate stop of any in-flight dig packet.
   }
 }
 
@@ -304,6 +312,87 @@ export function pickToolFor(bot: Bot, blockName: string): { name: string; slot: 
     }
   }
   return best ? { name: best.name, slot: best.slot } : null;
+}
+
+const TOOL_OR_WEAPON_SUFFIXES = ['_sword', '_pickaxe', '_axe', '_shovel', '_hoe'] as const;
+
+export function isToolOrWeaponName(itemName: string): boolean {
+  const bare = stripNamespace(itemName);
+  if (bare === 'shears') return true;
+  return TOOL_OR_WEAPON_SUFFIXES.some((suffix) => bare.endsWith(suffix));
+}
+
+/** Preferred tool kind from the 1.21.6 block registry (`axe`, `pickaxe`, `shovel`, `hoe`, `shears`). */
+export function preferredToolKindFor(blockName: string): string | null {
+  const bare = stripNamespace(blockName);
+  const def = (registry.blocksByName as Record<string, { material?: string } | undefined>)[bare];
+  const material = typeof def?.material === 'string' ? def.material : '';
+  const match = /^mineable\/([a-z_]+)$/.exec(material);
+  if (match && match[1]) return match[1];
+  if (bare.endsWith('_leaves') || bare.endsWith('_wool') || bare === 'cobweb') return 'shears';
+  return null;
+}
+
+/**
+ * Best speed-matching tool in inventory for any block — including hand-mineable
+ * blocks like logs (prefers `*_axe`) and dirt/sand/gravel (prefers `*_shovel`).
+ * Returns null if the bot owns no matching tool (caller should use bare hand).
+ */
+export function pickPreferredToolFor(bot: Bot, blockName: string): { name: string; slot: number } | null {
+  if (requiresTool(blockName)) return pickToolFor(bot, blockName);
+  const kind = preferredToolKindFor(blockName);
+  if (!kind) return null;
+  const stacks = inventoryStacks(bot);
+  let best: { name: string; slot: number; rank: number; durability: number } | null = null;
+  for (const stack of stacks) {
+    const matches = kind === 'shears' ? stack.name === 'shears' : stack.name.endsWith(`_${kind}`);
+    if (!matches) continue;
+    const item = itemAtSlot(bot, stack.slot) ?? inventoryItems(bot).find((candidate) => candidate.name === stack.name);
+    if (!item) continue;
+    const durability = remainingDurability(item);
+    if (durability <= 0) continue;
+    const rank = kind === 'shears' ? 1 : toolRank(stack.name);
+    if (!best || rank > best.rank || (rank === best.rank && durability > best.durability)) {
+      best = { name: stack.name, slot: stack.slot, rank, durability };
+    }
+  }
+  return best ? { name: best.name, slot: best.slot } : null;
+}
+
+/**
+ * Switches to an empty hand when currently holding a mismatched tool/weapon
+ * (e.g. holding a pickaxe or sword while chopping wood without an axe).
+ */
+export async function unequipMismatchedHand(ctx: SkillContext, bot: Bot): Promise<void> {
+  const held = bot.heldItem;
+  if (!held || typeof held.name !== 'string' || !isToolOrWeaponName(held.name)) return;
+  const rawBot = bot as unknown as {
+    unequip?: (dest: string) => Promise<void>;
+    setQuickBarSlot?: (slot: number) => void;
+    inventory?: { slots?: Array<unknown | null> };
+  };
+  try {
+    if (typeof rawBot.unequip === 'function') {
+      const op = Promise.resolve(rawBot.unequip('hand'));
+      await (ctx.track ? ctx.track(op, 'unequip') : op);
+      return;
+    }
+  } catch {
+    // Fall through to hotbar empty-slot selection.
+  }
+  try {
+    const slots = rawBot.inventory?.slots;
+    if (Array.isArray(slots) && typeof rawBot.setQuickBarSlot === 'function') {
+      for (let i = 0; i < 9; i++) {
+        if (slots[36 + i] == null) {
+          rawBot.setQuickBarSlot(i);
+          return;
+        }
+      }
+    }
+  } catch {
+    // Best-effort only.
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -478,10 +567,17 @@ export function checkSurfaceCandidate(bot: Bot, input: SurfaceCandidateInput): S
   if ((block as { blockEntity?: unknown }).blockEntity) {
     return reject('not_diggable', pos, 'block carries a block entity');
   }
-  if (typeof bot.canSeeBlock === 'function' && !bot.canSeeBlock(block)) {
+  if (!hasExposedFace(bot, pos)) return reject('no_exposed_face', pos, 'block has no loaded empty neighbour');
+  // Like bot.canDigBlock(), bot.canSeeBlock() raycasts from the bot's CURRENT
+  // eye position. Calling it on distant (6..32 block) surface candidates falsely
+  // rejects trees/surface blocks occluded by leaves or terrain hills before the
+  // bot has walked over; hasExposedFace() above already enforces surface exposure.
+  const center = { x: pos.x + 0.5, y: pos.y + 0.5, z: pos.z + 0.5 };
+  const feet = bot.entity?.position;
+  const dist = feet ? Math.hypot(center.x - feet.x, center.y - feet.y, center.z - feet.z) : 0;
+  if (dist <= 5.0 && typeof bot.canSeeBlock === 'function' && !bot.canSeeBlock(block)) {
     return reject('not_visible', pos, 'block is not visible to the bot');
   }
-  if (!hasExposedFace(bot, pos)) return reject('no_exposed_face', pos, 'block has no loaded empty neighbour');
   return PASS;
 }
 
@@ -513,12 +609,23 @@ export function scanSurfaceCandidates(bot: Bot, options: SurfaceScanOptions): Ve
     MAX_SURFACE_CANDIDATES,
   );
   const origin = options.origin ?? bot.entity.position;
-  // Always ask the world for the full 256-block snapshot, then sort by real
-  // distance and only afterwards apply the caller cap: findBlocks order is not
-  // guaranteed nearest-first, so capping in the query could miss close blocks.
+  // For surface-safety blocks (stone/ore/logs), filter by exposed face during
+  // the chunk scan so buried underground stone cannot fill all 256 slots and
+  // hide exposed hillside stone further out. Fall back to numeric id matching
+  // if a mock/plugin only accepts numeric ids.
+  const surfaceOnly = requiresSurfaceSafety(name);
   let found: Vec3Like[] = [];
   try {
-    found = bot.findBlocks({ matching: def.id, maxDistance: radius, count: MAX_SURFACE_CANDIDATES });
+    if (surfaceOnly) {
+      found = bot.findBlocks({
+        matching: (b: Block | null) => Boolean(b && b.type === def.id && b.position && hasExposedFace(bot, b.position)),
+        maxDistance: radius,
+        count: MAX_SURFACE_CANDIDATES,
+      });
+    }
+    if (found.length === 0) {
+      found = bot.findBlocks({ matching: def.id, maxDistance: radius, count: MAX_SURFACE_CANDIDATES });
+    }
   } catch {
     return [];
   }

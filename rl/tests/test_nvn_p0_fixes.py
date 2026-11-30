@@ -416,3 +416,46 @@ def test_self_equip_awareness_shield_masking_and_kite_shaping():
         (2, 2, [], "sword", "default"),
         (1, 0, ["zombie", "skeleton"], "sword", "default"),
     ]
+
+
+def test_role_film_and_unsupervised_mi_repulsion_specialize_without_labels():
+    from mc_rl.entity_pointer import SELF_EQUIP_SIZE, V2_OBS_SIZE
+    from mc_rl.train_shared_nvn import parse_scenario_list
+
+    torch.manual_seed(31)
+    model = RecurrentEntityPointerPolicy(
+        hidden=32, heads=4, obs_v2=True, num_roles=2,
+        self_equip_size=SELF_EQUIP_SIZE, role_film=True,
+    )
+    opt = torch.optim.Adam(model.parameters(), lr=5e-3)
+    base_v2 = _scene_obs(-1.0, ego_centric=True)
+    # Two teammates with distinct selfEquip (tank vs glass_dps); NO role labels are given!
+    obs_tank = torch.as_tensor(np.concatenate([base_v2, np.array([1.0, 0.0, 0.8, 1.0], dtype=np.float32)]), dtype=torch.float32).unsqueeze(0)
+    obs_dps = torch.as_tensor(np.concatenate([base_v2, np.array([0.0, 1.0, 0.0, 1.0], dtype=np.float32)]), dtype=torch.float32).unsqueeze(0)
+
+    # Pure unsupervised MI + within-team dot-product repulsion should cleanly split them.
+    for _ in range(40):
+        pa = model.role_probs_from_obs(obs_tank, max_entities=7)
+        pb = model.role_probs_from_obs(obs_dps, max_entities=7)
+        assert pa is not None and pb is not None
+        dot = (pa * pb).sum(dim=-1).mean()
+        both = torch.cat([pa, pb], dim=0).clamp_min(1e-6)
+        mp = both.mean(dim=0).clamp_min(1e-6)
+        m_ent = -(mp * mp.log()).sum()
+        c_ent = -(both * both.log()).sum(dim=-1).mean()
+        loss = dot + 0.5 * c_ent - 0.5 * m_ent
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+
+    with torch.no_grad():
+        pa = model.role_probs_from_obs(obs_tank, max_entities=7)[0]
+        pb = model.role_probs_from_obs(obs_dps, max_entities=7)[0]
+        sep = abs(float(pa[0]) - float(pb[0]))
+        c_ent_final = float(-(pa.clamp_min(1e-6) * pa.clamp_min(1e-6).log()).sum())
+        assert sep > 0.85, f"expected sharp emergent role separation, got pa={pa.tolist()} pb={pb.tolist()}"
+        assert c_ent_final < 0.25, f"expected sharp commitment, got cond_ent={c_ent_final}"
+        # Verify forward_obs + FiLM gradients work cleanly
+        out = model.forward_obs(obs_tank[0], max_entities=7)
+        assert out.target_logits.shape == (1, 8)
+    assert parse_scenario_list("2v1@tank+glass_dps:ravager")[0] == (2, 0, ["ravager"], "tank+glass_dps", "default")

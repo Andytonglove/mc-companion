@@ -265,3 +265,17 @@ test('blockAtPosition reads the loaded snapshot through a real Vec3', () => {
   assert.equal(block?.name, 'stone');
   assert.equal(blockAtPosition(harness.bot, { x: 9, y: 64, z: 9 }), null);
 });
+
+test('scanSurfaceCandidates prioritizes exposed surface blocks over buried underground stone', () => {
+  const harness = createFakeBot();
+  harness.setBlock('stone', { x: 3, y: 64, z: 0 });
+  for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] as const) {
+    harness.setBlock('dirt', { x: 3 + dx, y: 64 + dy, z: dz });
+  }
+  harness.setBlock('stone', { x: 10, y: 64, z: 0 });
+  const found = scanSurfaceCandidates(harness.bot, { blockName: 'stone', radius: 16 });
+  assert.deepEqual(
+    found.map((p) => p.x),
+    [10],
+  );
+});

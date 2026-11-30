@@ -1,6 +1,6 @@
 # NvN CTDE-Tactical-v1 Frozen Artifacts (2026-11-26)
 
-Frozen checkpoints and 50-seed evaluation evidence for the **ego-centric, independent-actor CTDE + unified EMA-PFSP + dual-gate** breakthrough documented in `docs/NVN_CTDE_TACTICAL_BREAKTHROUGH_2026-11-26.md`.
+Frozen checkpoints and 50-seed evaluation evidence for the **ego-centric, independent-actor CTDE + unified EMA-PFSP + dual-gate** breakthrough documented in `docs/reports/NVN_CTDE_TACTICAL_BREAKTHROUGH_2026-11-26.md`.
 
 ## Files
 

@@ -462,11 +462,23 @@ async function navigateToHost(
     const goals = pathfinderGoals();
     if (!goals) return { ok: false, reason: 'pathfinder_unavailable' };
     const goal = new goals.GoalNear(position.x, position.y, position.z, 2);
-    try {
-      await tracked(ctx, 'goto', withTimeout(Promise.resolve(pathfinder.goto(goal)), 20000, 'host_goto'));
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      return { ok: false, reason: `host_goto_failed:${message}` };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await tracked(ctx, 'goto', withTimeout(Promise.resolve(pathfinder.goto(goal)), 20000, 'host_goto'));
+        break;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (attempt === 0 && /Path was stopped/i.test(message) && !signal.aborted) {
+          // A preceding skill (e.g. craft_item) may have called pathfinder.stop()
+          // 1ms earlier; wait one physics tick and retry cleanly once.
+          try {
+            pathfinder.setGoal?.(null);
+          } catch {}
+          await sleepAbortable(100, signal);
+          continue;
+        }
+        return { ok: false, reason: `host_goto_failed:${message}` };
+      }
     }
   }
   // Re-read the host after navigation; grid centres are not a real stop point.

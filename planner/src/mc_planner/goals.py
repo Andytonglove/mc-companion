@@ -167,6 +167,23 @@ _ITEM_PHRASES: dict[str, str] = {
     "钻石": "diamond_ore",
     "绿宝石矿": "emerald_ore",
     "下界石英矿": "nether_quartz_ore",
+    # livestock drops / food items (so "给我鸡肉" / "扔掉牛肉" work cleanly)
+    "生鸡肉": "chicken",
+    "鸡肉": "chicken",
+    "熟鸡肉": "cooked_chicken",
+    "羽毛": "feather",
+    "生牛肉": "beef",
+    "牛肉": "beef",
+    "牛排": "cooked_beef",
+    "皮革": "leather",
+    "生猪肉": "porkchop",
+    "猪肉": "porkchop",
+    "熟猪排": "cooked_porkchop",
+    "生羊肉": "mutton",
+    "羊肉": "mutton",
+    "羊毛": "white_wool",
+    "生兔肉": "rabbit",
+    "兔肉": "rabbit",
 }
 
 _MOB_PHRASES: dict[str, str] = {
@@ -204,6 +221,32 @@ _MOB_PHRASES: dict[str, str] = {
     "旋风人": "breeze",
     "沼骸": "bogged",
     "恼鬼": "vex",
+    # Huntable livestock (explicitly named only)
+    "小鸡": "chicken",
+    "鸡": "chicken",
+    "奶牛": "cow",
+    "牛": "cow",
+    "猪": "pig",
+    "绵羊": "sheep",
+    "羊": "sheep",
+    "兔子": "rabbit",
+    "兔": "rabbit",
+}
+
+_LIVESTOCK_DROP_PHRASES: dict[str, str] = {
+    "生鸡肉": "chicken",
+    "鸡肉": "chicken",
+    "羽毛": "chicken",
+    "生牛肉": "cow",
+    "牛肉": "cow",
+    "皮革": "cow",
+    "生猪肉": "pig",
+    "猪肉": "pig",
+    "生羊肉": "sheep",
+    "羊肉": "sheep",
+    "羊毛": "sheep",
+    "生兔肉": "rabbit",
+    "兔肉": "rabbit",
 }
 
 _ITEM_VOCAB: frozenset[str] = frozenset(
@@ -456,7 +499,7 @@ _VERB_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("drop", re.compile(r"扔掉|扔|丢(掉|下|弃)?|toss|drop\b")),
     ("equip", re.compile(r"装备|穿上|戴上|换上|equip|wear\b")),
     ("attack", re.compile(r"打|攻击|杀|击杀|消灭|kill|attack|fight")),
-    ("collect", re.compile(r"采集|收集|捡|拾取|采(?!集|矿)|collect|gather")),
+    ("collect", re.compile(r"采集|收集|捡|拾取|砍|撸|伐|斩|采(?!集|矿)|collect|gather|chop")),
     ("mine", re.compile(r"挖(?!矿洞)|开采|采矿|mine\b|dig\b")),
     ("follow", re.compile(r"跟随|跟着|跟着我|follow|跟(?=我|着)")),
     ("go_to_host", re.compile(r"过来|靠近|来我(这里|这)|come\s+(here|to\s+me)|go\s+to\s+me")),
@@ -611,6 +654,8 @@ def _parse_clause(
         )
 
     if verb == "attack":
+        if re.search(r"做成|制成|烤|烧|煮", text):
+            return None, text
         if mob is None:
             if re.search(r"怪|生物|mob|怪物", text):
                 mob = "hostile"
@@ -627,6 +672,17 @@ def _parse_clause(
         )
 
     if verb in ("collect", "mine"):
+        for drop_phrase, animal_mob in _LIVESTOCK_DROP_PHRASES.items():
+            if drop_phrase in text:
+                return (
+                    Target(
+                        kind="attack",
+                        mob=animal_mob,
+                        count=count if count is not None else 1,
+                        raw=text,
+                    ),
+                    None,
+                )
         if item is None:
             return None, text
         # Wood is gathered; stone/ore is mined.  The verb wins when it is

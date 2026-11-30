@@ -66,7 +66,7 @@ def quick_binding(goal: GoalSpec | None) -> dict[str, Mapping[str, Any]] | None:
             return None
         return {"mine_blocks": {"block": item, "count": count}}
     if target.kind == "attack":
-        return {"attack_mob": {"target": "hostile", "count": count, "radius": 16}}
+        return {"attack_mob": {"target": target.mob or "hostile", "count": count, "radius": 16}}
     if target.kind == "follow":
         return {"follow": {"distance": 3}}
     if target.kind == "go_to_host":

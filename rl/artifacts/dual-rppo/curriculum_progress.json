@@ -1,8 +1,0 @@
-{
-  "stage1.5": {"best": 20, "passed": true},
-  "stage2_gate60": {"best": 19, "passed": true},
-  "stage2.4_gate50": {"chunks": [16, 16, 4], "best": 16, "passed": true, "note": "early stop at chunk2"},
-  "stage2.3_gate45": {"chunks": [10, 10, 10], "best": 10, "passed": false, "gate": 16},
-  "stage2.5_gate30": {"status": "not rerun with fix"},
-  "conclusion": "gate45 plateau 10/20; do not narrow to 30; improve direction/attack curriculum first"
-}

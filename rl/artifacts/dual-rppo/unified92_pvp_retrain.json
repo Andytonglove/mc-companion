@@ -1,5 +1,0 @@
-{
-  "knight": {"steps": 10240, "steps_per_s": 26.86, "wins": 0, "n": 10, "dealt": 0.0, "taken": 17.6, "steps_avg": 51.8},
-  "win_hp": {"steps": 10240, "steps_per_s": 28.11, "wins": 0, "n": 10, "dealt": 0.0, "taken": 16.2, "steps_avg": 62.7},
-  "conclusion": "92-dim PvP from mob RNN does not transfer; need P1->92 distillation or a 92-dim PvP-only pretrain"
-}

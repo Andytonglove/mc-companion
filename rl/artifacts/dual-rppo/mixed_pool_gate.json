@@ -1,6 +1,0 @@
-{
-  "candidate": "runs/mixed-rppo-p1/candidate.zip",
-  "training": {"steps": 20480, "envs": 16, "seconds": 126.44, "steps_per_s": 161.97},
-  "gate_vs_DAgger": {"wins": 5, "n": 20, "dealt": 9.15, "taken": 16.28, "steps": 36.4, "passed": false},
-  "decision": "rejected; P1 remains accepted challenger"
-}

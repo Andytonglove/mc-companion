@@ -15,6 +15,7 @@ build/
 .env
 *.env.local
 **/.env
+executor/.env
 !.env.example
 **.pem
 **.key
@@ -56,3 +57,7 @@ __pycache__/
 judge/.venv/
 judge/.hf-cache/
 __pycache__/
+
+# machine-local validation outputs (keep validation/README.md)
+validation/*.json
+validation/*.log

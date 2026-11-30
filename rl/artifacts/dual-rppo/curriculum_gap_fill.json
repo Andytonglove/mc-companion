@@ -1,6 +1,0 @@
-{
-  "stage1.6": {"config": "cow full9 gate45 assist close", "chunks": [17,18,20], "best": 20, "passed": true},
-  "stage1.7": {"config": "cow full9 gate30 assist close", "chunks": [19,20,20], "best": 20, "passed": true},
-  "stage2.3_warm": {"config": "zombie full9 gate45 assist off normal spawn", "chunks": [8,8,13], "best": 13, "passed": false, "gate": 16},
-  "next": "gate45 still not 16; continue direction curriculum or add gate50->45 interpolation before zombie"
-}

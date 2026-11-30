@@ -21,7 +21,7 @@
 //
 // Scripted bots use RCON actual server positions for movement/aim/attack, so a
 // reset teleport cannot leave them chasing a stale client-side position (the
-// bug fixed for the two-bot bridge in docs/SELFPLAY_RCON_2026-11-11.md).
+// bug fixed for the two-bot bridge in docs/archive/selfplay-two-bot/SELFPLAY_RCON_2026-11-11.md).
 //
 // Bots auto-respawn (mineflayer respawn:true) at the spawnpoint configured by
 // reset; reset also retries ensureAlive.  An episode is a deathmatch: once a
@@ -39,6 +39,7 @@ import {
   enemiesOf,
   entityFocusStats,
   isMobId,
+  mobAggroOnViewer,
   mobIdsOf,
   normalizeRoster,
   playerIdsOf,
@@ -308,14 +309,16 @@ async function spawnMobs(spots, healths, options = {}) {
     const key = activeMobKeys[idx];
     const kind = roster.kinds[key];
     const tag = `${MOB_TAG_PREFIX}_${key}`;
-    const sx = ARENA_X + idx * 2;
+    const sx = ARENA_X + idx * 3;
     const sy = stashBaseY;
     const sz = 0;
     stashes[key] = { x: sx, y: sy, z: sz, tag, kind };
-    const hp = healths[key] ?? 20;
+    const hasExplicitHp = options.healths && options.healths[key] != null;
+    const hpTag = hasExplicitHp ? `,Health:${healths[key]}f` : '';
+    const extraNbt = (kind === 'piglin_brute' || kind === 'hoglin') ? ',IsImmuneToZombification:1b' : '';
     await rcon(
       `summon minecraft:${kind} ${sx} ${sy} ${sz} `
-      + `{Tags:["${MOB_TAG_PREFIX}_mob","${tag}"],PersistenceRequired:1b,Silent:1b,NoAI:1b,NoGravity:1b,Health:${hp}f,DeathLootTable:"minecraft:empty"}`,
+      + `{Tags:["${MOB_TAG_PREFIX}_mob","${tag}"],PersistenceRequired:1b,Silent:1b,NoAI:1b,NoGravity:1b${hpTag}${extraNbt},DeathLootTable:"minecraft:empty"}`,
     );
     if (kind === 'skeleton' || kind === 'stray') {
       await rcon(`item replace entity @e[tag=${tag},limit=1] weapon.mainhand with minecraft:bow 1`);
@@ -323,6 +326,8 @@ async function spawnMobs(spots, healths, options = {}) {
       await rcon(`item replace entity @e[tag=${tag},limit=1] weapon.mainhand with minecraft:crossbow 1`);
     } else if (kind === 'vindicator') {
       await rcon(`item replace entity @e[tag=${tag},limit=1] weapon.mainhand with minecraft:iron_axe 1`);
+    } else if (kind === 'piglin_brute') {
+      await rcon(`item replace entity @e[tag=${tag},limit=1] weapon.mainhand with minecraft:golden_axe 1`);
     }
   }
   await waitTicks(6);
@@ -533,9 +538,10 @@ function equipmentOf(key) {
   if (isMobId(roster, key)) {
     const kind = roster.kinds[key];
     const hasBow = kind === 'skeleton' || kind === 'stray' || kind === 'pillager';
+    const heavyBoss = kind === 'piglin_brute' || kind === 'ravager';
     const hasWeapon = kind === 'vindicator' || kind === 'wither_skeleton' || kind === 'zombified_piglin';
     return {
-      weaponTier: hasWeapon ? 3 : 0,
+      weaponTier: heavyBoss ? 4 : (hasWeapon ? 3 : 0),
       armorTier: 0,
       shield: 0,
       bow: hasBow ? 1 : 0,
@@ -585,7 +591,21 @@ function entityFocusInfo(viewerKey, slotName) {
     attackCooldown: cooldownRatio(slotName, stepCount * ACTION_TICKS),
   });
   if (isMobId(roster, slotName)) {
-    base.aggroOnLearner = 1;
+    const mobEnt = findEntity(bots[viewerKey], slotName);
+    const mobPos = posCache.get(slotName)?.pos ?? mobEnt?.position ?? null;
+    const viewerPos = posCache.get(viewerKey)?.pos ?? bots[viewerKey]?.entity?.position ?? null;
+    const myTeam = teamOf(roster, viewerKey);
+    const allyPositions = (roster[myTeam] ?? [])
+      .filter((k) => k !== viewerKey && !isDead(k))
+      .map((k) => posCache.get(k)?.pos ?? bots[k]?.entity?.position ?? null)
+      .filter(Boolean);
+    base.aggroOnLearner = mobAggroOnViewer({
+      mobPos,
+      mobYaw: mobEnt?.headYaw ?? mobEnt?.yaw ?? 0,
+      mobVel: mobEnt?.velocity ?? null,
+      viewerPos,
+      allyPositions,
+    });
     base.attackCooldown = 1;
   }
   return base;
@@ -784,14 +804,16 @@ async function applyLoadout(key, options = {}) {
   const name = NAME[key];
   const gear = resolveGear(roster, key, options);
   const presets = {
-    bare:          { sword: null,            shield: false, armor: null },
-    none:          { sword: 'wooden_sword',  shield: false, armor: null },
-    sword:         { sword: 'iron_sword',    shield: false, armor: null },
-    iron_noshield: { sword: 'iron_sword',    shield: false, armor: 'iron' },
-    leather:       { sword: 'stone_sword',   shield: true,  armor: 'leather' },
-    default:       { sword: 'iron_sword',    shield: true,  armor: null },
-    iron:          { sword: 'iron_sword',    shield: true,  armor: 'iron' },
-    diamond:       { sword: 'diamond_sword', shield: true,  armor: 'diamond' },
+    bare:          { sword: null,              shield: false, armor: null,      healthBoost: 0 },
+    none:          { sword: 'wooden_sword',    shield: false, armor: null,      healthBoost: 0 },
+    sword:         { sword: 'iron_sword',      shield: false, armor: null,      healthBoost: 0 },
+    iron_noshield: { sword: 'iron_sword',      shield: false, armor: 'iron',    healthBoost: 0 },
+    leather:       { sword: 'stone_sword',     shield: true,  armor: 'leather', healthBoost: 0 },
+    default:       { sword: 'iron_sword',      shield: true,  armor: null,      healthBoost: 0 },
+    iron:          { sword: 'iron_sword',      shield: true,  armor: 'iron',    healthBoost: 0 },
+    diamond:       { sword: 'diamond_sword',   shield: true,  armor: 'diamond', healthBoost: 0 },
+    tank:          { sword: null,              shield: true,  armor: 'diamond', healthBoost: 4 },
+    glass_dps:     { sword: 'netherite_sword', shield: false, armor: null,      healthBoost: 0 },
   };
   const kit = presets[gear] ?? presets.default;
   await rcon(`gamemode survival ${name}`);
@@ -805,6 +827,9 @@ async function applyLoadout(key, options = {}) {
     }
   }
   await rcon(`effect clear ${name}`);
+  if (kit.healthBoost > 0) {
+    await rcon(`effect give ${name} minecraft:health_boost 999 ${kit.healthBoost} true`);
+  }
   await rcon(`effect give ${name} minecraft:instant_health 1 10 true`);
 }
 

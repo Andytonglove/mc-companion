@@ -25,12 +25,12 @@ from mc_rl.mappo import (
     CentralizedCritic,
     OpponentPool,
     build_multi_env_chunks,
+    compute_gae,
     dual_gate_passes,
     symmetric_agent_rewards,
     team_stats_from_info,
 )
 from mc_rl.nvn_league_env import NvnLeagueEnv
-from mc_rl.train_entity_pointer_ppo import compute_gae
 
 ID1 = torch.tensor([1.0, 0.0])
 ID2 = torch.tensor([0.0, 1.0])

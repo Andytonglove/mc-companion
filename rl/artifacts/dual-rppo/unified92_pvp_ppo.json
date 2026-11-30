@@ -1,9 +1,0 @@
-{
-  "model": "runs/unified92-pvp-ppo/policy.zip",
-  "init": "p1-92-bc.zip",
-  "training": {"steps": 5120, "seconds": 192.88, "steps_per_s": 26.55, "objective": "win_hp"},
-  "pvp_scripted": {"wins": 10, "n": 10, "dealt": 19.6, "taken": 0.9, "steps": 50.9},
-  "hard_b_gate": "not completed: B bot keepalive timeout",
-  "bc_hard_b_baseline": {"wins": 20, "n": 20, "dealt": 19.06, "taken": 2.12, "steps": 52.3},
-  "note": "PPO scripted gate strong; need hard B rerun; skeleton retention still unverified"
-}

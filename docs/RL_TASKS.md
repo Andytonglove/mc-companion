@@ -184,7 +184,7 @@ killRate/returns`；`train` 的 `episodes` 段增加 `successes/falls/outOfCours
 
 ## 10. combat 任务（P0/P1，2026-10-26）
 
-`combat` 是 `mc-rl-v3` 设计（`docs/RL_V3_PLAN.md`）的第一个落地任务，协议外壳仍是 `mc-rl-v2`，但观测是 **88 维、任务专属、公平信息**，动作是 **9 头**（8 个 v2 头 + `use`：0 无 / 1 拉弓 / 2 释放）：
+`combat` 是 `mc-rl-v3` 设计（`docs/archive/rl-v3-typed/RL_V3_PLAN.md`）的第一个落地任务，协议外壳仍是 `mc-rl-v2`，但观测是 **88 维、任务专属、公平信息**，动作是 **9 头**（8 个 v2 头 + `use`：0 无 / 1 拉弓 / 2 释放）：
 
 - 删除了 RCON 读来的 `targetHealth`；观测里的 `estimatedTargetHealth` 由“命中事件累计伤害 + 武器/护甲伤害模型 + 不确定度”估计，RCON 只用于奖励/评估真值；
 - 新增 `targetZombie/targetSkeleton/targetCreeper` 类型位、`selfX/selfZ/boundaryDistance`、武器/护甲属性；
@@ -786,4 +786,4 @@ snn 骷髅教师改进：无盾时冲刺接近，箭在飞时跳跃 + 侧移。5
 - 产物：`rl/runs/typed-rnn-bc/rnn_bc.zip`、`rl/runs/typed-rnn-ppo-8000/policy.zip`。
 
 
-> 从零复现当前最佳 typed 配方，见 [`RL_TYPED_RECIPE.md`](RL_TYPED_RECIPE.md)。
+> 从零复现当前最佳 typed 配方，见 [`RL_TYPED_RECIPE.md`](archive/rl-v3-typed/RL_TYPED_RECIPE.md)。

@@ -472,8 +472,25 @@ export class ChatRouter {
     return { handled: true, trusted: true, kind: 'query', rule, commandId: command?.id };
   }
 
+  private cancelActiveFollow(reason: string): void {
+    try {
+      const current = this.deps.scheduler.state()?.current;
+      if (current && current.skillId === 'follow') {
+        this.deps.scheduler.cancel({
+          taskId: current.taskId,
+          reason,
+          sessionId: this.safeSessionId(),
+          intentRevision: this.safeIntentRevision(),
+        });
+      }
+    } catch {
+      // Best-effort preemption of standing follow behavior.
+    }
+  }
+
   private routeControl(text: string, from: string, rule: string): ChatRouteResult {
     const revision = this.deps.scheduler.beginIntent('host-control', 'command');
+    this.cancelActiveFollow('host-control-preempts-follow');
     const command = this.appendCommand('control', text, from, revision, false);
     this.deps.telemetry?.mark('chat:control', { rule, intentRevision: revision });
     return {
@@ -494,6 +511,9 @@ export class ChatRouter {
     rule: string,
   ): ChatRouteResult {
     const revision = this.deps.scheduler.beginIntent(`host-${skillId}`, 'command');
+    if (skillId !== 'follow') {
+      this.cancelActiveFollow(`host-${skillId}-preempts-follow`);
+    }
     const sessionId = this.safeSessionId();
     const taskId = `chat-${skillId}-${this.now()}-${++this.taskSeq}`;
     const submission: TaskSubmission = {

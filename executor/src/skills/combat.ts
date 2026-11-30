@@ -17,6 +17,7 @@ import {
 } from './params.js';
 import { AbortError, ensureNotAborted, sleepAbortable, tracked } from './abortable.js';
 import { canCraftWoodenGear, ensureWoodenGear } from './newgear.js';
+import { pathfinderGoals, unequipMismatchedHand } from './miningSupport.js';
 import {
   applyNvnCombatAction,
   buildLiveNvnPayload,
@@ -69,12 +70,16 @@ export const HOSTILE_WHITELIST = [
   'zombie_villager',
 ] as const;
 
+/** Passive livestock that may ONLY be hunted when explicitly named by the player. */
+export const LIVESTOCK_WHITELIST = ['chicken', 'cow', 'pig', 'sheep', 'rabbit'] as const;
+
 const HOSTILE = new Set<string>(HOSTILE_WHITELIST);
+const LIVESTOCK = new Set<string>(LIVESTOCK_WHITELIST);
 const MATERIAL_ORDER = ['netherite', 'diamond', 'iron', 'stone', 'golden', 'wooden'];
 
 const ATTACK_SCHEMA = paramsSchema(
   {
-    target: { type: 'string', enum: ['hostile', ...HOSTILE_WHITELIST], default: 'hostile' },
+    target: { type: 'string', enum: ['hostile', ...HOSTILE_WHITELIST, ...LIVESTOCK_WHITELIST], default: 'hostile' },
     count: integerSchema(1, 8, 1),
     radius: integerSchema(4, 32, 16),
     weapon: { type: 'string', pattern: '^[a-z0-9_]{1,128}$' },
@@ -154,7 +159,7 @@ function parseAttackParams(
   if (!bound.ok) return { ok: false, reasons: bound.reasons };
   const target = typeof bound.value.target === 'string' ? bound.value.target : 'hostile';
   const targetName = stripNamespace(target);
-  if (targetName !== 'hostile' && !HOSTILE.has(targetName)) {
+  if (targetName !== 'hostile' && !HOSTILE.has(targetName) && !LIVESTOCK.has(targetName)) {
     return { ok: false, reasons: [`target is not in the hostile whitelist: ${targetName}`] };
   }
   const count = typeof bound.value.count === 'number' ? bound.value.count : 1;
@@ -248,13 +253,18 @@ async function stopPvp(ctx: SkillContext, bot: Bot, target: any): Promise<void> 
   }
 }
 
-function parseWeaponForPreconditions(bot: Bot, weapon: string | null): { ok: boolean; reason?: string } {
+function parseWeaponForPreconditions(
+  bot: Bot,
+  weapon: string | null,
+  targetName: string,
+): { ok: boolean; reason?: string } {
   if (weapon) {
     const hit = findWeaponByName(bot, weapon);
     if (!hit) return { ok: false, reason: `weapon_missing:${weapon}` };
     return { ok: true };
   }
   if (findWeapons(bot).length > 0) return { ok: true };
+  if (LIVESTOCK.has(targetName)) return { ok: true };
   const canCraft = canCraftWoodenGear(bot, 'sword');
   if (canCraft.ok) return { ok: true };
   return { ok: false, reason: `no_usable_weapon:${canCraft.reason ?? 'materials_missing'}` };
@@ -280,7 +290,7 @@ export const attackMobSkill: SkillDefinition<AttackMobParams> = {
     if (typeof (bot as any).pvp?.stop !== 'function') {
       return { ok: false, reasons: ['pvp stop interface is not available'] };
     }
-    const weapon = parseWeaponForPreconditions(bot, parsed.value.weapon);
+    const weapon = parseWeaponForPreconditions(bot, parsed.value.weapon, parsed.value.target);
     if (!weapon.ok) return { ok: false, reasons: [weapon.reason ?? 'no_usable_weapon'] };
     return { ok: true, reasons: [] };
   },
@@ -304,6 +314,7 @@ export const attackMobSkill: SkillDefinition<AttackMobParams> = {
       return { ok: false, reason: 'low_health', effectState: 'known', retrySafe: true, data: emptyData };
     }
 
+    const isLivestockHunt = LIVESTOCK.has(bound.target);
     let weaponHit: WeaponHit | null = null;
     if (bound.weapon) {
       weaponHit = findWeaponByName(bot, bound.weapon);
@@ -312,7 +323,7 @@ export const attackMobSkill: SkillDefinition<AttackMobParams> = {
       }
     } else {
       weaponHit = findWeapons(bot)[0] ?? null;
-      if (!weaponHit) {
+      if (!weaponHit && !isLivestockHunt) {
         const crafted = await ensureWoodenGear(ctx, signal, 'sword', { allowTablePlacement: false });
         if (!crafted.ok) {
           return {
@@ -326,32 +337,37 @@ export const attackMobSkill: SkillDefinition<AttackMobParams> = {
         weaponHit = findWeaponByName(bot, crafted.item ?? 'wooden_sword');
       }
     }
-    if (!weaponHit) {
+    if (!weaponHit && !isLivestockHunt) {
       return { ok: false, reason: 'no_usable_weapon', effectState: 'known', retrySafe: true, data: emptyData };
     }
-    if (!(bot.heldItem && stripNamespace(bot.heldItem.name ?? '') === weaponHit.name)) {
-      try {
-        await tracked(ctx, 'equip', Promise.resolve(bot.equip(weaponHit.item, 'hand')));
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        return {
-          ok: false,
-          reason: `weapon_equip_failed:${message}`,
-          effectState: 'known',
-          retrySafe: true,
-          data: { ...emptyData, weapon: weaponHit.name },
-        };
+    if (weaponHit) {
+      if (!(bot.heldItem && stripNamespace(bot.heldItem.name ?? '') === weaponHit.name)) {
+        try {
+          await tracked(ctx, 'equip', Promise.resolve(bot.equip(weaponHit.item, 'hand')));
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return {
+            ok: false,
+            reason: `weapon_equip_failed:${message}`,
+            effectState: 'known',
+            retrySafe: true,
+            data: { ...emptyData, weapon: weaponHit.name },
+          };
+        }
+        const held = bot.heldItem;
+        if (!held || stripNamespace(held.name ?? '') !== weaponHit.name) {
+          return {
+            ok: false,
+            reason: 'weapon_equip_not_verified',
+            effectState: 'known',
+            retrySafe: true,
+            data: { ...emptyData, weapon: weaponHit.name },
+          };
+        }
       }
-      const held = bot.heldItem;
-      if (!held || stripNamespace(held.name ?? '') !== weaponHit.name) {
-        return {
-          ok: false,
-          reason: 'weapon_equip_not_verified',
-          effectState: 'known',
-          retrySafe: true,
-          data: { ...emptyData, weapon: weaponHit.name },
-        };
-      }
+    } else {
+      // Bare-handed livestock hunt: switch off pickaxes/shovels/hoes so we do not waste tool durability.
+      await unequipMismatchedHand(ctx, bot);
     }
 
     const anchorPosition = bot.entity?.position;
@@ -380,7 +396,7 @@ export const attackMobSkill: SkillDefinition<AttackMobParams> = {
     const botKey = String(bot.username ?? 'Companion');
     let nvnHealthy = false;
     let usedNvn = false;
-    if (nvnClient) {
+    if (nvnClient && !isLivestockHunt) {
       await equipOffhandShieldIfAvailable(bot);
       nvnHealthy = await nvnClient.reset([botKey]);
       if (!nvnHealthy) {
@@ -542,6 +558,24 @@ export const attackMobSkill: SkillDefinition<AttackMobParams> = {
         }
         if (dead) {
           killed.push({ id: candidate.id, name: candidate.name });
+          if (isLivestockHunt && !signal.aborted) {
+            const deathPos = candidate.entity?.position;
+            const goals = pathfinderGoals();
+            if (deathPos && goals && typeof bot.pathfinder?.goto === 'function') {
+              try {
+                await tracked(
+                  ctx,
+                  'goto.loot',
+                  Promise.race([
+                    Promise.resolve(bot.pathfinder.goto(new goals.GoalNear(deathPos.x, deathPos.y, deathPos.z, 1))),
+                    sleepAbortable(1500, signal),
+                  ]),
+                );
+              } catch {
+                // Best-effort meat/drop pickup after hunting livestock.
+              }
+            }
+          }
           continue;
         }
         if (gone) {
@@ -566,7 +600,7 @@ export const attackMobSkill: SkillDefinition<AttackMobParams> = {
       target: bound.target,
       requestedCount: bound.count,
       killed,
-      weapon: weaponHit.name,
+      weapon: weaponHit?.name ?? 'bare_hand',
       effectState,
       ...(usedNvn ? { controller: 'nvn_policy' } : {}),
     };

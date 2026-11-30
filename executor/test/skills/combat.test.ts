@@ -129,3 +129,16 @@ test('attack_mob: partial kills are preserved with count>1', async () => {
   assert.equal(data.killed[0].name, 'zombie');
   assert.equal(result.reason, 'partial_kills');
 });
+
+test('attack_mob: explicitly named livestock can be hunted bare-handed while target=hostile still ignores them', async () => {
+  const harness = createFakeBot({ inventory: [{ name: 'wooden_pickaxe', count: 1 }] });
+  await harness.bot.equip(harness.bot.inventory.items()[0], 'hand');
+  harness.spawnEntity({ name: 'chicken', type: 'passive', position: { x: 2, y: 64, z: 0 } });
+  const result = await attack(harness, { target: 'chicken', count: 1 });
+  assert.equal(result.ok, true, result.reason ?? 'expected chicken hunt to succeed');
+  const data = result.data as any;
+  assert.equal(data.weapon, 'bare_hand');
+  assert.equal(data.killed.length, 1);
+  assert.equal(data.killed[0].name, 'chicken');
+  assert.equal(harness.bot.heldItem, null, 'must switch off pickaxe to bare hand when hunting livestock without a weapon');
+});

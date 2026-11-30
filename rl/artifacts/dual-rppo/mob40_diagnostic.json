@@ -1,8 +1,0 @@
-{
-  "adapter": "92-dim combat obs -> 40-dim PvP obs",
-  "model": "p1-fixedpool-20k.zip",
-  "skeleton": {"wins": 3, "n": 5, "rows": [[false,100,6,5],[true,19,16,0],[false,100,12,20],[true,18,16,0],[true,68,16,0]]},
-  "zombie": {"wins": 2, "n": 3, "rows": [[true,43,8,0],[true,77,8,0],[false,100,5,11.14]]},
-  "creeper": {"wins": 3, "n": 3, "rows": [[true,30,20,0],[true,62,4.86,0],[true,65,3.49,0]]},
-  "note": "adapter drops target type/projectile/fuse; diagnostic only"
-}

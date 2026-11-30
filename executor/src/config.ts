@@ -31,6 +31,7 @@ export interface ExecutorConfig {
     model: string;
     timeoutMs: number;
     threshold: number;
+    routeAll: boolean;
   } | null;
   /** Optional Phase 4 live NvN policy server (`scripts/nvn_live_policy_server.py`). */
   nvnPolicy: {
@@ -206,7 +207,8 @@ function parseIntentJudge(
   const model = (raw(env, 'MC_INTENT_JUDGE_MODEL') ?? DEFAULTS.intentJudgeModel).trim();
   const timeout = parseInteger(env, 'MC_INTENT_JUDGE_TIMEOUT_MS', DEFAULTS.intentJudgeTimeoutMs, problems, 50, 10000);
   const threshold = parseNumber(env, 'MC_INTENT_JUDGE_THRESHOLD', DEFAULTS.intentJudgeThreshold, problems, 0, 1);
-  return { url, model, timeoutMs: timeout, threshold };
+  const routeAll = parseBoolean(env, 'MC_INTENT_JUDGE_ALL', false, problems);
+  return { url, model, timeoutMs: timeout, threshold, routeAll };
 }
 
 function parseNvnPolicy(

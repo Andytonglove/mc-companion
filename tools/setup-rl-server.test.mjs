@@ -114,7 +114,7 @@ test('managed layout uses independent RL ports, world and whitelist values', asy
   assert.equal(properties['max-players'], '2');
   assert.equal(properties['spawn-protection'], '0');
   assert.equal(properties['allow-nether'], 'false');
-  assert.equal(properties['pvp'], 'false');
+  assert.equal(properties['pvp'], 'true');
   assert.equal(typeof properties['rcon.password'], 'string');
   assert.ok(properties['rcon.password'].length >= 32, 'RCON password must be long random material');
 

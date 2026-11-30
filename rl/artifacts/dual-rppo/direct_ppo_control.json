@@ -1,7 +1,0 @@
-{
-  "model": "rl/runs/direct-ppo-skeleton/policy.zip",
-  "setting": {"init": "scratch", "autoaim": true, "opponent": "skeleton", "steps": 2048, "steps_per_s": 5.06},
-  "eval": {"wins": 0, "n": 10, "best_target_hp": 17, "all_100_steps": true},
-  "bc_baseline": {"wins": 17, "n": 20},
-  "conclusion": "direct PPO from scratch with autoaim still fails at 2k; BC prior remains stronger, but longer/dense/curriculum PPO is not ruled out"
-}

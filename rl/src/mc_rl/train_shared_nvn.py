@@ -33,11 +33,11 @@ from mc_rl.entity_pointer import (
 from mc_rl.mappo import (
     OpponentPool,
     build_multi_env_chunks,
+    compute_gae,
     symmetric_agent_rewards,
     team_stats_from_info,
 )
 from mc_rl.nvn_multi_env import NvnMultiEnv
-from mc_rl.train_entity_pointer_ppo import compute_gae
 from mc_rl.train_mappo_independent import (
     ANCHORED_HEAD_INDICES,
     parse_ports,
@@ -206,10 +206,11 @@ def parse_scenario_list(spec: str) -> list[tuple[int, int, list[str], str, str]]
 
 
 def load_shared_policy(
-    init: str, *, num_roles: int = 2, self_equip_size: int = 0,
+    init: str, *, num_roles: int = 2, self_equip_size: int = 0, role_film: bool = False,
 ) -> tuple[RecurrentEntityPointerPolicy, dict]:
     ck = torch.load(init, map_location="cpu")
     se_sz = int(self_equip_size or ck.get("self_equip_size", 0))
+    use_film = bool(role_film or ck.get("role_film", False))
     model = RecurrentEntityPointerPolicy(
         hidden=int(ck.get("hidden", 128)),
         heads=4,
@@ -218,6 +219,7 @@ def load_shared_policy(
         a2_adapter=False,
         num_roles=int(num_roles or ck.get("num_roles", 2)),
         self_equip_size=se_sz,
+        role_film=use_film,
     )
     sd = ck.get("state_dict", ck)
     # Filter out legacy identity_proj / a2_adapter keys when migrating from fixed-ID checkpoints.
@@ -240,6 +242,7 @@ def save_shared_policy(model: RecurrentEntityPointerPolicy, out_path: Path, *, e
         "a2_adapter": False,
         "num_roles": model.num_roles,
         "self_equip_size": model.self_equip_size,
+        "role_film": model.role_film,
     }, out_path)
 
 
@@ -254,6 +257,7 @@ def main() -> int:
         help="Optional rich scenario list overriding --sizes, e.g. 2v2,1v2,2v3,1v2:zombie+skeleton,2v3:1+zombie+skeleton",
     )
     p.add_argument("--num-roles", type=int, default=2)
+    p.add_argument("--role-film", action="store_true", help="Enable role-conditioned FiLM modulation on LSTM output")
     p.add_argument("--self-equip", action="store_true", help="Enable 4-d self-equipment + cooldown obs and shield action masking")
     p.add_argument("--unlock-back", action="store_true", help="Unlock collapsed BC backpedal logit (class 2 of forward head) for kiting exploration")
     p.add_argument("--kite-coef", type=float, default=0.0, help="Unshielded hit-and-run kiting shaping coef (only fires when has_shield == 0)")
@@ -266,15 +270,20 @@ def main() -> int:
     p.add_argument("--critic-warmup-updates", type=int, default=4)
     p.add_argument("--ent-coef", type=float, default=0.01)
     p.add_argument("--kl-coef", type=float, default=0.08)
-    p.add_argument("--role-div-coef", type=float, default=0.02, help="Marginal role-entropy bonus encouraging dynamic role diversity")
+    p.add_argument("--role-div-coef", type=float, default=0.02, help="Mutual-information role specialization weight")
+    p.add_argument("--role-cond-ent-coef", type=float, default=0.0, help="Conditional entropy minimization weight inside MI (e.g. 1.2 prevents [0.5,0.5] collapse)")
+    p.add_argument("--role-repel-coef", type=float, default=0.0, help="Unsupervised within-team role orthogonality weight E[p_i . p_j]")
     p.add_argument("--unlock-tactical-heads", action="store_true")
+    p.add_argument("--unlock-movement-kl", action="store_true", help="Only anchor target/attack/use heads in KL so movement & shield heads can diverge freely for role specialization")
     p.add_argument("--tactical-init-bias", type=float, default=1.0)
     p.add_argument("--draw-penalty", type=float, default=2.0)
+    p.add_argument("--death-penalty", type=float, default=0.0, help="Shared team penalty whenever any Team-A member dies (universal survival incentive, zero role labels)")
     p.add_argument("--reward-alpha", type=float, default=0.5)
     p.add_argument("--approach-coef", type=float, default=0.0, help="Distance-closing shaping coef when nearest enemy > --far-dist")
     p.add_argument("--far-shield-penalty", type=float, default=0.0, help="Per-step penalty for raising shield when nearest enemy > --far-dist")
     p.add_argument("--far-dist", type=float, default=4.2, help="Distance threshold (blocks) for approach/far-shield shaping")
     p.add_argument("--scripted-min-prob", type=float, default=0.45)
+    p.add_argument("--spawn-distance", type=float, default=0.0, help="Optional half-arena spawn distance override (0 uses 4.0 for mobs / 3.5 for PvP)")
     p.add_argument("--pool-update-every", type=int, default=6)
     p.add_argument("--pool-size", type=int, default=10)
     p.add_argument("--save-every", type=int, default=10)
@@ -287,10 +296,15 @@ def main() -> int:
     rng = np.random.default_rng(a.seed)
 
     se_size = SELF_EQUIP_SIZE if a.self_equip else 0
-    actor, init_meta = load_shared_policy(a.init, num_roles=a.num_roles, self_equip_size=se_size)
+    actor, init_meta = load_shared_policy(
+        a.init, num_roles=a.num_roles, self_equip_size=se_size, role_film=a.role_film,
+    )
     se_size = actor.self_equip_size
+    use_film = actor.role_film
     ego_centric = bool(init_meta.get("ego_centric", True))
-    ref, _ = load_shared_policy(a.init, num_roles=a.num_roles, self_equip_size=se_size)
+    ref, _ = load_shared_policy(
+        a.init, num_roles=a.num_roles, self_equip_size=se_size, role_film=use_film,
+    )
     ref.eval()
     for q in ref.parameters():
         q.requires_grad_(False)
@@ -298,6 +312,10 @@ def main() -> int:
     kl_head_indices = ANCHORED_HEAD_INDICES if a.unlock_tactical_heads else None
     if a.unlock_tactical_heads:
         reset_tactical_heads(actor, bias_off=a.tactical_init_bias)
+    if a.unlock_movement_kl:
+        # Anchor attack(2) and use(6) in action_logits (target is always anchored),
+        # freeing forward/back, strafe, shield, jump, sprint from old rush-forward KL pull.
+        kl_head_indices = (2, 6)
     if a.unlock_back:
         # Soften forward/back head temperature and unlock the BC-collapsed 'back' class (index 2)
         # so initial exploration is ~[stay=23%, fwd=64%, back=12%] instead of back=0.0003%.
@@ -328,7 +346,7 @@ def main() -> int:
 
     envs = [NvnMultiEnv(port=pt, ego_centric=ego_centric, self_equip=(se_size > 0)) for pt in ports]
     opps_per_env = [
-        load_shared_policy(a.init, num_roles=a.num_roles, self_equip_size=se_size)[0].eval()
+        load_shared_policy(a.init, num_roles=a.num_roles, self_equip_size=se_size, role_film=use_film)[0].eval()
         for _ in range(num_envs)
     ]
 
@@ -343,6 +361,27 @@ def main() -> int:
         a_keys = [f"A{i}" for i in range(1, a_sz + 1)]
         b_keys = [f"B{i}" for i in range(1, b_players + 1)]
         controllers = {k: "learner" for k in a_keys}
+        bot_gear: dict[str, str] = {}
+        eff_a_gear = a_gear
+        eff_b_gear = b_gear
+        if "+" in a_gear:
+            # Asymmetric per-bot team gear: randomly permute across A1..An every episode
+            # so roles MUST emerge from equipment/situation, never from hardcoded slot IDs.
+            gear_parts = [g.strip() for g in a_gear.split("+") if g.strip()]
+            assigned = [gear_parts[i % len(gear_parts)] for i in range(a_sz)]
+            perm = rng.permutation(a_sz)
+            for idx_k, ak in enumerate(a_keys):
+                bot_gear[ak] = assigned[int(perm[idx_k])]
+            eff_a_gear = "default"
+        if "+" in b_gear and len(b_keys) > 0:
+            b_parts = [g.strip() for g in b_gear.split("+") if g.strip()]
+            b_assigned = [b_parts[i % len(b_parts)] for i in range(len(b_keys))]
+            b_perm = rng.permutation(len(b_keys))
+            for idx_k, bk in enumerate(b_keys):
+                bot_gear[bk] = b_assigned[int(b_perm[idx_k])]
+            eff_b_gear = "default"
+        # Allow league self-play on all equal-size PvP matchups (including asymmetric/mirror role PvP)
+        # so PvP role tactics (Tank peel + DPS kite) evolve in a balanced arms race and transfer to PvE.
         use_league = (len(b_mobs) == 0) and (a_sz == b_players)
         if use_league:
             opp_idx, entry = pool.sample_entry(rng)
@@ -363,14 +402,16 @@ def main() -> int:
                 controllers[k] = "scripted"
             b_learners = False
             b_behavior = "standard"
+        spawn_dist = float(a.spawn_distance) if a.spawn_distance > 0.0 else (4.0 if b_mobs else 3.5)
         opts = {
             "sizes": {"A": a_sz, "B": b_players},
             "bMobs": list(b_mobs),
             "controllers": controllers,
             "bBehavior": b_behavior,
-            "aGear": a_gear,
-            "bGear": b_gear,
-            "distance": 4.0 if b_mobs else 3.5,
+            "aGear": eff_a_gear,
+            "bGear": eff_b_gear,
+            **({"botGear": bot_gear} if bot_gear else {}),
+            "distance": spawn_dist,
             "teamTermination": True,
             "cooperationReward": True,
             "randomSides": True,
@@ -406,6 +447,8 @@ def main() -> int:
             ep_wins = ep_losses = ep_draws = 0
             all_acts_log = []
             role_probs_log = []
+            team_pair_obs: list[tuple[np.ndarray, np.ndarray]] = []
+            role_sep_log: list[float] = []
 
             def get_stream(e: int, k: str) -> dict:
                 sid = (e, ep_counter[e], k)
@@ -435,6 +478,8 @@ def main() -> int:
                                 )
                                 act_map[bk] = ba.numpy()
                                 hB[e][bk] = (hb[0], hb[1])
+                    living_step_obs: list[np.ndarray] = []
+                    living_step_r0: list[float] = []
                     for ak in a_keys_list[e]:
                         if dead_map.get(ak):
                             act_map[ak] = np.zeros(8, dtype=np.int64)
@@ -447,7 +492,10 @@ def main() -> int:
                             obs_list[e][ak], max_entities=7, hidden=hA[e][ak],
                         )
                         if actor.last_role_probs is not None:
-                            role_probs_log.append(actor.last_role_probs.detach().cpu().numpy().reshape(-1))
+                            rp_np = actor.last_role_probs.detach().cpu().numpy().reshape(-1)
+                            role_probs_log.append(rp_np)
+                            living_step_obs.append(obs_list[e][ak])
+                            living_step_r0.append(float(rp_np[0]))
                         hA[e][ak] = (hid[0], hid[1])
                         act_np = act.numpy()
                         act_map[ak] = act_np
@@ -461,6 +509,11 @@ def main() -> int:
                             ts_t = torch.as_tensor(ts, dtype=torch.float32).unsqueeze(0)
                             st["v"].append(float(critic(o_t, ts_t).squeeze()))
                         sids_e.append((ak, st))
+                    if len(living_step_obs) >= 2:
+                        for i_p in range(len(living_step_obs)):
+                            for j_p in range(i_p + 1, len(living_step_obs)):
+                                team_pair_obs.append((living_step_obs[i_p], living_step_obs[j_p]))
+                                role_sep_log.append(abs(living_step_r0[i_p] - living_step_r0[j_p]))
                     step_actions.append(act_map)
                     active_sids_this_step.append(sids_e)
 
@@ -473,8 +526,17 @@ def main() -> int:
                 for e, (nobs, team_r, term, trunc, ninfo) in enumerate(step_res):
                     done = bool(term or trunc)
                     a_keys = a_keys_list[e]
+                    dead_before = info_list[e].get("dead", {}) or {}
+                    dead_after = ninfo.get("dead", {}) or {}
+                    adj_team_r = float(team_r)
+                    if a.death_penalty > 0.0:
+                        new_deaths = sum(
+                            1 for ak in a_keys if bool(dead_after.get(ak)) and not bool(dead_before.get(ak))
+                        )
+                        if new_deaths > 0:
+                            adj_team_r -= a.death_penalty * new_deaths
                     rewards = symmetric_agent_rewards(
-                        team_r,
+                        adj_team_r,
                         ninfo.get("dealtByBot"),
                         ninfo.get("damageByBot"),
                         agents=a_keys,
@@ -485,7 +547,6 @@ def main() -> int:
                         alpha=a.reward_alpha,
                     )
                     r_by_key = dict(zip(a_keys, rewards))
-                    dead_after = ninfo.get("dead", {}) or {}
                     for ak, st in active_sids_this_step[e]:
                         r_val = r_by_key[ak]
                         if not done and not dead_after.get(ak):
@@ -607,22 +668,43 @@ def main() -> int:
                     surr = torch.min(ratio * adv_t[idx_t], torch.clamp(ratio, 0.8, 1.2) * adv_t[idx_t])
                     role_div_loss = torch.zeros((), dtype=torch.float32)
                     if a.role_div_coef > 0 and actor.role_selector is not None:
-                        # Marginal role entropy over the chunk encourages using all latent roles.
-                        if actor.self_equip_size > 0:
-                            sv, sl, tm, ty, eq, sp, seq = obs_to_tokens_v3(
-                                o_t[idx_t], max_entities=7, self_equip_size=actor.self_equip_size,
-                            )
-                            emb_c, _ = actor.encoder(sv, sl, tm, ty, masks_from_slot(sl), eq, sp, self_equip=seq)
-                        else:
-                            sv, sl, tm, ty, eq, sp = obs_to_tokens_v2(o_t[idx_t], max_entities=7)
-                            emb_c, _ = actor.encoder(sv, sl, tm, ty, masks_from_slot(sl), eq, sp)
-                        rp = torch.softmax(actor.role_selector(emb_c), dim=-1)
-                        mean_p = rp.mean(dim=0).clamp_min(1e-6)
+                        # Mutual Information I(S; R) = H(mean_p) - cond_coef * E[H(p | s)].
+                        # Minimizing conditional entropy prevents [0.5, 0.5] uniform collapse
+                        # while maximizing marginal entropy keeps all latent roles active.
+                        rp = actor.role_probs_from_obs(o_t[idx_t], max_entities=7)
+                        assert rp is not None
+                        rp_c = rp.clamp_min(1e-6)
+                        mean_p = rp_c.mean(dim=0).clamp_min(1e-6)
                         marg_ent = -(mean_p * mean_p.log()).sum()
-                        role_div_loss = -a.role_div_coef * marg_ent
+                        cond_ent = -(rp_c * rp_c.log()).sum(dim=-1).mean()
+                        role_div_loss = a.role_div_coef * (a.role_cond_ent_coef * cond_ent - marg_ent)
                     a_loss = -surr.mean() - a.ent_coef * ent_seq.mean() + a.kl_coef * kl_mean + role_div_loss
                     opt_actor.zero_grad()
                     a_loss.backward()
+                    torch.nn.utils.clip_grad_norm_(actor.parameters(), 0.5)
+                    opt_actor.step()
+
+                # Unsupervised within-team role orthogonality: encourage concurrent teammates
+                # to specialize into complementary latent roles without any hand-assigned labels.
+                if (not warmup) and a.role_repel_coef > 0 and actor.role_selector is not None and len(team_pair_obs) > 0:
+                    n_pairs = len(team_pair_obs)
+                    take = min(n_pairs, 128)
+                    sel = rng.choice(n_pairs, size=take, replace=False) if n_pairs > take else np.arange(n_pairs)
+                    oa = torch.as_tensor(np.asarray([team_pair_obs[int(i)][0] for i in sel]), dtype=torch.float32)
+                    ob = torch.as_tensor(np.asarray([team_pair_obs[int(i)][1] for i in sel]), dtype=torch.float32)
+                    pa = actor.role_probs_from_obs(oa, max_entities=7)
+                    pb = actor.role_probs_from_obs(ob, max_entities=7)
+                    assert pa is not None and pb is not None
+                    # Minimize expected dot product p_a . p_b (0 when orthogonal, 0.5 at uniform, 1.0 when identical)
+                    # plus conditional entropy sharpness and marginal balance.
+                    dot_loss = (pa * pb).sum(dim=-1).mean()
+                    p_both = torch.cat([pa, pb], dim=0).clamp_min(1e-6)
+                    m_p = p_both.mean(dim=0).clamp_min(1e-6)
+                    m_ent = -(m_p * m_p.log()).sum()
+                    c_ent = -(p_both * p_both.log()).sum(dim=-1).mean()
+                    repel_loss = a.role_repel_coef * (dot_loss + 0.5 * c_ent - 0.5 * m_ent)
+                    opt_actor.zero_grad()
+                    repel_loss.backward()
                     torch.nn.utils.clip_grad_norm_(actor.parameters(), 0.5)
                     opt_actor.step()
 
@@ -642,10 +724,14 @@ def main() -> int:
                 "jmp": round(float((acts_arr[:, 5] == 1).mean()), 3),
                 "spr": round(float((acts_arr[:, 6] == 1).mean()), 3),
             }
-            role_mean = (
-                [round(float(x), 3) for x in np.asarray(role_probs_log).mean(axis=0)]
-                if role_probs_log else []
-            )
+            if role_probs_log:
+                rp_arr = np.clip(np.asarray(role_probs_log, dtype=np.float32), 1e-6, 1.0)
+                role_mean = [round(float(x), 3) for x in rp_arr.mean(axis=0)]
+                role_cond_ent = round(float(-(rp_arr * np.log(rp_arr)).sum(axis=-1).mean()), 3)
+            else:
+                role_mean = []
+                role_cond_ent = 0.0
+            role_sep = round(float(np.mean(role_sep_log)), 3) if role_sep_log else 0.0
             mean_ret = round(float(ret_cat.mean()), 2)
             mode = "warmup" if warmup else "train"
             rec = {
@@ -653,6 +739,7 @@ def main() -> int:
                 "agent_samples": int(len(ret_cat)), "mean_ret": mean_ret,
                 "ep_w": ep_wins, "ep_l": ep_losses, "ep_d": ep_draws,
                 "tactics": tac, "role_mean": role_mean,
+                "role_cond_ent": role_cond_ent, "role_sep": role_sep,
                 "pool": len(pool), "sps": round(total_env_steps / max(elapsed, 1e-6), 2),
             }
             with open(metrics_path, "a") as mf:
@@ -661,7 +748,7 @@ def main() -> int:
                 f"update {update} ({mode}) env_steps {total_env_steps} samples {len(ret_cat)} "
                 f"ret {mean_ret:.1f} ep {ep_wins}W/{ep_losses}L/{ep_draws}D "
                 f"bck={tac['bck']:.2f} shld={tac['shld']:.2f} spr={tac['spr']:.2f} jmp={tac['jmp']:.2f} strf={tac['strf']:.2f} "
-                f"roles={role_mean} pool {len(pool)} sps {rec['sps']}",
+                f"roles={role_mean} r_ent={role_cond_ent:.2f} r_sep={role_sep:.2f} pool {len(pool)} sps {rec['sps']}",
                 flush=True,
             )
 

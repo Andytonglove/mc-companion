@@ -1,8 +1,0 @@
-{
-  "model": "runs/unified170-single/policy.zip",
-  "init": "p1-170-bc.zip",
-  "training": {"steps": 4160, "seconds": 219.52, "steps_per_s": 18.95, "envs": "4 PvP + 1 skeleton", "objective": "PvP win/HP + mob native"},
-  "pvp_scripted": {"wins": 10, "n": 10, "dealt": 19.28, "taken": 3.7, "steps": 52.5},
-  "mob": {"skeleton": [0,5], "zombie": [0,5], "creeper": [5,5]},
-  "conclusion": "type observation alone does not fix single-head domain interference; skeleton/zombie fail"
-}

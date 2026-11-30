@@ -1,7 +1,0 @@
-{
-  "P0_vs_DAgger": {"wins": 0, "n": 10, "dealt": 8.71, "taken": 17.86, "steps": 43.7},
-  "P1_vs_DAgger": {"wins": 3, "n": 10, "dealt": 8.79, "taken": 16.8, "steps": 32.6},
-  "P0_vs_teacher": {"wins": 10, "n": 10, "dealt": 16.46, "taken": 12.6, "steps": 32.2},
-  "P1_vs_teacher": {"wins": 8, "n": 10, "dealt": 17.33, "taken": 14.4, "steps": 35.1},
-  "seeds": [184000, 184009]
-}

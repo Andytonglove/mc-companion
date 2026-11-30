@@ -32,6 +32,7 @@ def load_policy(path: str) -> tuple[RecurrentEntityPointerPolicy, dict]:
         a2_adapter=bool(ck.get("a2_adapter", False)),
         num_roles=int(ck.get("num_roles", 0)),
         self_equip_size=int(ck.get("self_equip_size", 0)),
+        role_film=bool(ck.get("role_film", False)),
     ).eval()
     model.load_state_dict(ck.get("state_dict", ck), strict=False)
     return model, ck

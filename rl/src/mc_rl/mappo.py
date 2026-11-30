@@ -272,3 +272,24 @@ def dual_gate_passes(
 ) -> bool:
     """True when a candidate passes both scripted-standard and anchor gates."""
     return float(std_wr) >= float(std_min) and float(anchor_wr) >= float(anchor_min)
+
+
+def compute_gae(
+    rewards: Sequence[float] | np.ndarray,
+    values: Sequence[float] | np.ndarray,
+    dones: Sequence[bool] | np.ndarray,
+    gamma: float = 0.99,
+    lam: float = 0.95,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Generalized Advantage Estimation (GAE-lambda) for one trajectory stream."""
+    rew = np.asarray(rewards, dtype=np.float32)
+    val = np.asarray(values, dtype=np.float32)
+    adv = np.zeros_like(rew, dtype=np.float32)
+    last = 0.0
+    for t in reversed(range(len(rew))):
+        next_value = 0.0 if dones[t] else (float(val[t + 1]) if t + 1 < len(val) else 0.0)
+        nonterminal = 0.0 if dones[t] else 1.0
+        delta = float(rew[t]) + gamma * next_value - float(val[t])
+        last = delta + gamma * lam * nonterminal * last
+        adv[t] = last
+    return adv, adv + val[: len(adv)]

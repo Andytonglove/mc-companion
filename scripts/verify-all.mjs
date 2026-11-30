@@ -87,6 +87,26 @@ const SUITES = [
     slow: true,
   },
   {
+    name: 'rl:nvn-p0-pytest',
+    cwd: join(ROOT, 'rl'),
+    cmd: '.venv/bin/python',
+    args: ['-B', '-m', 'pytest', 'tests/test_nvn_p0_fixes.py', '-q', '-p', 'no:cacheprovider'],
+    env: { MPLCONFIGDIR: join(ROOT, 'rl', 'runs', 'mpl-cache'), PYTHONUNBUFFERED: '1' },
+    slow: true,
+  },
+  {
+    name: 'tools:nvn-rules.test',
+    cwd: ROOT,
+    cmd: 'node',
+    args: ['--test', 'tools/nvn-rules.test.mjs'],
+  },
+  {
+    name: 'tools:rcon.test',
+    cwd: ROOT,
+    cmd: 'node',
+    args: ['--test', 'tools/rcon.test.mjs'],
+  },
+  {
     name: 'tools:setup-rl-server.test',
     cwd: ROOT,
     cmd: 'node',

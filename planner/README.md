@@ -15,12 +15,19 @@ The model never executes anything here.
 ## Run
 
 ```bash
-python -m venv .venv
+cd planner
+python3.11 -m venv .venv
 .venv/bin/python -m pip install --require-hashes -r requirements-dev.lock.txt
-.venv/bin/python -m pip install --no-deps -e .
+.venv/bin/pip install --no-deps -e .
 cp .env.example .env            # edit locally; never commit it
-.venv/bin/python -B -m mc_planner.daemon --base-url http://127.0.0.1:8766
+.venv/bin/python -B -m mc_planner.daemon --base-url http://127.0.0.1:8766 \
+  --env-file .env --checkpoint runs/coordinator.json
 ```
+
+> Pass `--checkpoint runs/coordinator.json` when running inside `planner/`
+> (the default relative path `"planner/runs/coordinator.json"` is resolved
+> against the current working directory, so running from `planner/` without
+> `--checkpoint` creates a nested `planner/planner/runs/` directory).
 
 Useful switches: `--once`, `--duration`, `--judge`, `--stub`, `--plans-file`,
 `--no-feedback`, `--checkpoint`, `--poll-ms`, `--planning-timeout`, `--out`.
@@ -40,17 +47,17 @@ Verify a real model without any game action:
 
 The cross-language HTTP chain is skipped unless `MC_INTEGRATION_READY` points at
 the JSON file written by the Node fixture (`{"baseUrl": "..."}`), as described
-in `AGENT_REPRODUCTION_SPEC.md` section 14.2.
+in `AGENT_REPRODUCTION_SPEC.md` section 14.2 (or run `node scripts/verify-cross-language.mjs` from repo root).
 
 ## Known limitations
 
-See `docs` in the repository and the module docstrings for the honest list.
+See [`../docs/KNOWN_GAPS.md`](../docs/KNOWN_GAPS.md) and module docstrings for the full list.
 Summarised: the goal templates are finite (not general NLU); not every bridge
 response branch is fully schema-validated; Python checkpoints do not make the
-Node in-memory ledger exactly-once across a Node crash; the one-shot partial
-``collect_blocks`` recovery plan is validated in the protocol layer but is not
-constructed by this coordinator; a missing ``effectState`` is accepted in some
-verification branches; a hard crash between a budget reservation and the next
-checkpoint write can lose that single estimate; the judge is shadow by default
-and the offline P3 gates are not wired into authorisation, so their
-``NOT EVIDENCED`` status is reported rather than claimed as a pass.
+Node in-memory ledger exactly-once across a Node crash; one-shot partial
+`collect_blocks` recovery plans are constructed via `arbiter/recovery.py`
+(`build_recovery_payload`) inside `arbiter/service.py`, while second-level
+recovery or recovery for non-collect skills is disallowed; a hard crash between
+a budget reservation and the next checkpoint write can lose that single estimate;
+the judge defaults to `shadow` mode and the offline P3 gates are not wired into
+auto authorisation (`NOT EVIDENCED`).

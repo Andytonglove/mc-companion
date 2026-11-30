@@ -43,12 +43,14 @@ import {
   checkSurfaceCandidate,
   expectedDropNames,
   pathfinderGoals,
+  pickPreferredToolFor,
   pickToolFor,
   releaseNavigation,
   rememberOwnerToken,
   requiresSurfaceSafety,
   requiresTool,
   scanSurfaceCandidates,
+  unequipMismatchedHand,
   type PathfinderGoals,
   type SurfaceGate,
   type Vec3Like,
@@ -154,11 +156,17 @@ function validateCandidate(
   if (stripNamespace(block.name) !== blockName) {
     return { ok: false, gate: 'block_mismatch', reason: `expected ${blockName}, found ${block.name}` };
   }
-  if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(block)) {
+  if (block.diggable === false) {
     return { ok: false, gate: 'not_diggable', reason: 'block cannot be dug' };
   }
-  if (typeof bot.canSeeBlock === 'function' && !bot.canSeeBlock(block)) {
-    return { ok: false, gate: 'not_visible', reason: 'block is not visible' };
+  const center = { x: position.x + 0.5, y: position.y + 0.5, z: position.z + 0.5 };
+  if (distance3(bot.entity.position, center) <= 5.0) {
+    if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(block)) {
+      return { ok: false, gate: 'not_diggable', reason: 'block cannot be dug' };
+    }
+    if (typeof bot.canSeeBlock === 'function' && !bot.canSeeBlock(block)) {
+      return { ok: false, gate: 'not_visible', reason: 'block is not visible' };
+    }
   }
   return { ok: true, gate: 'ok', reason: '' };
 }
@@ -175,9 +183,15 @@ async function equipToolFor(
   blockName: string,
   signal: AbortSignal,
 ): Promise<EquipOutcome> {
-  if (!requiresTool(blockName)) return { ok: true };
-  const choice = pickToolFor(bot, blockName);
-  if (!choice) return { ok: false, reason: 'missing_tool' };
+  const mustHaveTool = requiresTool(blockName);
+  const choice = mustHaveTool ? pickToolFor(bot, blockName) : pickPreferredToolFor(bot, blockName);
+  if (!choice) {
+    if (mustHaveTool) return { ok: false, reason: 'missing_tool' };
+    // No matching tool for a hand-mineable block (e.g. chopping wood without an axe):
+    // switch off any wrong tool/weapon so we use bare hands instead of wasting durability.
+    await unequipMismatchedHand(ctx, bot);
+    return { ok: true };
+  }
   const held = bot.heldItem;
   if (held && stripNamespace(held.name) === choice.name) return { ok: true };
   const slots = (bot.inventory as unknown as { slots?: Array<{ name: string } | null> }).slots;
@@ -344,7 +358,7 @@ export const collectBlocksSkill: SkillDefinition<CollectParams> = {
   estimatedMs: 60000,
   interruptible: true,
   maxRuntimeMs: 600000,
-  cleanupMs: 800,
+  cleanupMs: 2500,
   preconditions: collectPreconditions,
   async run(ctx, params, signal): Promise<SkillRunResult> {
     const bound = bindCollectParams(params);
@@ -378,7 +392,7 @@ export const collectBlocksSkill: SkillDefinition<CollectParams> = {
         effectState: 'known',
         retrySafe: true,
         metrics: { collected: 0, requested: count },
-        data: { kind: 'collect', requested: count, collected: 0 },
+        data: { kind: 'collect', block: blockName, requested: count, collected: 0 },
       };
     }
     const movements = applyRestrictedMovements(bot);
@@ -407,7 +421,7 @@ export const collectBlocksSkill: SkillDefinition<CollectParams> = {
         effectState: 'known',
         retrySafe: true,
         metrics: { collected: 0, requested: count },
-        data: { kind: 'collect', requested: count, collected: 0 },
+        data: { kind: 'collect', block: blockName, requested: count, collected: 0 },
       };
     }
     let collected = 0;
@@ -459,7 +473,7 @@ export const collectBlocksSkill: SkillDefinition<CollectParams> = {
               effectState: 'unknown',
               retrySafe: false,
               metrics: { collected, requested: count },
-              data: { kind: 'collect', requested: count, collected },
+              data: { kind: 'collect', block: blockName, requested: count, collected },
             };
           }
           if (attempt.budgetExceeded) {
@@ -468,13 +482,22 @@ export const collectBlocksSkill: SkillDefinition<CollectParams> = {
               collected += 1;
               continue;
             }
+            // If pathfinder timed out before breaking the block (block still intact),
+            // there is zero unknown world side effect — skip this stuck coordinate and try the next tree.
+            const stillThere = blockAtPosition(bot, position);
+            if (stillThere && stripNamespace(stillThere.name) === blockName) {
+              skipped++;
+              lastReason = 'block_budget_exceeded';
+              ctx.log('collect_skip', { position, gate: 'budget_intact', reason: 'timed out before breaking block; trying next candidate' });
+              continue;
+            }
             return {
               ok: false,
               reason: 'block_budget_exceeded',
               effectState: 'unknown',
               retrySafe: false,
               metrics: { collected, requested: count },
-              data: { kind: 'collect', requested: count, collected },
+              data: { kind: 'collect', block: blockName, requested: count, collected },
             };
           }
           skipped++;
@@ -500,7 +523,7 @@ export const collectBlocksSkill: SkillDefinition<CollectParams> = {
         effectState: 'known',
         retrySafe: true,
         metrics: { collected },
-        data: { kind: 'collect', requested: count, collected, radius },
+        data: { kind: 'collect', block: blockName, requested: count, collected, radius },
       };
     }
     if (collected > 0 && stopCause === 'exhausted') {
@@ -510,7 +533,7 @@ export const collectBlocksSkill: SkillDefinition<CollectParams> = {
         effectState: 'known',
         retrySafe: true,
         metrics: { collected, requested: count },
-        data: { kind: 'collect', requested: count, collected },
+        data: { kind: 'collect', block: blockName, requested: count, collected },
       };
     }
     const reason = stopCause === 'inventory_full' ? 'inventory_full' : lastReason || 'no_confirmed_blocks';
@@ -520,7 +543,7 @@ export const collectBlocksSkill: SkillDefinition<CollectParams> = {
       effectState: 'known',
       retrySafe: true,
       metrics: { collected, requested: count, skipped },
-      data: { kind: 'collect', requested: count, collected, skipped },
+      data: { kind: 'collect', block: blockName, requested: count, collected, skipped },
     };
   },
   cancel(ctx): void {

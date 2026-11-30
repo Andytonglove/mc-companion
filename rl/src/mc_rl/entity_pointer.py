@@ -1,7 +1,7 @@
 """Entity-token attention + pointer target head for general NvN.
 
 This is the model-side core of the general NvN architecture in
-``docs/NVN_ARCHITECTURE_2026-11-12.md``.  It deliberately does not depend on a
+``docs/reports/NVN_ARCHITECTURE_2026-11-12.md``.  It deliberately does not depend on a
 fixed target-head size: the target is a pointer over the entity tokens, so the
 same policy can score 2, 4 or N entities and mask allies/dead slots.
 
@@ -302,12 +302,13 @@ class RecurrentEntityPointerPolicy(nn.Module):
 
     def __init__(self, hidden: int = 128, heads: int = 4, dropout: float = 0.0,
                  obs_v2: bool = False, identity_size: int = 0, a2_adapter: bool = False,
-                 num_roles: int = 0, self_equip_size: int = 0):
+                 num_roles: int = 0, self_equip_size: int = 0, role_film: bool = False):
         super().__init__()
         self.hidden = hidden
         self.obs_v2 = bool(obs_v2)
         self.num_roles = int(num_roles)
         self.self_equip_size = int(self_equip_size)
+        self.role_film = bool(role_film) and self.num_roles > 0
         self.a2_adapter = None
         if a2_adapter:
             self.a2_adapter = nn.Sequential(nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, hidden))
@@ -316,11 +317,26 @@ class RecurrentEntityPointerPolicy(nn.Module):
         if self.identity_proj is not None:
             nn.init.zeros_(self.identity_proj.weight); nn.init.zeros_(self.identity_proj.bias)
         self.role_selector = nn.Linear(hidden, self.num_roles) if self.num_roles > 0 else None
+        self.role_equip_skip = (
+            nn.Linear(self.self_equip_size, self.num_roles)
+            if (self.role_film and self.self_equip_size > 0) else None
+        )
+        if self.role_equip_skip is not None:
+            nn.init.normal_(self.role_equip_skip.weight, mean=0.0, std=0.25)
+            nn.init.zeros_(self.role_equip_skip.bias)
         if self.num_roles > 0:
             self.role_embeddings = nn.Parameter(torch.zeros(self.num_roles, hidden))
-            nn.init.normal_(self.role_embeddings, mean=0.0, std=0.02)
+            nn.init.normal_(self.role_embeddings, mean=0.0, std=0.1 if self.role_film else 0.02)
         else:
             self.role_embeddings = None
+        if self.role_film:
+            self.role_film_scale = nn.Linear(hidden, hidden)
+            self.role_film_shift = nn.Linear(hidden, hidden)
+            nn.init.zeros_(self.role_film_scale.weight); nn.init.zeros_(self.role_film_scale.bias)
+            nn.init.zeros_(self.role_film_shift.weight); nn.init.zeros_(self.role_film_shift.bias)
+        else:
+            self.role_film_scale = None
+            self.role_film_shift = None
         self.last_role_probs: Optional[torch.Tensor] = None
         self.encoder = EntityAttentionEncoder(
             hidden=hidden, heads=heads, dropout=dropout, obs_v2=obs_v2,
@@ -358,22 +374,52 @@ class RecurrentEntityPointerPolicy(nn.Module):
             emb = emb + self.identity_proj(identity)
         if self.a2_adapter is not None and identity is not None:
             emb = emb + identity[:, 1:2] * self.a2_adapter(emb)
+        role_ctx = None
         if self.role_selector is not None and self.role_embeddings is not None:
-            role_probs = torch.softmax(self.role_selector(emb), dim=-1)
+            role_logits = self.role_selector(emb)
+            if self.role_equip_skip is not None and self_equip is not None:
+                role_logits = role_logits + self.role_equip_skip(self_equip)
+            role_probs = torch.softmax(role_logits, dim=-1)
             self.last_role_probs = role_probs
-            emb = emb + role_probs @ self.role_embeddings
+            role_ctx = role_probs @ self.role_embeddings
+            emb = emb + role_ctx
         else:
             self.last_role_probs = None
         h, c = self.rnn(emb, hidden)
         hidden = (h, c)
-        target_logits = self.target(h, tokens, target_mask)
-        action_logits = [head(h) for head in self.action_heads]
+        h_act = h
+        if role_ctx is not None and self.role_film_scale is not None and self.role_film_shift is not None:
+            h_act = h * (1.0 + self.role_film_scale(role_ctx)) + self.role_film_shift(role_ctx)
+        target_logits = self.target(h_act, tokens, target_mask)
+        action_logits = [head(h_act) for head in self.action_heads]
         # Mask out invalid shield=1 when self_equip[0] (has_shield) is 0.
         if self.self_equip_size > 0 and self_equip is not None:
             no_shield = (self_equip[:, 0] < 0.5).unsqueeze(-1)
             shield_mask = torch.cat([torch.zeros_like(no_shield), no_shield], dim=-1)
             action_logits[3] = action_logits[3].masked_fill(shield_mask, -1e4)
-        return RecurrentPointerOutput(target_logits, action_logits, self.critic(h), h, tokens, hidden)
+        return RecurrentPointerOutput(target_logits, action_logits, self.critic(h_act), h_act, tokens, hidden)
+
+    def role_probs_from_obs(self, obs, max_entities: int = K_ENTITIES) -> Optional[torch.Tensor]:
+        """Compute differentiable latent-role probabilities directly from an obs batch."""
+        if self.role_selector is None:
+            return None
+        self_equip = None
+        if self.obs_v2 and self.self_equip_size > 0:
+            self_vec, slot, team, types, equipment, special, self_equip = obs_to_tokens_v3(
+                obs, max_entities, self_equip_size=self.self_equip_size,
+            )
+        elif self.obs_v2:
+            self_vec, slot, team, types, equipment, special = obs_to_tokens_v2(obs, max_entities)
+        else:
+            self_vec, slot, team, types = obs_to_tokens(obs, max_entities)
+            equipment = special = None
+        emb, _ = self.encoder(
+            self_vec, slot, team, types, masks_from_slot(slot), equipment, special, self_equip=self_equip,
+        )
+        role_logits = self.role_selector(emb)
+        if self.role_equip_skip is not None and self_equip is not None:
+            role_logits = role_logits + self.role_equip_skip(self_equip)
+        return torch.softmax(role_logits, dim=-1)
 
     def forward_obs(self, obs, max_entities: int = K_ENTITIES, hidden=None, identity=None):
         self_equip = None

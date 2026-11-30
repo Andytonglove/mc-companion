@@ -1,6 +1,0 @@
-{
-  "rule_teacher": {"opponent": "tuned B", "episodes": 20, "wins": 0},
-  "p1_teacher": {"model": "p1-fixedpool-20k", "opponent": "tuned B", "episodes": 20, "wins": 0, "steps": 240},
-  "conclusion": "no usable PvP direction trajectories; do not train BC from these",
-  "next": "use hard B where P1 is validated 20/20, and fix direction-only PvP setup"
-}

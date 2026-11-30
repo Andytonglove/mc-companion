@@ -28,9 +28,11 @@ import {
   expectedDropNames,
   harvestableWith,
   pathfinderGoals,
+  pickPreferredToolFor,
   pickToolFor,
   requiresTool,
   scanSurfaceCandidates,
+  unequipMismatchedHand,
   type Vec3Like,
 } from './miningSupport.js';
 
@@ -402,23 +404,26 @@ export const mineBlocksSkill: SkillDefinition<MineBlocksParams> = {
         const block = blockAt(bot, position);
         if (!block) continue;
 
+        const mustHaveTool = requiresTool(bound.block);
         const heldBefore = bot.heldItem;
         const heldToolName =
           !bound.tool &&
+          mustHaveTool &&
           heldBefore &&
           typeof heldBefore.name === 'string' &&
           harvestableWith(bot, bound.block, stripNamespace(heldBefore.name))
             ? stripNamespace(heldBefore.name)
             : null;
-        const toolName = bound.tool ?? heldToolName ?? pickToolFor(bot, bound.block)?.name ?? null;
+        const preferred = mustHaveTool ? pickToolFor(bot, bound.block) : pickPreferredToolFor(bot, bound.block);
+        const toolName = bound.tool ?? heldToolName ?? preferred?.name ?? null;
         if (bound.tool && !toolName) return failure(`tool_missing:${bound.tool}`, dataOf());
-        if (!bound.tool && requiresTool(bound.block) && !toolName) {
+        if (!bound.tool && mustHaveTool && !toolName) {
           return failure(`no_usable_tool:${bound.block}`, dataOf());
         }
         if (toolName) {
           const held = bot.heldItem;
           if (!held || stripNamespace(held.name ?? '') !== toolName) {
-            const slot = pickToolFor(bot, bound.block)?.slot;
+            const slot = preferred?.name === toolName ? preferred.slot : undefined;
             const item = (typeof slot === 'number' ? itemAtSlot(bot, slot) : null) ?? inventoryItemByName(bot, toolName);
             if (!item) return failure(`tool_missing:${toolName}`, dataOf());
             try {
@@ -432,9 +437,13 @@ export const mineBlocksSkill: SkillDefinition<MineBlocksParams> = {
           if (!heldAfter || stripNamespace(heldAfter.name ?? '') !== toolName) {
             return failure('tool_equip_not_verified', dataOf());
           }
-          if (!harvestableWith(bot, bound.block, toolName)) {
+          if (mustHaveTool && !harvestableWith(bot, bound.block, toolName)) {
             return failure(`tool_too_weak:${toolName}`, dataOf());
           }
+        } else {
+          // Hand-mineable block with no matching tool (e.g. dirt without a shovel):
+          // unequip any mismatched tool/weapon so we mine bare-handed.
+          await unequipMismatchedHand(ctx, bot);
         }
 
         const botNow = bot.entity?.position;

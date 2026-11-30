@@ -31,6 +31,7 @@ export const SUPPORTED_MOB_KINDS = Object.freeze([
   'zombie', 'skeleton', 'creeper', 'spider',
   'husk', 'stray', 'drowned', 'witch', 'pillager', 'vindicator',
   'enderman', 'blaze', 'wither_skeleton', 'zombified_piglin',
+  'ravager', 'piglin_brute', 'hoglin',
 ]);
 export const LEARNER_ID = 'A1';
 
@@ -311,6 +312,51 @@ export function entityFocusStats({
 }
 
 /**
+ * Pure observable mob aggro estimation from mob heading, velocity, and proximity.
+ *
+ * Returns `1` when `viewerPos` appears to be the mob's active aggro target
+ * compared to living `allyPositions`, and `0` when the mob is facing/chasing
+ * an ally instead.  Uses only client-visible geometry (zero server internals).
+ */
+export function mobAggroOnViewer({
+  mobPos,
+  mobYaw = 0,
+  mobVel = null,
+  viewerPos,
+  allyPositions = [],
+} = {}) {
+  if (!mobPos || !viewerPos) return 1;
+  const allies = (allyPositions ?? []).filter(Boolean);
+  if (allies.length === 0) return 1;
+
+  const fwdX = -Math.sin(Number(mobYaw) || 0);
+  const fwdZ = -Math.cos(Number(mobYaw) || 0);
+  const vx = Number(mobVel?.x ?? 0);
+  const vz = Number(mobVel?.z ?? 0);
+  const vMag = Math.hypot(vx, vz);
+
+  const scorePos = (pos) => {
+    const dx = Number(pos.x) - Number(mobPos.x);
+    const dz = Number(pos.z) - Number(mobPos.z);
+    const d = Math.hypot(dx, dz);
+    const inv = d > 1e-4 ? 1 / d : 0;
+    const ux = dx * inv;
+    const uz = dz * inv;
+    const faceAlign = d > 1e-4 ? (fwdX * ux + fwdZ * uz) : 1;
+    const velAlign = (vMag > 0.04 && d > 1e-4) ? ((vx / vMag) * ux + (vz / vMag) * uz) : faceAlign;
+    return 1.6 * faceAlign + 1.0 * velAlign - 0.25 * d;
+  };
+
+  const myScore = scorePos(viewerPos);
+  let bestAllyScore = -Infinity;
+  for (const ap of allies) {
+    const s = scorePos(ap);
+    if (s > bestAllyScore) bestAllyScore = s;
+  }
+  return myScore >= bestAllyScore - 0.12 ? 1 : 0;
+}
+
+/**
  * Attribute observed per-victim health drops to attackers without inserting
  * extra per-bot simulation ticks.
  *
@@ -337,8 +383,11 @@ export function attributeDamage({ roster, drops = {}, attackIssued = {}, attackT
   return dealt;
 }
 
-/** Resolve gear preset for a bot (`aGear` for Team A, `bGear` for Team B). */
+/** Resolve gear preset for a bot (`botGear[key]` override -> `aGear` / `bGear` -> `'default'`). */
 export function resolveGear(roster, key, options = {}) {
+  if (options.botGear && typeof options.botGear === 'object' && options.botGear[key]) {
+    return String(options.botGear[key]);
+  }
   const team = teamOf(roster, key);
   return team === 'B' ? (options.bGear ?? 'default') : (options.aGear ?? 'default');
 }

@@ -1,9 +1,0 @@
-{
-  "model": "rl/runs/aligned-mob-10k-v2/policy.zip",
-  "steps": 10048,
-  "seconds": 1831.1,
-  "curve": "rl/artifacts/dual-rppo/aligned_mob_10k_curve.json",
-  "eval": {"wins": 0, "n": 20, "target_hp": "mostly 20", "steps": "mostly 100"},
-  "bc_baseline": {"wins": 17, "n": 20},
-  "conclusion": "10k direct PPO still not engaging; curve improved but policy does not hit; reward/curriculum or action exploration still insufficient"
-}

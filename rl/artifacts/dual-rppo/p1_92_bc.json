@@ -1,9 +1,0 @@
-{
-  "model": "rl/artifacts/dual-rppo/p1-92-bc.zip",
-  "source": "P1 40-d -> 92-d map, behavior cloning into mob 92-d RNN",
-  "bc_loss": {"first": 52.6911, "last": 1.1354, "epochs": 30},
-  "pvp_scripted": {"wins": 10, "n": 10, "dealt": 18.83, "taken": 5.3, "steps": 47.9},
-  "pvp_hard_b": {"wins": 20, "n": 20, "dealt": 19.06, "taken": 2.12, "steps": 52.3, "passed": true},
-  "mob_retention": {"skeleton": [1,5], "zombie": [5,5], "creeper": [5,5]},
-  "conclusion": "92-d PvP distillation works; skeleton retention regressed, needs joint/mob curriculum"
-}

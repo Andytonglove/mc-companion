@@ -819,6 +819,12 @@ MOB_WHITELIST = frozenset(
         "zoglin",
         "zombie",
         "zombie_villager",
+        # Explicitly huntable livestock (never targeted by generic target="hostile")
+        "chicken",
+        "cow",
+        "pig",
+        "sheep",
+        "rabbit",
     }
 )
 

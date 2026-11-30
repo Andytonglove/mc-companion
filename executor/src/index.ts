@@ -317,8 +317,38 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     try {
       const sessionId = scheduler.beginSession('respawn');
       log('session rotated on respawn', { sessionId });
+      // After respawning, safely clear a previous STOP_TIMEOUT fault once all
+      // in-flight native runs have settled so the companion does not stay deadlocked.
+      if (scheduler.state().state === 'fault') {
+        const cleared = scheduler.clearFault('auto-clear-on-respawn');
+        log('respawn fault recovery attempt', { ok: cleared.ok, reasons: cleared.reasons });
+      }
     } catch (err) {
       warn('session rotation failed', { error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Give concise chat feedback for fast-path player tasks (handledByRule=true)
+  // that bypass the planner (e.g. "砍4个木头", "过来"), so the player always knows
+  // when a JEV/rule fast-path action finished or failed.
+  scheduler.onTaskEnd((result) => {
+    if (!result.taskId.startsWith('chat-')) return;
+    if (result.skillId === 'follow') return; // continuous until stopped
+    try {
+      if (result.status === 'success') {
+        if (result.skillId === 'collect_blocks') {
+          const collected = Number(result.metrics?.collected ?? result.data?.collected ?? 0);
+          const block = typeof result.data?.block === 'string' ? result.data.block : '方块';
+          bot.chat(`完成了：采集 ${block} x${collected}`);
+        } else if (result.skillId === 'go_to_host') {
+          bot.chat('我过来了。');
+        }
+      } else if (result.status === 'failed' || result.status === 'timeout') {
+        const detail = result.reason ? `（${result.reason}）` : '';
+        bot.chat(`执行未完成：${result.skillId}${detail}`);
+      }
+    } catch {
+      // ignore chat errors on shutdown/disconnect
     }
   });
 
@@ -334,35 +364,55 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     const self = username === bot.username;
     const route = (verdictRoute: IntentRoute | null): void => {
       try {
-        chatRouter.handle(username, message, { self, route: verdictRoute });
+        // When the trusted host gives a fresh command while the scheduler is
+        // faulted, attempt safe fault recovery first (only succeeds if the old
+        // native action has truly settled and the body is idle).
+        if (!self && username === config.hostPlayer && scheduler.state().state === 'fault') {
+          const cleared = scheduler.clearFault('host-command-recovery');
+          log('host chat fault recovery attempt', { ok: cleared.ok, reasons: cleared.reasons });
+        }
+        const routed = chatRouter.handle(username, message, { self, route: verdictRoute });
+        if (
+          !self &&
+          username === config.hostPlayer &&
+          routed.rule?.endsWith('-rejected') &&
+          scheduler.state().state === 'fault'
+        ) {
+          try {
+            bot.chat('刚才上一个动作超时卡住了，正在等底层释放，请稍等一秒再发「停」或重试。');
+          } catch {}
+        }
       } catch (err) {
         warn('chat routing failed', { error: err instanceof Error ? err.message : String(err) });
       }
     };
-    // Stop must stay synchronous: safety never waits for a model. Everything
-    // else asks the typed judge first and falls back to the regex router when
-    // the judge is disabled, slow or unsure.
-    // Only the trusted host needs a route; other speakers are context only.
-    // Action-like lines skip the routing judge: the planner's quick-action judge
-    // is then the single model call of the command.
-    if (
-      !intentJudge ||
-      self ||
-      username !== config.hostPlayer ||
-      isStopSentence(message) ||
-      looksLikeActionCommand(message) ||
-      looksLikeReadOnlyQuery(message)
-    ) {
+    // Stop must stay synchronous: safety never waits for a model. When
+    // MC_INTENT_JUDGE_ALL=true, every other host message goes through JEV first
+    // (skipping the regex fast bypass) so the operator can evaluate JEV live.
+    const isEmergencyStop = /^(停|stop)[!！。.\s]*$/i.test(message.trim());
+    const bypassJudge = intentJudge?.routeAll
+      ? isEmergencyStop
+      : isStopSentence(message) || looksLikeActionCommand(message) || looksLikeReadOnlyQuery(message);
+    if (!intentJudge || self || username !== config.hostPlayer || bypassJudge) {
       route(null);
       return;
     }
+    const startedAt = Date.now();
     void classifyIntent(message, {
       url: intentJudge.url,
       model: intentJudge.model,
       timeoutMs: intentJudge.timeoutMs,
       threshold: intentJudge.threshold,
     })
-      .then((verdict) => route(verdict?.route ?? null))
+      .then((verdict) => {
+        log('intent judge verdict', {
+          text: message,
+          route: verdict?.route ?? null,
+          confidence: verdict ? Number(verdict.confidence.toFixed(3)) : null,
+          latencyMs: Date.now() - startedAt,
+        });
+        route(verdict?.route ?? null);
+      })
       .catch(() => route(null));
   });
 
@@ -408,9 +458,23 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     reflex: !reflexDisabled,
   });
 
+  // Safe background fault recovery: once a STOP_TIMEOUT's late native run has
+  // genuinely settled and the body is confirmed idle, clear the fault so
+  // selfPreservation and host commands are never permanently deadlocked.
+  const faultRecoveryTimer = setInterval(() => {
+    if (shuttingDown) return;
+    if (scheduler.state().state !== 'fault') return;
+    const cleared = scheduler.clearFault('auto-clear-once-settled');
+    if (cleared.ok) {
+      log('scheduler fault auto-recovered once body settled');
+    }
+  }, 1500);
+  faultRecoveryTimer.unref?.();
+
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearInterval(faultRecoveryTimer);
     log('executor shutting down', { signal });
     reflex.stop();
     try {

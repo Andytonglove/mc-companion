@@ -1,7 +1,0 @@
-{
-  "reward": "0.5*dealt/enemyMaxHP -0.8*taken/selfMaxHP -0.01; +3 win/-3 loss/+2 flawless/-0.5 timeout",
-  "mob": {"steps": 2048, "steps_per_s": 5.19, "wins": 0, "n": 10, "target_hp": 20},
-  "pvp": {"steps": 2048, "steps_per_s": 7.84, "wins": 0, "n": 10, "dealt": 0.0, "taken": 18.0},
-  "bc_baseline": {"mob_skeleton": [17,20], "pvp_hard_b": [20,20]},
-  "conclusion": "aligned reward implemented; 2k direct PPO from scratch still fails both domains; BC/curriculum required or much longer training"
-}

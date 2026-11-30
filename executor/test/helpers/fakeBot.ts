@@ -418,7 +418,8 @@ export function createFakeBot(opts: FakeBotOptions = {}): FakeBotHarness {
       const match =
         o?.matching == null ||
         o.matching === b.type ||
-        (Array.isArray(o.matching) && o.matching.includes(b.type));
+        (Array.isArray(o.matching) && o.matching.includes(b.type)) ||
+        (typeof o.matching === 'function' && Boolean(o.matching(b)));
       if (!match) continue;
       const d = Math.hypot(b.position.x - p.x, b.position.y - p.y, b.position.z - p.z);
       if (d <= max) out.push({ x: b.position.x, y: b.position.y, z: b.position.z });

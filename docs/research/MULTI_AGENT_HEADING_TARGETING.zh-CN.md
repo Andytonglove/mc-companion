@@ -337,5 +337,5 @@ function → delay → queued → repeat → unit_tags → target_unit_tag → w
 - `rl/src/mc_rl/multi_entity.py`（4 槽位、`TARGET_NVEC=5`、target mask）
 - `rl/src/mc_rl/multi_mob_env.py`（102 维观测、10 头动作）
 - `tools/multi-mob-bridge.mjs`（每步 lookAt + yawHead 偏移 + 3.2 格攻击）
-- `docs/CURRICULUM_STAGE0_DIAGNOSIS.md`（autoaim 7 档错过容差）
-- `docs/MULTI_MOB_CONTROLLER.md`（1v2 target 头未学会切换）
+- `docs/archive/rl-v3-typed/CURRICULUM_STAGE0_DIAGNOSIS.md`（autoaim 7 档错过容差）
+- `docs/archive/rl-v3-typed/MULTI_MOB_CONTROLLER.md`（1v2 target 头未学会切换）

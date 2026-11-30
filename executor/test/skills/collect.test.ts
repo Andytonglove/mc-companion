@@ -85,7 +85,7 @@ test('collect_blocks: exhausted partial returns the exact recoverable shape', as
   assert.equal(result.effectState, 'known');
   assert.equal(result.retrySafe, true);
   assert.deepEqual(result.metrics, { collected: 1, requested: 3 });
-  assert.deepEqual(result.data, { kind: 'collect', requested: 3, collected: 1 });
+  assert.deepEqual(result.data, { kind: 'collect', block: 'stone', requested: 3, collected: 1 });
   assert.equal(harness.countItem('cobblestone'), 1);
 });
 
@@ -334,8 +334,57 @@ test('collect_blocks: defaults, limits and definition match the spec table', () 
   assert.equal(parse({ block: 'stone', extra: true }).ok, false);
   assert.equal(collectBlocksSkill.interruptible, true);
   assert.equal(collectBlocksSkill.maxRuntimeMs, 600000);
-  assert.equal(collectBlocksSkill.cleanupMs, 800);
+  assert.equal(collectBlocksSkill.cleanupMs, 2500);
   assert.equal(typeof collectBlocksSkill.cancel, 'function');
+});
+
+test('collect_blocks: distant surface logs are not skipped by current-eye canSeeBlock and return data.block', async () => {
+  const harness = createFakeBot();
+  harness.setBlock('oak_log', { x: 12, y: 64, z: 0 });
+  harness.bot.canSeeBlock = (): boolean => false;
+  const context = makeContext(harness);
+  const result = await runWithTimeout(
+    collectBlocksSkill.run(context.ctx, collectParams({ block: 'oak_log', count: 1, radius: 16 }), context.signal),
+    5000,
+    'collect distant log',
+  );
+  assert.equal(result.ok, true, result.reason ?? 'run failed');
+  assert.equal(result.data?.kind, 'collect');
+  assert.equal(result.data?.block, 'oak_log');
+  assert.equal(result.data?.collected, 1);
+});
+
+test('collect_blocks: equips best axe for logs and switches off pickaxe to bare hand when no axe is owned', async () => {
+  const withAxe = createFakeBot({
+    inventory: [
+      { name: 'wooden_pickaxe', count: 1 },
+      { name: 'iron_axe', count: 1 },
+    ],
+  });
+  withAxe.setBlock('oak_log', { x: 2, y: 64, z: 0 });
+  const ctxAxe = makeContext(withAxe);
+  const resAxe = await runWithTimeout(
+    collectBlocksSkill.run(ctxAxe.ctx, collectParams({ block: 'oak_log', count: 1, radius: 8 }), ctxAxe.signal),
+    5000,
+    'collect log with axe',
+  );
+  assert.equal(resAxe.ok, true, resAxe.reason ?? 'run failed');
+  assert.equal(withAxe.bot.heldItem?.name, 'iron_axe');
+
+  const noAxe = createFakeBot({
+    inventory: [{ name: 'wooden_pickaxe', count: 1 }],
+  });
+  await noAxe.bot.equip(noAxe.bot.inventory.items()[0], 'hand');
+  assert.equal(noAxe.bot.heldItem?.name, 'wooden_pickaxe');
+  noAxe.setBlock('oak_log', { x: 2, y: 64, z: 0 });
+  const ctxBare = makeContext(noAxe);
+  const resBare = await runWithTimeout(
+    collectBlocksSkill.run(ctxBare.ctx, collectParams({ block: 'oak_log', count: 1, radius: 8 }), ctxBare.signal),
+    5000,
+    'collect log bare hand',
+  );
+  assert.equal(resBare.ok, true, resBare.reason ?? 'run failed');
+  assert.equal(noAxe.bot.heldItem, null, 'must unequip mismatched pickaxe to chop bare-handed');
 });
 
 // ---------------------------------------------------------------------------

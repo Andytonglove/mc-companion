@@ -1,8 +1,0 @@
-{
-  "model": "runs/unified92-retain/policy.zip",
-  "init": "runs/unified92-joint/policy.zip",
-  "training": {"steps": 11328, "seconds": 408.28, "steps_per_s": 27.75, "opponent": "skeleton"},
-  "pvp_hard_b": {"wins": 20, "n": 20, "dealt": 19.54, "taken": 1.78, "steps": 51.6, "passed": true},
-  "mob": {"skeleton": [1,6], "zombie": [5,6], "creeper": [6,6]},
-  "conclusion": "PvP preserved; skeleton still fails; single shared 92-d policy has domain interference, needs two-head/domain-specific head or much heavier skeleton replay"
-}

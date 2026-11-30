@@ -1,7 +1,0 @@
-{
-  "anchor": "DAgger",
-  "P0_vs_DAgger": {"wins": 4, "n": 20, "dealt": 13.17, "taken": 16.99, "steps": 41.5, "passed": false},
-  "P1_vs_DAgger": {"wins": 16, "n": 20, "dealt": 15.93, "taken": 14.85, "steps": 40.1, "passed": true},
-  "P1_vs_hard_B": {"wins": 15, "n": 20, "dealt": 18.30, "taken": 16.88, "steps": 27.8, "passed": true},
-  "decision": "P0 rejected; P1 accepted as challenger; DAgger remains anchor"
-}

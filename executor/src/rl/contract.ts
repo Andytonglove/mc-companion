@@ -21,7 +21,7 @@ export const RL_OBSERVATION_VERSION = 'mc-rl-obs-v2';
 
 /**
  * ``combat`` is the fair-information task added for the general combat policy
- * (P0/P1 of docs/RL_V3_PLAN.md). It keeps the protocol envelope so v2 clients
+ * (P0/P1 of docs/archive/rl-v3-typed/RL_V3_PLAN.md). It keeps the protocol envelope so v2 clients
  * stay valid, but uses a larger, task-specific observation:
  *
  *  - no RCON target health: ``estimatedTargetHealth`` is derived from observed

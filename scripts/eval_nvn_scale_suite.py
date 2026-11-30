@@ -55,6 +55,7 @@ def load_policy(path: str) -> tuple[RecurrentEntityPointerPolicy, dict]:
         a2_adapter=bool(ck.get("a2_adapter", False)),
         num_roles=int(ck.get("num_roles", 0)),
         self_equip_size=int(ck.get("self_equip_size", 0)),
+        role_film=bool(ck.get("role_film", False)),
     ).eval()
     model.load_state_dict(ck.get("state_dict", ck), strict=False)
     return model, ck
@@ -105,6 +106,17 @@ def eval_scale_suite(
     w = l = d = 0
     rows = []
     act_counts = {"total": 0, "back": 0, "strafe": 0, "shield": 0, "jump": 0, "sprint": 0}
+    per_bot_stats = {
+        k: {"steps": 0, "shld": 0, "bck": 0, "strf": 0, "jmp": 0, "spr": 0, "r0_sum": 0.0, "dist_sum": 0.0, "dmg_taken": 0.0}
+        for k in a_keys
+    }
+    bot_gear: dict[str, str] = {}
+    eff_a_gear = a_gear
+    if "+" in a_gear:
+        parts = [g.strip() for g in a_gear.split("+") if g.strip()]
+        for idx_k, ak in enumerate(a_keys):
+            bot_gear[ak] = parts[idx_k % len(parts)]
+        eff_a_gear = "default"
     try:
         for ep in range(episodes):
             opts = {
@@ -112,8 +124,9 @@ def eval_scale_suite(
                 "bMobs": list(b_mobs),
                 "controllers": {k: "learner" for k in a_keys},
                 "bBehavior": b_behavior,
-                "aGear": a_gear,
+                "aGear": eff_a_gear,
                 "bGear": b_gear,
+                **({"botGear": bot_gear} if bot_gear else {}),
                 "distance": 3.5 if not b_mobs else 4.0,
                 "randomSides": True,
                 "teamTermination": True,
@@ -144,7 +157,24 @@ def eval_scale_suite(
                         if anp[4] == 1: act_counts["shield"] += 1
                         if anp[5] == 1: act_counts["jump"] += 1
                         if anp[6] == 1: act_counts["sprint"] += 1
+                        ps = per_bot_stats[k]
+                        ps["steps"] += 1
+                        if anp[4] == 1: ps["shld"] += 1
+                        if anp[1] == 2: ps["bck"] += 1
+                        if anp[2] != 0: ps["strf"] += 1
+                        if anp[5] == 1: ps["jmp"] += 1
+                        if anp[6] == 1: ps["spr"] += 1
+                        if m.last_role_probs is not None:
+                            ps["r0_sum"] += float(m.last_role_probs.reshape(-1)[0])
+                        # Nearest living enemy distance from obs slot[8]*16
+                        o_slots = np.asarray(obs_map[k][7:7 + 7 * 23], dtype=np.float32).reshape(7, 23)
+                        em = (o_slots[:, 0] > 0.5) & (o_slots[:, 2] < 0.5)
+                        if np.any(em):
+                            ps["dist_sum"] += float(o_slots[em, 8].min()) * 16.0
                 obs_map, _, term, trunc, info = env.step(act_map)
+                dmg_map = info.get("damageByBot") or {}
+                for k in a_keys:
+                    per_bot_stats[k]["dmg_taken"] += float(dmg_map.get(k, 0.0))
                 dealt_ep += float(info.get("damageEnemies", 0.0))
                 taken_ep += float(info.get("damageSelf", 0.0)) + float(info.get("damageAlly", 0.0))
                 if term or trunc:
@@ -181,6 +211,18 @@ def eval_scale_suite(
             "jump": round(act_counts["jump"] / tot_a, 3),
             "sprint": round(act_counts["sprint"] / tot_a, 3),
         },
+        "per_bot": {
+            k: {
+                "gear": bot_gear.get(k, eff_a_gear),
+                "r0": round(ps["r0_sum"] / max(ps["steps"], 1), 3),
+                "shld": round(ps["shld"] / max(ps["steps"], 1), 3),
+                "bck": round(ps["bck"] / max(ps["steps"], 1), 3),
+                "strf": round(ps["strf"] / max(ps["steps"], 1), 3),
+                "avg_dist": round(ps["dist_sum"] / max(ps["steps"], 1), 2),
+                "avg_taken": round(ps["dmg_taken"] / max(episodes, 1), 2),
+            }
+            for k, ps in per_bot_stats.items()
+        },
         "seed_start": seed, "rows": rows,
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -195,7 +237,7 @@ def main() -> int:
     p.add_argument("--a1", default="")
     p.add_argument("--a2", default="")
     p.add_argument("--episodes", type=int, default=50)
-    p.add_argument("--preset", choices=("scale", "asymmetric", "gear"), default="scale")
+    p.add_argument("--preset", choices=("scale", "asymmetric", "gear", "role"), default="scale")
     p.add_argument("--skip-existing", action="store_true", help="Reuse existing per-suite JSON files if already present")
     p.add_argument("--ports", default="8930,8931,8932,8933")
     p.add_argument("--out-dir", required=True)
@@ -207,7 +249,22 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     print("SCALE EVAL CLUSTER READY", ports, flush=True)
 
-    if a.preset == "gear":
+    if a.preset == "role":
+        suites = [
+            ("role_A1tank_A2dps_vs_2sword_pvp", 2, 2, [], "standard", "tank+glass_dps", "sword", 1608000),
+            ("role_A1dps_A2tank_vs_2sword_pvp_SWAP", 2, 2, [], "standard", "glass_dps+tank", "sword", 1609000),
+            ("role_A1tank_A2dps_vs_2default_pvp", 2, 2, [], "standard", "tank+glass_dps", "default", 1610000),
+            ("role_A1tank_A2dps_vs_2iron_pvp", 2, 2, [], "standard", "tank+glass_dps", "iron", 1605000),
+            ("role_A1tank_A2dps_vs_hoglin", 2, 0, ["hoglin"], "standard", "tank+glass_dps", "default", 1611000),
+            ("role_A1tank_A2dps_vs_vindicator", 2, 0, ["vindicator"], "standard", "tank+glass_dps", "default", 1612000),
+            ("role_A1tank_A2dps_vs_brute", 2, 0, ["piglin_brute"], "standard", "tank+glass_dps", "default", 1602000),
+            ("role_A1dps_A2tank_vs_brute_SWAP", 2, 0, ["piglin_brute"], "standard", "glass_dps+tank", "default", 1603000),
+            ("role_A1tank_A2dps_vs_ravager", 2, 0, ["ravager"], "standard", "tank+glass_dps", "default", 1600000),
+            ("role_A1dps_A2tank_vs_ravager_SWAP", 2, 0, ["ravager"], "standard", "glass_dps+tank", "default", 1601000),
+            ("2v2_default_retention", 2, 2, [], "standard", "default", "default", 1606000),
+            ("2v2_sword_retention", 2, 2, [], "standard", "sword", "sword", 1607000),
+        ]
+    elif a.preset == "gear":
         suites = [
             ("1v1_sword_noshield", 1, 1, [], "standard", "sword", "sword", 1500000),
             ("2v2_sword_noshield", 2, 2, [], "standard", "sword", "sword", 1501000),

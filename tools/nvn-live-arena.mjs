@@ -9,7 +9,8 @@
  */
 import net from 'node:net';
 import { createRequire } from 'node:module';
-import { RconClient } from './rcon.mjs';
+import { RconClient, readRconPasswordFromProperties } from './rcon.mjs';
+import { mobAggroOnViewer } from './nvn-rules.mjs';
 
 const require = createRequire(new URL('../executor/package.json', import.meta.url));
 const mineflayer = require('mineflayer');
@@ -18,7 +19,9 @@ const MC_HOST = process.env.MC_HOST ?? '127.0.0.1';
 const MC_PORT = Number(process.env.MC_PORT ?? 25568);
 const RCON_HOST = process.env.RCON_HOST ?? '127.0.0.1';
 const RCON_PORT = Number(process.env.RCON_PORT ?? 25577);
-const RCON_PASSWORD = process.env.RCON_PASSWORD ?? 'aiB0AcFCXE0cmmgxsC1FzbajYDwQCinU';
+const RCON_PASSWORD =
+  process.env.RCON_PASSWORD ??
+  readRconPasswordFromProperties(process.env.RCON_PASSWORD_PATH ?? '.server-rl2/server.properties');
 const POLICY_HOST = process.env.POLICY_HOST ?? '127.0.0.1';
 const POLICY_PORT = Number(process.env.POLICY_PORT ?? 8940);
 
@@ -43,6 +46,8 @@ const MOB_SPECS = {
   wither_skeleton: { mcType: 'minecraft:wither_skeleton', maxHealth: 20, nbt: 'equipment:{mainhand:{id:"minecraft:stone_sword",count:1}}' },
   witch:           { mcType: 'minecraft:witch',           maxHealth: 26, nbt: '' },
   piglin_brute:    { mcType: 'minecraft:piglin_brute',    maxHealth: 50, nbt: 'IsImmuneToZombification:1b,equipment:{mainhand:{id:"minecraft:golden_axe",count:1}}' },
+  ravager:         { mcType: 'minecraft:ravager',         maxHealth: 100, nbt: '' },
+  hoglin:          { mcType: 'minecraft:hoglin',          maxHealth: 40, nbt: 'IsImmuneToZombification:1b' },
 };
 
 const A_KEYS = ['ArenaA1', 'ArenaA2', 'ArenaA3', 'ArenaA4'];
@@ -174,12 +179,14 @@ async function parkBot(key) {
 
 async function giveLoadout(username, gear = currentGear) {
   const presets = {
-    bare:          { sword: null,            shield: false, armor: null },
-    sword:         { sword: 'iron_sword',    shield: false, armor: null },
-    iron_noshield: { sword: 'iron_sword',    shield: false, armor: 'iron' },
-    default:       { sword: 'iron_sword',    shield: true,  armor: null },
-    iron:          { sword: 'iron_sword',    shield: true,  armor: 'iron' },
-    diamond:       { sword: 'diamond_sword', shield: true,  armor: 'diamond' },
+    bare:          { sword: null,              shield: false, armor: null,      healthBoost: 0 },
+    sword:         { sword: 'iron_sword',      shield: false, armor: null,      healthBoost: 0 },
+    iron_noshield: { sword: 'iron_sword',      shield: false, armor: 'iron',    healthBoost: 0 },
+    default:       { sword: 'iron_sword',      shield: true,  armor: null,      healthBoost: 0 },
+    iron:          { sword: 'iron_sword',      shield: true,  armor: 'iron',    healthBoost: 0 },
+    diamond:       { sword: 'diamond_sword',   shield: true,  armor: 'diamond', healthBoost: 0 },
+    tank:          { sword: null,              shield: true,  armor: 'diamond', healthBoost: 4 },
+    glass_dps:     { sword: 'netherite_sword', shield: false, armor: null,      healthBoost: 0 },
   };
   const kit = presets[gear] ?? presets.default;
   await rcon(`gamemode survival ${username}`);
@@ -198,6 +205,9 @@ async function giveLoadout(username, gear = currentGear) {
     }
   }
   await rcon(`effect clear ${username}`);
+  if (kit.healthBoost > 0) {
+    await rcon(`effect give ${username} minecraft:health_boost 999 ${kit.healthBoost} true`);
+  }
   await rcon(`effect give ${username} minecraft:instant_health 1 10 true`);
   await rcon(`effect give ${username} minecraft:saturation 1 10 true`);
 }
@@ -258,6 +268,54 @@ function getLivingEntitiesForBot(bot, teamA, teamB, viewerKey) {
     const vel = ent.velocity ?? { x: 0, y: 0, z: 0 };
     const hp = Number(ent.health ?? (isPlayer ? 20 : (MOB_SPECS[kind]?.maxHealth ?? 20)));
 
+    const tierInt = (nm) => {
+      const s = String(nm ?? '');
+      if (s.includes('netherite')) return 5;
+      if (s.includes('diamond')) return 4;
+      if (s.includes('iron')) return 3;
+      if (s.includes('stone') || s.includes('golden') || s.includes('chainmail')) return 2;
+      if (s.includes('wooden') || s.includes('leather')) return 1;
+      return 0;
+    };
+    let eqFields = { weaponTier: 0, armorTier: 0, shield: 0, bow: 0, potion: 0 };
+    if (isPlayer) {
+      const targetBot = bots[ent.username];
+      const tSlots = targetBot?.inventory?.slots ?? [];
+      const tHeld = targetBot?.heldItem?.name ?? '';
+      const tOff = tSlots[45]?.name ?? '';
+      eqFields = {
+        weaponTier: tierInt(tHeld),
+        armorTier: Math.max(0, ...[5, 6, 7, 8].map((i) => tierInt(tSlots[i]?.name ?? ''))),
+        shield: String(tOff).includes('shield') || String(tHeld).includes('shield') ? 1 : 0,
+        bow: /bow|crossbow/.test(tHeld) ? 1 : 0,
+        potion: 0,
+      };
+    } else {
+      eqFields = {
+        weaponTier: (kind === 'vindicator' || kind === 'piglin_brute' || kind === 'wither_skeleton') ? 3 : 0,
+        armorTier: 0,
+        shield: 0,
+        bow: (kind === 'skeleton' || kind === 'stray' || kind === 'pillager') ? 1 : 0,
+        potion: kind === 'witch' ? 1 : 0,
+      };
+    }
+
+    const allyPositions = [];
+    for (const uname of myTeamNames) {
+      if (uname === viewerKey) continue;
+      const ab = bots[uname];
+      if (ab?.entity?.position && (ab.health ?? 0) > 0) allyPositions.push(ab.entity.position);
+    }
+    const mobAggro = (!isPlayer && !isAlly)
+      ? mobAggroOnViewer({
+          mobPos: ent.position,
+          mobYaw: ent.headYaw ?? ent.yaw ?? 0,
+          mobVel: ent.velocity ?? null,
+          viewerPos: selfPos,
+          allyPositions,
+        })
+      : (isAlly ? 0 : 1);
+
     const rec = {
       id: ent.id,
       name: isPlayer ? ent.username : `${kind}_${ent.id}`,
@@ -276,17 +334,13 @@ function getLivingEntitiesForBot(bot, teamA, teamB, viewerKey) {
       bearing,
       visible: true,
       threat: isAlly ? 0 : clamp(1 - dist / 16, 0, 1),
-      equipment: isPlayer ? {
-        mainhand: currentGear === 'diamond' ? 'diamond_sword' : 'iron_sword',
-        offhand: 'shield',
-        armor: currentGear === 'default' ? 0 : (currentGear === 'iron' ? 15 : 20),
-      } : { mainhand: kind === 'skeleton' ? 'bow' : '', offhand: '', armor: 0 },
-      special: {
-        shielding: false,
-        attackCooldown: 1.0,
-        focusGroup: 0,
-        aggroOnLearner: 0,
-      },
+      ...eqFields,
+      creeperFuse: kind === 'creeper' && dist < 3.0 ? 1 : 0,
+      bowDrawn: 0,
+      projectileNearby: 0,
+      focusGroup: 0,
+      aggroOnLearner: mobAggro,
+      attackCooldown: 1.0,
     };
     if (isAlly) allies.push(rec);
     else enemies.push(rec);
@@ -428,7 +482,7 @@ async function stopMatch(announce = true) {
  *   aCount: 1..4 (all controlled by Shared-Role-v1)
  *   opponents: array of tokens, each one of: 'ai', 'script', 'agg', or a MOB_SPECS key
  */
-async function startSpectatorMatch(aCount, opponents, spectatorName) {
+async function startSpectatorMatch(aCount, opponents, spectatorName, perBotGear = null) {
   await stopMatch(false);
   const aSz = clamp(Number(aCount) || 1, 1, 4);
   const teamA = A_KEYS.slice(0, aSz);
@@ -446,7 +500,7 @@ async function startSpectatorMatch(aCount, opponents, spectatorName) {
     } else if (MOB_SPECS[tok]) {
       mobList.push(tok);
     } else {
-      await say(`[Arena] 未知对手类型: ${tok}（支持 ai / script / agg / ${Object.keys(MOB_SPECS).slice(0, 8).join(' / ')} ...）`);
+      await say(`[Arena] 未知对手类型: ${tok}（支持 ai / script / agg / ${Object.keys(MOB_SPECS).slice(0, 10).join(' / ')} ...）`);
       return;
     }
   }
@@ -467,13 +521,15 @@ async function startSpectatorMatch(aCount, opponents, spectatorName) {
 
   for (let i = 0; i < teamA.length; i++) {
     const z = (i - (teamA.length - 1) / 2) * 1.8;
-    await giveLoadout(teamA[i], currentGear);
+    const gearForBot = perBotGear?.[teamA[i]] ?? currentGear;
+    await giveLoadout(teamA[i], gearForBot);
     await rcon(`team join TeamA ${teamA[i]}`);
     await rcon(`tp ${teamA[i]} ${ARENA_X - 4.5} ${ARENA_Y} ${z} -90 0`);
   }
   for (let i = 0; i < teamB.length; i++) {
     const z = (i - (teamB.length - 1) / 2) * 1.8;
-    await giveLoadout(teamB[i], currentGear);
+    const gearForBot = perBotGear?.[teamB[i]] ?? currentGear;
+    await giveLoadout(teamB[i], gearForBot);
     await rcon(`team join TeamB ${teamB[i]}`);
     await rcon(`tp ${teamB[i]} ${ARENA_X + 4.5} ${ARENA_Y} ${z} 90 0`);
   }
@@ -494,15 +550,32 @@ async function startSpectatorMatch(aCount, opponents, spectatorName) {
   }
 
   const oppDesc = opponents.join(' + ');
-  await say(`[Arena] 开战！青方(模型x${aSz}) vs 红方(${oppDesc}) | 装备=${currentGear} | 追击保护=${chaseGuard ? '开' : '关'}`);
+  const gearDesc = perBotGear
+    ? Object.entries(perBotGear).map(([k, v]) => `${k.replace('Arena', '')}=${v}`).join(' ')
+    : currentGear;
+  await say(`[Arena] 开战！青方(模型x${aSz}) vs 红方(${oppDesc}) | 装备=${gearDesc} | 追击保护=${chaseGuard ? '开' : '关'}`);
 
   const dead = new Set();
+  const botStats = Object.fromEntries(
+    aiBots.map((k) => [k, { steps: 0, shld: 0, atk: 0, bck: 0, strf: 0, role0Sum: 0 }]),
+  );
   const startAt = Date.now();
   let stepping = false;
   const state = {
-    teamA, teamB, bControllers, mobList, aiBots, scriptedBots, activeBots, dead, startAt, tickTimer: null,
+    teamA, teamB, bControllers, mobList, aiBots, scriptedBots, activeBots, dead, botStats, startAt, tickTimer: null,
   };
   match = state;
+
+  const announceRoleStats = async () => {
+    const parts = teamA.map((k) => {
+      const s = botStats[k];
+      if (!s || s.steps === 0) return `${k}:0步`;
+      const pct = (n) => `${Math.round((n / s.steps) * 100)}%`;
+      const r0 = (s.role0Sum / s.steps).toFixed(2);
+      return `${k}(shld=${pct(s.shld)},bck=${pct(s.bck)},strf=${pct(s.strf)},r0=${r0})`;
+    });
+    await say(`[RoleStats] ${parts.join(' | ')}`);
+  };
 
   state.tickTimer = setInterval(async () => {
     if (stepping || match !== state) return;
@@ -537,12 +610,14 @@ async function startSpectatorMatch(aCount, opponents, spectatorName) {
       const elapsed = ((Date.now() - startAt) / 1000).toFixed(1);
       if (aliveA.length === 0) {
         await say(`[Arena] 红方(${oppDesc}) 获胜！耗时 ${elapsed}s | 红方剩余: 玩家${aliveBPlayers.length} + 怪${aliveMobs}`);
+        await announceRoleStats();
         await stopMatch(true);
         return;
       }
       if (aliveBPlayers.length === 0 && (mobList.length === 0 || (mobCheckReady && aliveMobs === 0))) {
         const hpStr = aliveA.map((k) => `${k}:${Math.round(bots[k]?.health ?? 0)}HP`).join(' ');
         await say(`[Arena] 青方(模型x${aSz}) 获胜！耗时 ${elapsed}s | 存活: ${hpStr}`);
+        await announceRoleStats();
         await stopMatch(true);
         return;
       }
@@ -562,11 +637,21 @@ async function startSpectatorMatch(aCount, opponents, spectatorName) {
           const b = bots[k];
           const slots = slotsByBot[k] ?? [];
           const primary = slots.find((e) => !e.isAlly) ?? null;
-          const offhand = b?.inventory?.slots?.[45]?.name ?? '';
+          const invSlots = b?.inventory?.slots ?? [];
+          const offhand = invSlots[45]?.name ?? '';
           const held = b?.heldItem?.name ?? '';
           const hasShield = String(offhand).includes('shield') || String(held).includes('shield') ? 1 : 0;
-          const wTier = held.includes('diamond') ? 0.8 : (held.includes('iron') ? 0.6 : (held.includes('stone') ? 0.4 : (held.includes('wooden') ? 0.2 : 0.0)));
-          const aTier = currentGear === 'diamond' ? 0.8 : ((currentGear === 'iron' || currentGear === 'iron_noshield') ? 0.6 : 0.0);
+          const tierOf = (nm) => {
+            const s = String(nm ?? '');
+            if (s.includes('netherite')) return 1.0;
+            if (s.includes('diamond')) return 0.8;
+            if (s.includes('iron')) return 0.6;
+            if (s.includes('stone') || s.includes('golden') || s.includes('chainmail')) return 0.4;
+            if (s.includes('wooden') || s.includes('leather')) return 0.2;
+            return 0.0;
+          };
+          const wTier = tierOf(held);
+          const aTier = Math.max(0, ...[5, 6, 7, 8].map((idx) => tierOf(invSlots[idx]?.name ?? '')));
           const cd = clamp((Date.now() - (lastSwingAt[k] ?? 0)) / 625, 0, 1);
           reqBots[k] = {
             raw: buildRaw40(b, primary),
@@ -577,6 +662,18 @@ async function startSpectatorMatch(aCount, opponents, spectatorName) {
         }
         const resp = await policyRequest({ cmd: 'act', bots: reqBots, chaseGuard });
         if (resp?.ok && resp.actions) {
+          for (const k of livingAi) {
+            const act = resp.actions[k];
+            const st = botStats[k];
+            if (act && st) {
+              st.steps += 1;
+              if (act[4] === 1) st.shld += 1;
+              if (act[3] === 1) st.atk += 1;
+              if (act[1] === 2) st.bck += 1;
+              if (act[2] !== 0) st.strf += 1;
+              if (Array.isArray(resp.roles?.[k])) st.role0Sum += Number(resp.roles[k][0] ?? 0.5);
+            }
+          }
           await Promise.all(
             livingAi.map((k) =>
               resp.actions[k] ? applyBotAction(k, resp.actions[k], slotsByBot[k] ?? []) : Promise.resolve(),
@@ -629,8 +726,8 @@ function spawnBot(key) {
 
 async function showHelp() {
   await say('[Arena] 快捷对局(青方模型 vs 红方标准脚本): !1v1 | !1v2 | !2v2 | !2v3 | !3v3 | !4v4');
-  await say('[Arena] 自由混搭: !fight <青方人数1-4> <红方列表> (可选: ai/script/agg/zombie/skeleton/creeper/spider/pillager/vindicator/wither_skeleton)');
-  await say('[Arena] 示例: !fight 2 ai ai | !fight 2 script zombie skeleton | !fight 1 zombie skeleton | !fight 2 agg agg');
+  await say('[Arena] 角色分工展示: !role [hoglin/vindicator/piglin_brute/ravager] | !role swap <怪> | !rolepvp [sword/default/iron/mirror]');
+  await say('[Arena] 自由混搭: !fight <青方人数1-4> <红方列表> (可选: ai/script/agg/zombie/skeleton/piglin_brute/ravager/hoglin/vindicator...)');
   await say('[Arena] 设置: !gear bare/sword/iron_noshield/default/iron/diamond | !chase on/off | !stop');
 }
 
@@ -656,6 +753,34 @@ async function handleChat(username, rawMsg) {
   } else if (cmd === 'chase') {
     chaseGuard = parts[1] !== 'off';
     await say(`[Arena] 远距离追击自动放盾保护: ${chaseGuard ? '开' : '关'}`);
+  } else if (cmd === 'role') {
+    const isSwap = parts[1] === 'swap';
+    const opps = isSwap ? parts.slice(2) : parts.slice(1);
+    const targetOpps = opps.length > 0 ? opps : ['ravager'];
+    await startSpectatorMatch(2, targetOpps, username, isSwap
+      ? { ArenaA1: 'glass_dps', ArenaA2: 'tank' }
+      : { ArenaA1: 'tank', ArenaA2: 'glass_dps' });
+  } else if (cmd === 'rolepvp') {
+    const isSwap = parts[1] === 'swap';
+    const mode = (isSwap ? parts[2] : parts[1]) ?? 'default';
+    const aMap = isSwap
+      ? { ArenaA1: 'glass_dps', ArenaA2: 'tank' }
+      : { ArenaA1: 'tank', ArenaA2: 'glass_dps' };
+    if (mode === 'mirror') {
+      await startSpectatorMatch(2, ['ai', 'ai'], username, {
+        ...aMap,
+        ArenaB1: 'tank',
+        ArenaB2: 'glass_dps',
+      });
+    } else {
+      const oppGear = ['bare', 'sword', 'iron_noshield', 'default', 'iron', 'diamond'].includes(mode) ? mode : 'default';
+      const oppCtrl = parts.includes('ai') ? 'ai' : 'script';
+      await startSpectatorMatch(2, [oppCtrl, oppCtrl], username, {
+        ...aMap,
+        ArenaB1: oppGear,
+        ArenaB2: oppGear,
+      });
+    }
   } else if (cmd === 'fight') {
     const aCount = Number(parts[1]);
     const opps = parts.slice(2);

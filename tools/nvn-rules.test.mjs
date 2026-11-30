@@ -10,6 +10,7 @@ import {
   attributeDamage,
   entityFocusStats,
   isMobId,
+  mobAggroOnViewer,
   mobIdsOf,
   normalizeRoster,
   playerIdsOf,
@@ -341,4 +342,19 @@ test('3v3 and 4v4 rosters allow all A1..A4 and B1..B4 players as learners', () =
     assert.equal(r4.controllers[id], 'learner');
   }
   assert.deepEqual(slotsFor(r4, 'A3'), ['B1', 'B2', 'B3', 'B4', 'A1', 'A2', 'A4']);
+});
+
+test('mobAggroOnViewer distinguishes faced/chased target from flanking ally', () => {
+  // Mob at (0,0) facing -x (yaw = +pi/2 -> fwd = (-1, 0)) moving toward tank at (-3, 0),
+  // while DPS flanks behind mob at (+3, 0).
+  const mobPos = { x: 0, z: 0 };
+  const mobYaw = Math.PI / 2;
+  const mobVel = { x: -0.2, z: 0 };
+  const tankPos = { x: -3, z: 0 };
+  const dpsPos = { x: 3, z: 0 };
+
+  assert.equal(mobAggroOnViewer({ mobPos, mobYaw, mobVel, viewerPos: tankPos, allyPositions: [dpsPos] }), 1);
+  assert.equal(mobAggroOnViewer({ mobPos, mobYaw, mobVel, viewerPos: dpsPos, allyPositions: [tankPos] }), 0);
+  // Solo player always gets aggro=1.
+  assert.equal(mobAggroOnViewer({ mobPos, mobYaw, mobVel, viewerPos: dpsPos, allyPositions: [] }), 1);
 });
