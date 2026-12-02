@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createFakeBot } from '../helpers/fakeBot.js';
 import {
+  canHandleByExactFastRule,
   ChatRouter,
   isPlayerChatTranslate,
   looksLikeActionCommand,
@@ -103,20 +104,22 @@ test('stop cancels the running plan by planId', async () => {
   assert.equal(scheduler.cancels[0]!.reason, 'host-stop');
 });
 
-test('过来 submits go_to_host at Player priority', () => {
-  const { router, scheduler, commands } = setup();
-  const before = scheduler.intentRevision();
-  const result = router.handle('Owner', '过来');
-  assert.equal(result.rule, 'go_to_host');
-  assert.equal(result.kind, 'control');
-  assert.ok(result.taskId);
-  const submission = scheduler.submissions.at(-1)!;
-  assert.equal(submission.skillId, 'go_to_host');
-  assert.equal(submission.priority, 1);
-  assert.equal(submission.origin, 'player');
-  assert.deepEqual(submission.params, { range: 2 });
-  assert.equal(submission.intentRevision, before + 1);
-  assert.equal(commands.records.at(-1)!.handledByRule, true);
+test('过来 and 到我这边来 submit go_to_host at Player priority', () => {
+  for (const phrase of ['过来', '到我这边来', '到我这里来']) {
+    const { router, scheduler, commands } = setup();
+    const before = scheduler.intentRevision();
+    const result = router.handle('Owner', phrase);
+    assert.equal(result.rule, 'go_to_host');
+    assert.equal(result.kind, 'control');
+    assert.ok(result.taskId);
+    const submission = scheduler.submissions.at(-1)!;
+    assert.equal(submission.skillId, 'go_to_host');
+    assert.equal(submission.priority, 1);
+    assert.equal(submission.origin, 'player');
+    assert.deepEqual(submission.params, { range: 2 });
+    assert.equal(submission.intentRevision, before + 1);
+    assert.equal(commands.records.at(-1)!.handledByRule, true);
+  }
 });
 
 test('跟着我 submits follow with distance 3', () => {
@@ -288,4 +291,24 @@ test('read-only asks skip the routing judge as well', () => {
   assert.equal(looksLikeReadOnlyQuery('在吗'), true);
   assert.equal(looksLikeReadOnlyQuery('做个木剑'), false);
   assert.equal(looksLikeReadOnlyQuery('讲个笑话'), false);
+});
+
+test('canHandleByExactFastRule only short-circuits exact rules; fuzzy/craft/questions go to JEV', () => {
+  // Exact deterministic rules bypass JEV
+  assert.equal(canHandleByExactFastRule('停'), true);
+  assert.equal(canHandleByExactFastRule('跟我来'), true);
+  assert.equal(canHandleByExactFastRule('过来'), true);
+  assert.equal(canHandleByExactFastRule('砍4个木头'), true);
+  assert.equal(canHandleByExactFastRule('看看背包'), true);
+  // Everything else (craft, material questions, compound, chat) goes to JEV first
+  assert.equal(canHandleByExactFastRule('帮我做个石剑'), false);
+  assert.equal(canHandleByExactFastRule('做石剑还缺什么材料'), false);
+  assert.equal(canHandleByExactFastRule('做石剑还缺什么材料？'), false);
+  assert.equal(canHandleByExactFastRule('采16个橡木原木然后给我'), false);
+  assert.equal(canHandleByExactFastRule('讲个笑话'), false);
+
+  // Even without JEV, material questions without a question mark route to query (not control)
+  const { router } = setup();
+  assert.equal(router.handle('Owner', '做石剑还缺什么材料').kind, 'query');
+  assert.equal(router.handle('Owner', '做铁镐需要什么').kind, 'query');
 });

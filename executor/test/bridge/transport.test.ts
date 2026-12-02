@@ -1237,3 +1237,32 @@ test('say maps a sender conflict to 409 and other failures to 400', async () => 
     },
   );
 });
+
+test('GET /craft-check reports missing ingredients and recipes against live stock', async () => {
+  const { createFakeBot } = await import('../helpers/fakeBot.js');
+  const fake = createFakeBot({ inventory: [] });
+  await withBridge(
+    async (_h, c) => {
+      const bad = await c.get('/craft-check');
+      assert.equal(bad.status, 400);
+
+      const missing = await c.get('/craft-check?item=stone_sword&count=1');
+      assert.equal(missing.status, 200);
+      assert.equal(missing.body.item, 'stone_sword');
+      assert.equal(missing.body.craftable, true);
+      assert.equal(missing.body.canCraftNow, false);
+      assert.ok(Array.isArray(missing.body.shortages) && missing.body.shortages.length > 0);
+    },
+    {
+      skillContext: () => ({
+        bot: fake.bot,
+        hostPlayer: 'Owner',
+        shared: new Map(),
+        observation: () => OBSERVATION,
+        ownership: { current: () => 0, holds: () => true },
+        log: () => {},
+        track: <T>(p: Promise<T>) => p,
+      }),
+    },
+  );
+});

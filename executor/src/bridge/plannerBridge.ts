@@ -34,7 +34,16 @@ import type {
   TaskSubmission,
 } from '../core/types.js';
 import { PRIORITY } from '../core/types.js';
-import { compileParams } from '../skills/params.js';
+import { compileParams, stripNamespace } from '../skills/params.js';
+import {
+  countMap,
+  createRecipeProvider,
+  isCraftableItem,
+  maxRequestCount,
+  planCrafting,
+  recipeVariants,
+} from '../skills/craftingSupport.js';
+import { findCraftingTables } from '../skills/craftingTable.js';
 import {
   BodyError,
   MAX_BODY_BYTES,
@@ -337,6 +346,8 @@ class HttpPlannerBridge implements PlannerBridge {
             return this.handleCommands(url);
           case 'events':
             return this.handleEvents(url);
+          case 'craft-check':
+            return this.handleCraftCheck(url);
           default:
             return this.notFound();
         }
@@ -432,6 +443,53 @@ class HttpPlannerBridge implements PlannerBridge {
     const ctx = this.skillContext();
     const diagnoses = skills.map((skill) => this.diagnoseSkill(ctx, skill));
     return ok(200, { skills: summaries, count: summaries.length, diagnoses });
+  }
+
+  private handleCraftCheck(url: URL): Reply {
+    const rawItem = (url.searchParams.get('item') ?? '').trim();
+    const item = stripNamespace(rawItem);
+    if (!item || !/^[a-z0-9_]{1,128}$/.test(item)) {
+      return { status: 400, body: errorBody('invalid_item', ['query param item is required']) };
+    }
+    const rawCount = url.searchParams.get('count');
+    let count = 1;
+    if (rawCount !== null && rawCount.trim() !== '') {
+      const parsed = Number(rawCount);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 256) {
+        return { status: 400, body: errorBody('invalid_count', ['count must be an integer in 1..256']) };
+      }
+      count = parsed;
+    }
+    const ctx = this.skillContext();
+    const bot = ctx.bot;
+    const craftable = isCraftableItem(item);
+    const clampedCount = Math.min(count, maxRequestCount(item));
+    const hasNearbyTable = findCraftingTables(bot, 6).length > 0;
+    const variants = recipeVariants(bot, item);
+    const recipes = createRecipeProvider(bot);
+    const plan = planCrafting({
+      item,
+      count: clampedCount,
+      stock: countMap(bot),
+      recipes,
+      hasNearbyTable,
+    });
+    return ok(200, {
+      item,
+      count: clampedCount,
+      craftable,
+      canCraftNow: plan.ok,
+      needsTable: plan.ok ? plan.needsTable : variants.some((v) => v.requiresTable),
+      hasNearbyTable,
+      reason: plan.ok ? 'ok' : plan.reason,
+      shortages: plan.ok ? [] : plan.shortages,
+      consumed: plan.ok ? plan.consumed : [],
+      recipes: variants.slice(0, 4).map((v) => ({
+        resultCount: v.resultCount,
+        requiresTable: v.requiresTable,
+        ingredients: v.ingredients,
+      })),
+    });
   }
 
   private diagnoseSkill(ctx: SkillContext, skill: SkillDefinition<any>): SkillDiagnosis {

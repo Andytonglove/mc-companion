@@ -502,7 +502,12 @@ _VERB_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("collect", re.compile(r"采集|收集|捡|拾取|砍|撸|伐|斩|采(?!集|矿)|collect|gather|chop")),
     ("mine", re.compile(r"挖(?!矿洞)|开采|采矿|mine\b|dig\b")),
     ("follow", re.compile(r"跟随|跟着|跟着我|follow|跟(?=我|着)")),
-    ("go_to_host", re.compile(r"过来|靠近|来我(这里|这)|come\s+(here|to\s+me)|go\s+to\s+me")),
+    (
+        "go_to_host",
+        re.compile(
+            r"过来|靠近|(?:到|来)我(?:这边|这里|这儿|这)来?|(?:到|来)(?:这边|这里|这儿|这)来|到(?:我)?身边来?|come\s+(here|to\s+me)|go\s+to\s+me"
+        ),
+    ),
     ("inventory", re.compile(r"背包|库存|物品栏|inventory|有什么(东西|物品)?|有几个|看看.*(物品|背包)")),
 )
 

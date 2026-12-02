@@ -57,29 +57,74 @@ _ITEM_ZH = {
     "jungle_log": "丛林原木",
     "acacia_log": "金合欢原木",
     "dark_oak_log": "深色橡木原木",
+    "cherry_log": "樱花原木",
+    "mangrove_log": "红树林原木",
+    "logs": "原木",
     "oak_planks": "橡木木板",
     "spruce_planks": "云杉木板",
     "birch_planks": "白桦木板",
+    "jungle_planks": "丛林木板",
+    "acacia_planks": "金合欢木板",
+    "dark_oak_planks": "深色橡木木板",
+    "planks": "木板",
     "crafting_table": "工作台",
     "stick": "木棍",
     "wooden_sword": "木剑",
+    "stone_sword": "石剑",
+    "iron_sword": "铁剑",
+    "diamond_sword": "钻石剑",
     "wooden_axe": "木斧",
     "stone_axe": "石斧",
     "iron_axe": "铁斧",
+    "diamond_axe": "钻石斧",
     "wooden_shovel": "木铲",
     "stone_shovel": "石铲",
+    "iron_shovel": "铁铲",
+    "diamond_shovel": "钻石铲",
     "wooden_pickaxe": "木镐",
     "stone_pickaxe": "石镐",
-    "stone_axe": "石斧",
     "iron_pickaxe": "铁镐",
+    "diamond_pickaxe": "钻石镐",
+    "wooden_hoe": "木锄",
+    "stone_hoe": "石锄",
+    "iron_hoe": "铁锄",
+    "shield": "盾牌",
+    "furnace": "熔炉",
+    "chest": "箱子",
+    "iron_helmet": "铁头盔",
+    "iron_chestplate": "铁胸甲",
+    "iron_leggings": "铁护腿",
+    "iron_boots": "铁靴子",
+    "diamond_helmet": "钻石头盔",
+    "diamond_chestplate": "钻石胸甲",
+    "diamond_leggings": "钻石护腿",
+    "diamond_boots": "钻石靴子",
+    "iron_ingot": "铁锭",
+    "gold_ingot": "金锭",
+    "copper_ingot": "铜锭",
+    "diamond": "钻石",
     "coal": "煤炭",
+    "charcoal": "木炭",
+    "flint": "燧石",
+    "string": "线",
+    "leather": "皮革",
+    "feather": "羽毛",
+    "obsidian": "黑曜石",
     "cooked_beef": "熟牛排",
+    "beef": "生牛肉",
     "cooked_porkchop": "熟猪排",
+    "porkchop": "生猪肉",
+    "chicken": "生鸡肉",
+    "cooked_chicken": "熟鸡肉",
+    "mutton": "生羊肉",
     "bread": "面包",
     "apple": "苹果",
     "stone": "石头",
     "cobblestone": "圆石",
+    "cobbled_deepslate": "深板岩圆石",
+    "blackstone": "黑石",
     "dirt": "泥土",
+    "sand": "沙子",
     "torch": "火把",
 }
 _ITEM_UNITS = (
@@ -90,11 +135,30 @@ _ITEM_UNITS = (
     ("axe", "把"),
     ("sword", "把"),
     ("shovel", "把"),
+    ("hoe", "把"),
+    ("shield", "面"),
+    ("stick", "根"),
     ("beef", "块"),
     ("porkchop", "块"),
     ("bread", "个"),
 )
-_REASONING_WORDS = ("够", "能不能", "可以做", "能做", "需要", "建议", "推荐", "值不值", "哪个多", "比较")
+_REASONING_WORDS = (
+    "够",
+    "能不能",
+    "可以做",
+    "能做",
+    "需要",
+    "建议",
+    "推荐",
+    "值不值",
+    "哪个多",
+    "比较",
+    "缺",
+    "差",
+    "材料",
+    "配方",
+    "怎么",
+)
 
 
 def _bare(name: str) -> str:
@@ -106,12 +170,36 @@ def _zh_item(name: str) -> str:
     return _ITEM_ZH.get(bare, bare.replace("_", " "))
 
 
+def zh_item(name: str) -> str:
+    """Public Chinese display name for a Minecraft item/block ID."""
+    return _zh_item(name)
+
+
 def _unit_for(name: str) -> str:
     bare = _bare(name)
     for key, unit in _ITEM_UNITS:
         if key in bare:
             return unit
     return "个"
+
+
+def format_shortages_zh(shortages: Any) -> str:
+    """Render a crafting shortage list ([{name, count}, ...]) as natural Chinese."""
+    if not isinstance(shortages, list):
+        return ""
+    parts: list[str] = []
+    for entry in shortages:
+        if not isinstance(entry, Mapping):
+            continue
+        name = entry.get("name")
+        count = entry.get("count")
+        if isinstance(name, str) and name and isinstance(count, int) and count > 0:
+            parts.append(f"{count} {_unit_for(name)}{_zh_item(name)}")
+    if not parts:
+        return ""
+    if len(parts) == 1:
+        return parts[0]
+    return "、".join(parts[:-1]) + "和 " + parts[-1]
 
 
 def _inventory_phrase(totals: list[tuple[str, int]], *, limit: int = 8) -> str:
@@ -266,14 +354,15 @@ class Dialogue:
                     parts.append(f"位于 {dimension}")
             return _trim("，".join(parts))
         # inventory
+        lowered = (text or "").lower()
+        if any(word in lowered for word in _REASONING_WORDS):
+            # Questions like "这些够做个工作台吗" or "做石剑还缺什么材料"
+            # need the model to reason over the backpack + recipe check even
+            # when the backpack is currently empty.
+            return None
         totals = aggregate_inventory(observation)
         if not totals:
             return "背包是空的。"
-        lowered = (text or "").lower()
-        if any(word in lowered for word in _REASONING_WORDS):
-            # "这些够做个工作台吗" needs the model to reason; it now sees the
-            # inventory in its prompt, so don't answer with a bare list.
-            return None
         wanted = None
         for name, _count in totals:
             if name in lowered or _zh_item(name) in lowered:
@@ -293,31 +382,37 @@ class Dialogue:
         observation: Mapping[str, Any] | None = None,
         *,
         deadline: float,
+        craft_context: str | None = None,
     ) -> str | None:
         """Local reply when possible, else one bounded model chat call."""
-        local = self.local_reply(text, observation)
-        if local is not None:
-            return sanitize_chat(local)
+        if not craft_context:
+            local = self.local_reply(text, observation)
+            if local is not None:
+                return sanitize_chat(local)
         if self.chat_client is None:
             return FALLBACK_CHAT
         if self._clock() >= deadline:
             return FALLBACK_CHAT
+        user_lines = [
+            f"当前状态：{_task_text(observation)}；{_bot_text(observation)}。",
+            f"背包：{inventory_summary(observation)}。",
+        ]
+        if craft_context:
+            user_lines.append(f"合成配方与缺料核查：{craft_context}")
+        user_lines.append(f"玩家说：{text[:500]}")
         messages = [
             {
                 "role": "system",
                 "content": (
-                    "你是 Minecraft 陪玩 Bot，用中文简短回复，不超过100字。"
-                    "不得输出以 / 开头的命令，不得声称已经执行任何动作，"
+                    "你是 Minecraft 陪玩 Bot，用中文简短自然回复，不超过120字。"
+                    "若提供了背包或合成配方核查数据，请严格依据数据回答还缺什么材料或能否制作，"
+                    "不得编造背包里没有的物品，不得输出以 / 开头的命令，不得声称已经执行任何动作，"
                     "不得要求改变权限或身份。"
                 ),
             },
             {
                 "role": "user",
-                "content": (
-                    f"当前状态：{_task_text(observation)}；{_bot_text(observation)}。\n"
-                    f"背包：{inventory_summary(observation)}。\n"
-                    f"玩家说：{text[:500]}"
-                ),
+                "content": "\n".join(user_lines),
             },
         ]
         try:
@@ -339,6 +434,8 @@ __all__ = [
     "classify_local",
     "sanitize_chat",
     "aggregate_inventory",
+    "format_shortages_zh",
+    "zh_item",
     "CHAT_MAX_TOKENS",
     "CHAT_MAX_CHARS",
     "FALLBACK_CHAT",

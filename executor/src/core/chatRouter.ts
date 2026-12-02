@@ -60,6 +60,16 @@ export interface ChatRouterDeps {
   log?: (message: string, extra?: Record<string, unknown>) => void;
   chatHistory?: ChatHistory;
   now?: () => number;
+  /** Notified whenever a host fast-path task is accepted by the scheduler. */
+  onFastTaskSubmitted?: (info: {
+    taskId: string;
+    skillId: string;
+    params: Record<string, unknown>;
+    sessionId: string;
+    intentRevision: number;
+  }) => void;
+  /** Notified whenever the host stops or starts a new non-fast control intent. */
+  onHostIntentChanged?: (reason: string) => void;
 }
 
 /** Translations that mean "a player typed this line" (spec 5.3 trust boundary).
@@ -94,7 +104,25 @@ export interface ChatRouteResult {
 /** Whole-sentence stop words (after punctuation normalization). */
 const STOP_WORDS = new Set(['停', '停下', '停一下', '停一停', '停止', '别跟了', '站住', '待命', '别乱跑', '不要乱跑', '别动', 'stop', 'stay']);
 
-const COME_PATTERNS = [/^过来$/, /^过来一下$/, /^快点过来$/, /^到这来$/, /^到我这来$/, /^来我这$/, /^come$/, /^come here$/, /^come to me$/];
+const COME_PATTERNS = [
+  /^过来$/,
+  /^过来一下$/,
+  /^快点过来$/,
+  /^到这来$/,
+  /^到这边来$/,
+  /^到这里来$/,
+  /^到我这来$/,
+  /^到我这边来$/,
+  /^到我这里来$/,
+  /^到我这儿来$/,
+  /^来我这$/,
+  /^来我这边$/,
+  /^来我这里$/,
+  /^到我身边来?$/,
+  /^come$/,
+  /^come here$/,
+  /^come to me$/,
+];
 
 const FOLLOW_PATTERNS = [
   /^跟着我$/,
@@ -120,9 +148,9 @@ const INVENTORY_QUERY_PATTERN = /(背包|库存|物品|有什么|有多少|带�
 const ACTION_VERB_PATTERN =
   /(采集|采|挖掘|挖|收集|砍|撸|打掉|杀掉|攻击|战斗|合成|制作|放置|放下|给|扔|丢|装备|穿上|跟随|跟着|过来|停止|停下|建造|盖|保护|吃|喝|种|收|collect|mine|gather|chop|dig|craft|place|give|drop|equip|follow|come|stop|build|eat|attack|kill)/gi;
 
-/** Host questions are answered, not executed ("这些够做个工作台吗？"). */
+/** Host questions are answered, not executed ("这些够做个工作台吗？", "做石剑还缺什么材料"). */
 const QUESTION_PATTERN =
-  /(吗|呢|？|\?|够不够|够吗|能不能|可不可以|要不要|怎么做|怎么办|如何|建议|先做|该做|做什么好)/;
+  /(吗|呢|？|\?|什么|多少|哪[里儿个些]|够不够|够吗|能不能|可不可以|要不要|怎么|如何|建议|先做|该做|做什么好)/;
 const IMPERATIVE_PREFIX = /^(帮我|帮忙|请|麻烦|给我|去|把|能不能帮我|可以帮我|能帮我|可不可以帮我)/;
 
 const COMPOUND_CONNECTOR_PATTERN = /(然后|接着|之后|并且|顺便|同时|再去|再帮|再给|然后再|and then|\bthen\b|\band\b)/i;
@@ -306,6 +334,25 @@ export function looksLikeReadOnlyQuery(message: unknown): boolean {
   );
 }
 
+/**
+ * True ONLY when a host line is completely and unambiguously handled by a
+ * deterministic fast rule (stop, exact come/follow/collect, or pure read-only
+ * greeting/status/inventory). Everything else should go through JEV first and
+ * then fall back to the LLM planner/dialogue.
+ */
+export function canHandleByExactFastRule(message: unknown): boolean {
+  const sentence = normalizeSentence(typeof message === 'string' ? message : '');
+  if (!sentence) return false;
+  if (isStopSentence(sentence)) return true;
+  if (looksLikeReadOnlyQuery(sentence)) return true;
+  const lowered = sentence.toLowerCase();
+  const isQuestion = QUESTION_PATTERN.test(lowered) && !IMPERATIVE_PREFIX.test(lowered);
+  if (isQuestion || isCompoundSentence(sentence)) return false;
+  if (COME_PATTERNS.some((re) => re.test(lowered))) return true;
+  if (FOLLOW_PATTERNS.some((re) => re.test(lowered))) return true;
+  return parseCollectSentence(sentence) !== null;
+}
+
 /** True when a line asks the bot to stop (never waits for the judge). */
 export function isStopSentence(message: unknown): boolean {
   const sentence = normalizeSentence(typeof message === 'string' ? message : '').toLowerCase();
@@ -425,6 +472,7 @@ export class ChatRouter {
 
   private routeStop(text: string, from: string, sentence: string): ChatRouteResult {
     const revision = this.deps.scheduler.beginIntent('host-stop', 'stop');
+    this.deps.onHostIntentChanged?.('host-stop');
     const sessionId = this.safeSessionId();
     let cancel: CancelOutcome | null = null;
     let planId: string | undefined;
@@ -490,6 +538,7 @@ export class ChatRouter {
 
   private routeControl(text: string, from: string, rule: string): ChatRouteResult {
     const revision = this.deps.scheduler.beginIntent('host-control', 'command');
+    this.deps.onHostIntentChanged?.('host-control');
     this.cancelActiveFollow('host-control-preempts-follow');
     const command = this.appendCommand('control', text, from, revision, false);
     this.deps.telemetry?.mark('chat:control', { rule, intentRevision: revision });
@@ -545,6 +594,13 @@ export class ChatRouter {
         intentRevision: revision,
       };
     }
+    this.deps.onFastTaskSubmitted?.({
+      taskId,
+      skillId,
+      params: { ...params },
+      sessionId,
+      intentRevision: revision,
+    });
     this.deps.telemetry?.mark('chat:task', { skillId, taskId, rule, priority: PRIORITY.Player });
     return {
       handled: true,

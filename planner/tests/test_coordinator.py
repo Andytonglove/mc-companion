@@ -619,3 +619,133 @@ def test_unparseable_control_is_reported_not_guessed(tmp_path):
     assert bridge.plans_received == []
     assert bridge.said
     assert "不在我能执行的动作里" in bridge.said[0]["text"]
+
+
+def test_craft_shortage_bypasses_quick_lane_and_reports_chinese_shortages(tmp_path):
+    bridge = FakeBridge(commands=[make_command(1, kind="control", text="帮我做个石剑")])
+    bridge.craft_check = lambda item, count=1: {
+        "item": item,
+        "count": count,
+        "craftable": True,
+        "canCraftNow": False,
+        "needsTable": True,
+        "hasNearbyTable": False,
+        "reason": "missing_ingredients",
+        "shortages": [
+            {"name": "cobblestone", "count": 2},
+            {"name": "stick", "count": 1},
+        ],
+        "recipes": [
+            {
+                "resultCount": 1,
+                "requiresTable": True,
+                "ingredients": [
+                    {"name": "cobblestone", "count": 2},
+                    {"name": "stick", "count": 1},
+                ],
+            }
+        ],
+    }
+    planner = FakePlanner(steps=[])
+    coord = make_coordinator(
+        bridge,
+        tmp_path,
+        planner=planner,
+        quick_actions=True,
+    )
+    run_once(coord)
+    # Must NOT have fired a doomed single-step quick craft_item; LLM planner ran with craft context.
+    assert bridge.plans_received == []
+    assert len(planner.calls) == 1
+    assert "合成核查：" in planner.calls[0]["summary"]
+    assert "圆石" in planner.calls[0]["summary"]
+    assert bridge.said
+    assert "暂时做不了石剑" in bridge.said[0]["text"]
+    assert "2 个圆石" in bridge.said[0]["text"]
+
+
+def test_craft_failure_reports_natural_chinese_shortages(tmp_path):
+    from mc_planner.protocol import PlanStatus
+
+    bridge = FakeBridge(
+        commands=[make_command(1, kind="control", text="帮我做个石剑")],
+        plan_status="failed",
+    )
+
+    def custom_get_plan(plan_id: str) -> PlanStatus:
+        payload = bridge.plans[plan_id]["payload"]
+        step = payload["steps"][0]
+        return PlanStatus.from_wire(
+            {
+                "schemaVersion": "1",
+                "planId": plan_id,
+                "status": "failed",
+                "revision": 2,
+                "steps": [
+                    {
+                        "taskId": step["taskId"],
+                        "skillId": step["skillId"],
+                        "params": dict(step.get("params") or {}),
+                        "status": "failed",
+                        "result": {
+                            "taskId": step["taskId"],
+                            "skillId": step["skillId"],
+                            "status": "failed",
+                            "durationMs": 5,
+                            "effectState": "known",
+                            "reason": "missing_ingredients",
+                            "data": {
+                                "kind": "craft_failed",
+                                "item": "stone_sword",
+                                "shortages": [{"name": "cobblestone", "count": 2}],
+                            },
+                        },
+                    }
+                ],
+            }
+        )
+
+    bridge.get_plan = custom_get_plan
+    planner = FakePlanner(
+        steps=[ParsedPlanStep(skill_id="craft_item", params={"item": "stone_sword", "count": 1})]
+    )
+    run_once(make_coordinator(bridge, tmp_path, planner=planner))
+    assert bridge.said
+    assert "合成石剑失败" in bridge.said[0]["text"]
+    assert "2 个圆石" in bridge.said[0]["text"]
+
+
+def test_craft_question_fetches_craft_check_for_dialogue_llm(tmp_path):
+    bridge = FakeBridge(commands=[make_command(1, kind="query", text="做石剑还缺什么材料？")])
+    checks = []
+
+    def fake_craft_check(item, count=1):
+        checks.append((item, count))
+        return {
+            "item": item,
+            "count": count,
+            "craftable": True,
+            "canCraftNow": False,
+            "needsTable": True,
+            "hasNearbyTable": False,
+            "reason": "missing_ingredients",
+            "shortages": [{"name": "cobblestone", "count": 2}, {"name": "stick", "count": 1}],
+        }
+
+    bridge.craft_check = fake_craft_check
+    captured = {}
+
+    class SpyDialogue:
+        def local_reply(self, text, observation=None):
+            return None
+
+        def reply(self, text, observation=None, *, deadline, craft_context=None):
+            captured["craft_context"] = craft_context
+            return "做石剑还缺 2 个圆石和 1 根木棍。"
+
+    coord = make_coordinator(bridge, tmp_path)
+    coord.dialogue = SpyDialogue()
+    run_once(coord)
+    assert checks == [("stone_sword", 1)]
+    assert captured.get("craft_context") and "2 个圆石" in captured["craft_context"]
+    assert bridge.said and "2 个圆石" in bridge.said[0]["text"]

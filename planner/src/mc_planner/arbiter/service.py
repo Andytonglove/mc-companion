@@ -40,9 +40,16 @@ from ..bridge.client import (
     BridgeUnavailable,
     PlanConflictError,
 )
-from ..dialogue import Dialogue, FALLBACK_CHAT, sanitize_chat
-from ..goals import goal_for_prompt, parse_goal, verify_goal
+from ..dialogue import (
+    Dialogue,
+    FALLBACK_CHAT,
+    format_shortages_zh,
+    sanitize_chat,
+    zh_item,
+)
+from ..goals import _ITEM_PHRASES, goal_for_prompt, parse_goal, verify_goal
 from ..protocol import (
+    CRAFTABLE_ITEMS,
     Ack,
     Command,
     CommandPage,
@@ -85,6 +92,70 @@ MAX_FEEDBACK_CHARS = 200
 MAX_OUTBOX_ENTRIES = 200
 MAX_ERRORS = 50
 OBSERVATION_RETRIES = 1
+
+_CRAFT_PHRASES_BY_LEN: tuple[tuple[str, str], ...] = tuple(
+    sorted(
+        ((phrase, item) for phrase, item in _ITEM_PHRASES.items() if item in CRAFTABLE_ITEMS),
+        key=lambda pair: len(pair[0]),
+        reverse=True,
+    )
+)
+
+
+def _mentioned_craft_target(text: str, goal: Any = None) -> tuple[str, int] | None:
+    """Find a craftable item referenced in the request (from parsed goal or item vocabulary)."""
+    if goal is not None:
+        for target in getattr(goal, "targets", ()) or ():
+            if getattr(target, "kind", None) == "craft" and isinstance(target.item, str):
+                return target.item, int(target.count or 1)
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    lowered = raw.lower()
+    for phrase, item in _CRAFT_PHRASES_BY_LEN:
+        if phrase in raw:
+            return item, 1
+    for item in sorted(CRAFTABLE_ITEMS, key=len, reverse=True):
+        if item in lowered:
+            return item, 1
+    return None
+
+
+def _format_craft_check_context(check: Mapping[str, Any]) -> str:
+    """Render a bridge /craft-check JSON response as concise factual Chinese for the LLM."""
+    item = str(check.get("item") or "")
+    count = int(check.get("count") or 1)
+    name_zh = zh_item(item)
+    can_now = bool(check.get("canCraftNow"))
+    needs_table = bool(check.get("needsTable"))
+    has_table = bool(check.get("hasNearbyTable"))
+    table_note = ""
+    if needs_table:
+        table_note = "（需要工作台，附近已有）" if has_table else "（需要工作台，附近暂无）"
+    if can_now:
+        return f"目标 {name_zh}({item}) x{count}：当前背包材料齐全，可直接合成{table_note}。"
+    shortages = check.get("shortages")
+    shortages_zh = format_shortages_zh(shortages)
+    raw_shortages = ", ".join(
+        f"{e.get('name')} x{e.get('count')}"
+        for e in (shortages if isinstance(shortages, list) else [])
+        if isinstance(e, Mapping) and e.get("name") and e.get("count")
+    )
+    recipes = check.get("recipes")
+    recipe_note = ""
+    if isinstance(recipes, list) and recipes:
+        first = recipes[0]
+        if isinstance(first, Mapping) and isinstance(first.get("ingredients"), list):
+            ing_zh = format_shortages_zh(first.get("ingredients"))
+            if ing_zh:
+                recipe_note = f"；单次配方需：{ing_zh}"
+    if shortages_zh:
+        return (
+            f"目标 {name_zh}({item}) x{count}：当前无法直接合成{table_note}，"
+            f"缺少原料：{shortages_zh}（{raw_shortages}）{recipe_note}。"
+        )
+    reason = str(check.get("reason") or "missing_ingredients")
+    return f"目标 {name_zh}({item}) x{count}：当前无法直接合成（原因：{reason}）{recipe_note}。"
 
 
 class CoordinatorError(RuntimeError):
@@ -749,6 +820,16 @@ class Coordinator:
             self._chat_task(command, record, token)
         )
 
+    async def _fetch_craft_check(self, item: str, count: int = 1) -> dict[str, Any] | None:
+        checker = getattr(self.bridge, "craft_check", None)
+        if not callable(checker):
+            return None
+        try:
+            result = await asyncio.to_thread(checker, item, count)
+        except Exception:
+            return None
+        return result if isinstance(result, Mapping) else None
+
     # -- planning task ------------------------------------------------------
     async def _quick_action(
         self,
@@ -760,6 +841,7 @@ class Coordinator:
         deadline: float,
         expires_at_ms: int,
         admissions: AdmissionBudget,
+        craft_check: Mapping[str, Any] | None = None,
     ) -> PlanningOutcome | None:
         """JEV quick lane: one explicit target -> candidate -> judge -> plan.
 
@@ -772,6 +854,15 @@ class Coordinator:
             return None
         binding = quick_binding(goal)
         if binding is None:
+            return None
+        # If this is a craft request whose ingredients are currently missing,
+        # skip the single-step quick lane so the LLM can plan prerequisite
+        # gathering or explain the exact shortages naturally.
+        if (
+            "craft_item" in binding
+            and isinstance(craft_check, Mapping)
+            and craft_check.get("canCraftNow") is False
+        ):
             return None
         text = record.get("text") or ""
         try:
@@ -887,24 +978,33 @@ class Coordinator:
                 except BridgeError as exc:
                     self.note(f"candidates unavailable; judge skipped: {exc}")
             admissions = AdmissionBudget(used=int(record.get("attempts") or 0))
+            request_text = record.get("text") or command.text
+            parsed_goal = parse_goal(request_text)
+            craft_check: dict[str, Any] | None = None
+            craft_target = _mentioned_craft_target(request_text, parsed_goal)
+            if craft_target is not None:
+                craft_check = await self._fetch_craft_check(craft_target[0], craft_target[1])
+                if craft_check is not None:
+                    summary = f"{summary}\n合成核查：{_format_craft_check_context(craft_check)}"
             quick_outcome = await self._quick_action(
                 record=record,
                 identity=identity,
-                goal=parse_goal(record.get("text") or command.text),
+                goal=parsed_goal,
                 summary=summary,
                 deadline=deadline_mono,
                 expires_at_ms=int(round(deadline_s * 1000)),
                 admissions=admissions,
+                craft_check=craft_check,
             )
             if quick_outcome is not None:
                 record["attempts"] = admissions.used
                 record["modelCalls"] = admissions.used
-                await self._apply_outcome(record, quick_outcome)
+                await self._apply_outcome(record, quick_outcome, craft_check=craft_check)
                 return
             outcome: PlanningOutcome = await asyncio.to_thread(
                 self.runner.plan,
                 identity=identity,
-                request_text=record.get("text") or command.text,
+                request_text=request_text,
                 summary=summary,
                 skills=skills,
                 deadline=deadline_mono,
@@ -925,7 +1025,7 @@ class Coordinator:
                     f"({token.reason or 'cancelled'}); result discarded"
                 )
                 return
-            await self._apply_outcome(record, outcome)
+            await self._apply_outcome(record, outcome, craft_check=craft_check)
         except asyncio.CancelledError:
             phase = record.get("phase")
             if token.reason == "shutdown":
@@ -968,7 +1068,13 @@ class Coordinator:
             self._skills_cache = await asyncio.to_thread(self.bridge.skills, True)
         return self._skills_cache
 
-    async def _apply_outcome(self, record: dict[str, Any], outcome: PlanningOutcome) -> None:
+    async def _apply_outcome(
+        self,
+        record: dict[str, Any],
+        outcome: PlanningOutcome,
+        *,
+        craft_check: Mapping[str, Any] | None = None,
+    ) -> None:
         if outcome.kind == "cancelled":
             record["phase"] = PHASE_SUPERSEDED
             record["lastError"] = outcome.reason or "cancelled"
@@ -991,9 +1097,19 @@ class Coordinator:
             record["rejectedSteps"] = [step.to_wire() for step in outcome.steps]
         put_record(self.state, record)
         self._save()
-        if outcome.feedback:
+        feedback = outcome.feedback
+        if (
+            outcome.kind == "no_plan"
+            and isinstance(craft_check, Mapping)
+            and craft_check.get("canCraftNow") is False
+        ):
+            shortages_zh = format_shortages_zh(craft_check.get("shortages"))
+            item_zh = zh_item(str(craft_check.get("item") or ""))
+            if shortages_zh and item_zh:
+                feedback = sanitize_chat(f"暂时做不了{item_zh}，背包还缺少：{shortages_zh}。")
+        if feedback:
             suffix = "no-plan" if outcome.kind == "no_plan" else "failed"
-            self._enqueue_feedback(record, suffix, outcome.feedback)
+            self._enqueue_feedback(record, suffix, feedback)
         if outcome.kind == "failed":
             await self._ack(record, "failed", outcome.reason or "planning failed")
         else:
@@ -1246,8 +1362,15 @@ class Coordinator:
             self._save()
             return
         reasons = []
+        craft_shortage_msg: str | None = None
         for step in status.steps:
             if step.result and step.result.status != "success":
+                if step.skill_id == "craft_item" and isinstance(step.result.data, Mapping):
+                    shortages_zh = format_shortages_zh(step.result.data.get("shortages"))
+                    if shortages_zh:
+                        item_name = str(step.result.data.get("item") or step.params.get("item") or "")
+                        item_zh = zh_item(item_name) if item_name else "该物品"
+                        craft_shortage_msg = f"合成{item_zh}失败，背包还缺少：{shortages_zh}。"
                 reasons.append(
                     f"{step.skill_id}:{step.result.status}"
                     + (f"({step.result.reason})" if step.result.reason else "")
@@ -1257,6 +1380,8 @@ class Coordinator:
             # The toss happened; only the pickup could not be confirmed. Say so
             # instead of calling the whole action a failure.
             message = "已扔出，但没确认你拾取；走过来捡一下就好。"
+        elif craft_shortage_msg:
+            message = craft_shortage_msg
         else:
             message = f"计划{('失败' if status.status == 'failed' else '被取消')}"
             if detail:
@@ -1286,10 +1411,21 @@ class Coordinator:
             remaining = max(0.05, min(self.config.model_timeout_s, deadline_s - self._wall_clock()))
             deadline_mono = self._clock() + remaining
             text = record.get("text") or command.text
-            reply = self.dialogue.local_reply(text, observation)
+            craft_context: str | None = None
+            craft_target = _mentioned_craft_target(text)
+            if craft_target is not None:
+                craft_check = await self._fetch_craft_check(craft_target[0], craft_target[1])
+                if craft_check is not None:
+                    craft_context = _format_craft_check_context(craft_check)
+            reply = None if craft_context else self.dialogue.local_reply(text, observation)
             if reply is None:
                 reply = await asyncio.to_thread(
-                    lambda: self.dialogue.reply(text, observation, deadline=deadline_mono)
+                    lambda: self.dialogue.reply(
+                        text,
+                        observation,
+                        deadline=deadline_mono,
+                        craft_context=craft_context,
+                    )
                 )
             reply = sanitize_chat(reply) if reply is not None else None
             if token.is_set():

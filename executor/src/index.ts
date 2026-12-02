@@ -21,11 +21,9 @@ import { ConfigError, loadConfig, type ExecutorConfig } from './config.js';
 import { loadPlugins } from './plugins.js';
 import { buildObservation, ChatHistory } from './core/observation.js';
 import {
+  canHandleByExactFastRule,
   ChatRouter,
   isPlayerChatTranslate,
-  isStopSentence,
-  looksLikeActionCommand,
-  looksLikeReadOnlyQuery,
 } from './core/chatRouter.js';
 import { classifyIntent, type IntentRoute } from './core/intentJudge.js';
 import { CommandLog, isClaimAuthoritativeForPlan } from './core/commands.js';
@@ -33,10 +31,11 @@ import { TaskLedger } from './core/ledger.js';
 import { Metrics } from './core/metrics.js';
 import { PlanExecutor, PlanLedger } from './core/plans.js';
 import { TaskScheduler } from './core/scheduler.js';
+import { TaskResumeController } from './core/taskResume.js';
 import { SelfFlags } from './core/selfFlags.js';
 import { Telemetry } from './core/telemetry.js';
 import type { CurrentTaskSnapshot, SkillContext, SkillDefinition } from './core/types.js';
-import { REFLEX_SKILLS_BY_ID, ReflexEngine } from './reflex/modes.js';
+import { hasNearbyHostile, REFLEX_SKILLS_BY_ID, ReflexEngine } from './reflex/modes.js';
 import { createPlannerBridge } from './bridge/plannerBridge.js';
 import { NvnPolicyClient } from './rl/nvnPolicyCombat.js';
 import { getSkill, SKILLS } from './skills/registry.js';
@@ -264,6 +263,15 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     track: <T>(promise: Promise<T>, label?: string): Promise<T> => scheduler.trackOperation(promise, label),
   });
 
+  const taskResume = new TaskResumeController({
+    scheduler,
+    resumeDelayMs: 600,
+    maxResumes: 3,
+    isAreaSafe: () => !hasNearbyHostile(bot, 6),
+    log: (message, extra) => log(message, extra),
+  });
+  taskResume.start();
+
   const chatRouter = new ChatRouter({
     hostPlayer: config.hostPlayer,
     forwardChat: config.forwardChat,
@@ -273,6 +281,8 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     telemetry,
     log: (message, extra) => log(message, extra),
     chatHistory,
+    onFastTaskSubmitted: (info) => taskResume.notePlayerTask(info),
+    onHostIntentChanged: (reason) => taskResume.clear(reason),
   });
 
   // Event markers must be observed before the reflex engine evaluates them.
@@ -301,12 +311,14 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     telemetry,
     log: (message, extra) => log(message, extra),
     movementAllowed: () => selfFlags.get('movementAllowed') !== false,
+    combatDurationMs: 12_000,
   });
 
   // New owner sessions on death/respawn/disconnect: old writes must be rejected
   // and actions must not be resumed automatically after a reconnect.
   bot.on('death', () => {
     try {
+      taskResume.clear('death');
       const sessionId = scheduler.beginSession('death');
       log('session rotated on death', { sessionId });
     } catch (err) {
@@ -315,6 +327,7 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
   });
   bot.on('respawn', () => {
     try {
+      taskResume.clear('respawn');
       const sessionId = scheduler.beginSession('respawn');
       log('session rotated on respawn', { sessionId });
       // After respawning, safely clear a previous STOP_TIMEOUT fault once all
@@ -332,7 +345,7 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
   // that bypass the planner (e.g. "砍4个木头", "过来"), so the player always knows
   // when a JEV/rule fast-path action finished or failed.
   scheduler.onTaskEnd((result) => {
-    if (!result.taskId.startsWith('chat-')) return;
+    if (!result.taskId.startsWith('chat-') && !result.taskId.startsWith('resume-')) return;
     if (result.skillId === 'follow') return; // continuous until stopped
     try {
       if (result.status === 'success') {
@@ -386,13 +399,14 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
         warn('chat routing failed', { error: err instanceof Error ? err.message : String(err) });
       }
     };
-    // Stop must stay synchronous: safety never waits for a model. When
-    // MC_INTENT_JUDGE_ALL=true, every other host message goes through JEV first
-    // (skipping the regex fast bypass) so the operator can evaluate JEV live.
+    // Routing order: exact deterministic fast rule (stop / exact come / exact
+    // follow / exact collect / pure read-only query) -> JEV -> LLM Planner.
+    // Anything not matched by an exact rule goes through JEV first instead of
+    // piling up brittle regex patterns.
     const isEmergencyStop = /^(停|stop)[!！。.\s]*$/i.test(message.trim());
     const bypassJudge = intentJudge?.routeAll
       ? isEmergencyStop
-      : isStopSentence(message) || looksLikeActionCommand(message) || looksLikeReadOnlyQuery(message);
+      : canHandleByExactFastRule(message);
     if (!intentJudge || self || username !== config.hostPlayer || bypassJudge) {
       route(null);
       return;
@@ -476,6 +490,7 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     shuttingDown = true;
     clearInterval(faultRecoveryTimer);
     log('executor shutting down', { signal });
+    taskResume.stop();
     reflex.stop();
     try {
       await bridge.close();

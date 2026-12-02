@@ -11,6 +11,7 @@ from mc_planner.dialogue import (
     Dialogue,
     aggregate_inventory,
     classify_local,
+    format_shortages_zh,
     sanitize_chat,
 )
 from mc_planner.model_client import ModelHTTPError, ModelResult
@@ -168,3 +169,29 @@ def test_expired_deadline_does_not_call_the_model():
     reply = Dialogue(chat).reply("讲个故事", make_observation(), deadline=0)
     assert reply == FALLBACK_CHAT
     assert chat.calls == []
+
+
+def test_material_shortage_question_goes_to_llm_with_craft_context_even_when_empty():
+    chat = FakeChat("做石剑还需要 2 个圆石和 1 根木棍，目前背包是空的。")
+    dialogue = Dialogue(chat)
+    empty_obs = make_observation(inventory=[])
+    assert dialogue.local_reply("做石剑还缺什么材料", empty_obs) is None
+    assert dialogue.local_reply("背包里够做石剑吗", empty_obs) is None
+    reply = dialogue.reply(
+        "做石剑还缺什么材料？",
+        empty_obs,
+        deadline=1e18,
+        craft_context="目标 石剑(stone_sword) x1：当前无法直接合成，缺少原料：2 个圆石和 1 根木棍。",
+    )
+    assert reply and "圆石" in reply
+    assert len(chat.calls) == 1
+    user_msg = chat.calls[0]["messages"][1]["content"]
+    assert "合成配方与缺料核查" in user_msg
+    assert "2 个圆石和 1 根木棍" in user_msg
+
+
+def test_format_shortages_zh_renders_clean_chinese():
+    rendered = format_shortages_zh(
+        [{"name": "cobblestone", "count": 2}, {"name": "stick", "count": 1}]
+    )
+    assert rendered == "2 个圆石和 1 根木棍"

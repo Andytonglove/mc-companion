@@ -621,7 +621,7 @@ export class PlanExecutor {
           const step = current.steps[index];
           if (step) step.status = 'running';
         });
-        const result = await this.runStep(planId, record, index);
+        const result = await this.runStepWithReflexResume(planId, record, index);
         const latest = this.ledger.get(planId);
         if (!latest) return;
         const cancelledMeanwhile = latest.status === 'cancelled';
@@ -671,7 +671,126 @@ export class PlanExecutor {
     }
   }
 
-  private runStep(planId: string, record: PlanRecord, index: number): Promise<TaskResult> {
+  private async waitForReflexClear(planId: string, record: PlanRecord): Promise<boolean> {
+    const deadline = this.now() + 20_000;
+    while (this.now() < deadline) {
+      const latest = this.ledger.get(planId);
+      if (!latest || latest.status === 'cancelled') return false;
+      if (
+        this.scheduler.sessionId() !== record.sessionId ||
+        this.scheduler.intentRevision() !== record.intentRevision
+      ) {
+        return false;
+      }
+      const state = this.scheduler.state();
+      if (state.state === 'fault') return false;
+      if (state.state === 'idle' && state.current === null && state.queueDepth === 0) {
+        return true;
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 100);
+        timer.unref?.();
+      });
+    }
+    return false;
+  }
+
+  private async runStepWithReflexResume(planId: string, record: PlanRecord, index: number): Promise<TaskResult> {
+    const step = record.steps[index];
+    if (!step) {
+      return this.runStepAttempt(planId, record, index, `missing-${index}`, {});
+    }
+    const maxResumes = 3;
+    let params = { ...step.params };
+    let accumulatedCount = 0;
+    let totalDurationMs = 0;
+    const countMetricKey =
+      step.skillId === 'collect_blocks'
+        ? 'collected'
+        : step.skillId === 'mine_blocks'
+          ? 'mined'
+          : step.skillId === 'attack_mob'
+            ? 'killed'
+            : null;
+
+    for (let attempt = 0; attempt <= maxResumes; attempt += 1) {
+      const taskId = attempt === 0 ? step.taskId : `${step.taskId}-r${attempt}`;
+      const result = await this.runStepAttempt(planId, record, index, taskId, params);
+      totalDurationMs += result.durationMs;
+
+      const stepDone =
+        countMetricKey != null
+          ? Math.max(0, Math.floor(Number(result.metrics?.[countMetricKey] ?? result.data?.[countMetricKey] ?? 0)))
+          : 0;
+
+      if (result.status === 'success') {
+        if (attempt === 0) return result;
+        const mergedMetrics = { ...(result.metrics ?? {}) };
+        const mergedData = result.data ? { ...result.data } : undefined;
+        if (countMetricKey) {
+          const totalCount = accumulatedCount + stepDone;
+          mergedMetrics[countMetricKey] = totalCount;
+          if (mergedData) mergedData[countMetricKey] = totalCount;
+        }
+        return {
+          ...result,
+          taskId: step.taskId,
+          durationMs: totalDurationMs,
+          metrics: mergedMetrics,
+          ...(mergedData ? { data: mergedData } : {}),
+        };
+      }
+
+      const preemptedByReflex =
+        result.status === 'preempted' &&
+        typeof result.reason === 'string' &&
+        result.reason.includes('preempted by reflex') &&
+        result.effectState !== 'unknown';
+      if (!preemptedByReflex || attempt >= maxResumes) {
+        return attempt === 0 ? result : { ...result, taskId: step.taskId, durationMs: totalDurationMs };
+      }
+
+      if (countMetricKey && typeof params.count === 'number' && Number.isFinite(params.count)) {
+        accumulatedCount += stepDone;
+        const remaining = Math.max(0, Math.floor(params.count) - stepDone);
+        if (remaining <= 0) {
+          const mergedMetrics = { ...(result.metrics ?? {}), [countMetricKey]: accumulatedCount };
+          const mergedData = { ...(result.data ?? {}), [countMetricKey]: accumulatedCount };
+          return {
+            ...result,
+            taskId: step.taskId,
+            status: 'success',
+            durationMs: totalDurationMs,
+            metrics: mergedMetrics,
+            data: mergedData,
+          };
+        }
+        params = { ...params, count: remaining };
+      }
+
+      this.log('plan step preempted by reflex; waiting to resume', {
+        planId,
+        stepIndex: index,
+        skillId: step.skillId,
+        attempt: attempt + 1,
+        params,
+      });
+      const cleared = await this.waitForReflexClear(planId, record);
+      if (!cleared) {
+        return { ...result, taskId: step.taskId, durationMs: totalDurationMs };
+      }
+    }
+
+    return this.runStepAttempt(planId, record, index, step.taskId, params);
+  }
+
+  private runStepAttempt(
+    planId: string,
+    record: PlanRecord,
+    index: number,
+    taskId: string,
+    params: Record<string, unknown>,
+  ): Promise<TaskResult> {
     const step = record.steps[index];
     if (!step) {
       return Promise.resolve({
@@ -687,11 +806,11 @@ export class PlanExecutor {
     }
     const meta = this.stepMeta.get(planId)?.[index];
     return new Promise<TaskResult>((resolve) => {
-      this.stepResolvers.set(step.taskId, resolve);
+      this.stepResolvers.set(taskId, resolve);
       const submission: TaskSubmission = {
-        taskId: step.taskId,
+        taskId,
         skillId: step.skillId,
-        params: { ...step.params },
+        params: { ...params },
         priority: record.priority,
         origin: 'plan',
         planId,
@@ -702,9 +821,9 @@ export class PlanExecutor {
       if (meta?.timeoutMs !== undefined) submission.timeoutMs = meta.timeoutMs;
       const outcome = this.scheduler.submitPlanStep(submission);
       if (!outcome.accepted) {
-        this.stepResolvers.delete(step.taskId);
+        this.stepResolvers.delete(taskId);
         resolve({
-          taskId: step.taskId,
+          taskId,
           skillId: step.skillId,
           status: outcome.status,
           durationMs: 0,

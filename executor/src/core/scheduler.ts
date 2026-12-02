@@ -98,6 +98,7 @@ interface RunningTask {
   ctx: SkillContext;
   runPromise: Promise<SkillRunResult>;
   runSettled: boolean;
+  settledResult?: SkillRunResult;
   cancelPromise: Promise<void>;
   stopStarted: boolean;
   stopPromise: Promise<void> | null;
@@ -886,6 +887,7 @@ export class TaskScheduler implements SchedulerPort {
     runPromise.then(
       (value) => {
         rt.runSettled = true;
+        if (value && typeof value === 'object') rt.settledResult = value;
         this.inFlightRuns.delete(runPromise);
         this.onRunResolved(rt, value);
         this.refreshIdle();
@@ -1202,10 +1204,14 @@ export class TaskScheduler implements SchedulerPort {
   }
 
   private completeStop(rt: RunningTask, opts: StopOptions): void {
-    this.finish(rt, opts.statusOnSuccess, 'known', {
+    const partial = rt.settledResult;
+    const effect: EffectState = partial?.effectState === 'unknown' ? 'unknown' : 'known';
+    this.finish(rt, opts.statusOnSuccess, effect, {
       reason: opts.reason,
       cancelReason: opts.cancelReason,
-      retrySafe: opts.statusOnSuccess === 'timeout' ? undefined : undefined,
+      metrics: partial?.metrics,
+      data: partial?.data,
+      retrySafe: opts.statusOnSuccess === 'timeout' ? undefined : partial?.retrySafe,
     });
   }
 

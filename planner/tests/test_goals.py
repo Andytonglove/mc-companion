@@ -77,6 +77,8 @@ def _reset_counter():
         ("帮我合成一把木剑", "craft"),
         ("把工作台放我旁边", "place"),
         ("过来", "go_to_host"),
+        ("到我这边来", "go_to_host"),
+        ("到我这里来", "go_to_host"),
         ("跟随我10秒", "follow"),
         ("挖5块石头", "mine"),
         ("装备铁头盔", "equip"),

@@ -222,6 +222,21 @@ class BridgeClient:
         _, body = self._request("POST", "/candidates", json_body={"bindings": dict(bindings)})
         return body
 
+    def craft_check(self, item: str, count: int = 1) -> dict[str, Any] | None:
+        """Read-only check of live 1.21.6 recipe & material shortages; returns None if unsupported."""
+        if not isinstance(item, str) or not item.strip():
+            return None
+        try:
+            status, body = self._request(
+                "GET",
+                "/craft-check",
+                params={"item": item.strip(), "count": max(1, int(count))},
+                allow_status=(400, 404),
+            )
+        except BridgeError:
+            return None
+        return body if status == 200 else None
+
     # -- commands -----------------------------------------------------------
     def commands(
         self, after: int = 0, wait_ms: int = 0, pending: bool = False
