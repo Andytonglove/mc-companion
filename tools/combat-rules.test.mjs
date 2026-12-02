@@ -37,7 +37,13 @@ test('range, yaw, pitch, cooldown and weapon errors are rejected', () => {
   assert.equal(checkAttack({ ...base, targetPos: TARGET, yaw: AIM.yaw + 0.3 }).reason, 'yaw_error');
   assert.equal(checkAttack({ ...base, targetPos: TARGET, pitch: AIM.pitch + 0.6 }).reason, 'pitch_error');
   assert.equal(checkAttack({ ...base, targetPos: TARGET, tick: ATTACK_COOLDOWN_TICKS - 1, lastAttackTick: 0 }).reason, 'cooldown');
-  assert.equal(checkAttack({ ...base, targetPos: TARGET, weaponName: 'wooden_sword' }).reason, 'no_weapon');
+  assert.equal(checkAttack({ ...base, targetPos: TARGET, weaponName: 'dirt' }).reason, 'no_weapon');
+  assert.equal(checkAttack({ ...base, targetPos: TARGET, weaponName: 'wooden_sword' }).ok, true);
+  assert.equal(checkAttack({ ...base, targetPos: TARGET, weaponName: 'stone_sword' }).ok, true);
+  assert.equal(checkAttack({ ...base, targetPos: TARGET, weaponName: 'diamond_sword' }).ok, true);
+  assert.equal(checkAttack({ ...base, targetPos: TARGET, weaponName: 'netherite_sword' }).ok, true);
+  assert.equal(checkAttack({ ...base, targetPos: TARGET, weaponName: 'stone_axe' }).ok, true);
+  assert.equal(checkAttack({ ...base, targetPos: TARGET, weaponName: null }).ok, true);
   assert.equal(checkAttack({ ...base, targetPos: TARGET, shielding: true }).reason, 'shielding');
   assert.equal(checkAttack({ ...base, targetPos: TARGET, targetIsAlly: true }).reason, 'ally_target');
   assert.equal(checkAttack({ ...base, targetPos: TARGET, allyInCone: true }).reason, 'ally_in_cone');

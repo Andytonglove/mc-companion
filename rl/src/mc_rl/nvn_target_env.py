@@ -43,7 +43,7 @@ from gymnasium import spaces
 from mc_rl.entity_archetypes import VECTOR_SIZE, archetype_vector
 from mc_rl.multi_entity import (
     EQUIPMENT_SIZE, SPECIAL_SIZE, SELF_SIZE, SLOT_SIZE, TEAM_SIZE, build_multi_obs,
-    equipment_features, special_features,
+    equipment_features, rotate_to_ego, special_features,
 )
 
 MAX_ENTITIES = 7
@@ -73,6 +73,69 @@ def team_reward(info: dict) -> float:
     return float(reward)
 
 
+def build_spatial_grid(
+    terrain_grid,
+    entities,
+    self_yaw: float = 0.0,
+    *,
+    grid_size: int = 11,
+) -> np.ndarray:
+    """Build ``(9, G, G)`` ego-centric 2.5D terrain + fixed-semantic entity overlay.
+
+    Channels 0..4 come from JS ``terrainGrid`` (flat ``5 * G * G``):
+      - ch0: floor_solid (y-1)
+      - ch1: feet_solid  (y)
+      - ch2: head_solid  (y+1, cover / LOS blocker)
+      - ch3: ceil_solid  (y+2, cave low ceiling)
+      - ch4: hazard      (lava/fire/water/magma/cactus/deep drop)
+    Channels 5..8 are rasterized from ``entities`` in ego frame (with distant > R
+    entities clamped to the perimeter cell so bow/ranged direction is preserved):
+      - ch5: enemy_melee
+      - ch6: enemy_ranged (bow == 1)
+      - ch7: enemy_creeper (1.0 when fusing, 0.5 otherwise)
+      - ch8: ally
+    """
+    g = int(grid_size)
+    half = g // 2
+    out = np.zeros((9, g, g), dtype=np.float32)
+    if terrain_grid is not None:
+        arr = np.asarray(terrain_grid, dtype=np.float32).reshape(-1)
+        expected_t = 5 * g * g
+        if arr.shape[0] >= expected_t:
+            out[:5] = np.clip(arr[:expected_t].reshape(5, g, g), 0.0, 1.0)
+        elif arr.shape[0] > 0:
+            padded = np.zeros(expected_t, dtype=np.float32)
+            padded[:arr.shape[0]] = arr
+            out[:5] = np.clip(padded.reshape(5, g, g), 0.0, 1.0)
+    else:
+        # Flat-ground fallback if caller didn't supply terrainGrid: solid floor everywhere.
+        out[0, :, :] = 1.0
+
+    for entity in list(entities or [])[:MAX_ENTITIES]:
+        if not bool(entity.get("present", True)):
+            continue
+        hp = entity.get("health")
+        if hp is not None and float(hp) <= 0.0:
+            continue
+        dx = float(entity.get("dx", 0.0))
+        dz = float(entity.get("dz", 0.0))
+        ego_fwd, ego_right = rotate_to_ego(dx, dz, self_yaw)
+        row = int(np.clip(round(half - ego_fwd), 0, g - 1))
+        col = int(np.clip(round(half + ego_right), 0, g - 1))
+        if bool(entity.get("isAlly", False)):
+            out[8, row, col] = 1.0
+            continue
+        kind = str(entity.get("kind") or entity.get("type") or "").lower()
+        if "creeper" in kind:
+            fuse_val = 1.0 if bool(entity.get("creeperFuse", 0)) else 0.5
+            out[7, row, col] = max(out[7, row, col], fuse_val)
+        elif bool(entity.get("bow", 0)) or kind in ("skeleton", "stray", "pillager"):
+            out[6, row, col] = 1.0
+        else:
+            out[5, row, col] = 1.0
+    return out
+
+
 def build_nvn_obs(
     raw,
     entities,
@@ -80,19 +143,16 @@ def build_nvn_obs(
     obs_v2: bool = False,
     ego_centric: bool = False,
     self_equip: list[float] | np.ndarray | None = None,
+    self_equip_size: int | None = None,
+    terrain_grid=None,
+    spatial_grid: int = 0,
 ) -> np.ndarray:
-    """577-d (or 717-d v2) obs: 7-slot multi-entity block + 7 archetype vectors.
-
-    ``raw`` is the bridge's 40-d combat obs of the learner.  Absent slots
-    (``present: false``) keep an all-zero type vector, so padding, dead bots
-    and slots that were never passed encode identically.  When ``ego_centric``
-    is True, world-frame coordinates are replaced with yaw-rotated/side-invariant
-    features so policies cannot overfit to a single spawn side.
-    """
+    """577-d (v1), 717-d (v2), 721-d (v3), 729-d (v4), or 1818-d (v5 w/ 9x11x11 spatial grid)."""
+    raw_arr = np.asarray(raw, dtype=np.float32)
     ents = list(entities or [])[:MAX_ENTITIES]
     allies = [entity.get("name") for entity in ents if entity.get("isAlly")]
     base = build_multi_obs(
-        np.asarray(raw, dtype=np.float32),
+        raw_arr,
         ents,
         max_entities=MAX_ENTITIES,
         allies=allies,
@@ -105,9 +165,6 @@ def build_nvn_obs(
     for index, entity in enumerate(ents):
         if not bool(entity.get("present", True)):
             continue
-        # Use the actual entity kind (player/zombie/skeleton/...), not the
-        # display name (NvnB1...), which previously collapsed every bot to
-        # the "other/cow" archetype.
         kind = entity.get("kind") or entity.get("type") or "player"
         types[index] = archetype_vector(kind)
         if obs_v2:
@@ -117,10 +174,24 @@ def build_nvn_obs(
     if obs_v2:
         blocks += [gear.reshape(-1), special.reshape(-1)]
     if self_equip is not None:
-        se = np.asarray(self_equip, dtype=np.float32).reshape(-1)
-        if se.shape[0] != 4:
-            se = np.pad(se, (0, max(0, 4 - se.shape[0])))[:4]
+        target_se = int(self_equip_size) if self_equip_size is not None else 4
+        se_in = np.asarray(self_equip, dtype=np.float32).reshape(-1)
+        if se_in.shape[0] < target_se:
+            se = np.zeros(target_se, dtype=np.float32)
+            se[:se_in.shape[0]] = se_in
+            if se_in.shape[0] <= 4 and raw_arr.shape[0] >= 37:
+                if target_se > 7:
+                    se[4:8] = np.clip(raw_arr[29:33], 0.0, 1.0)
+                if target_se > 10:
+                    se[10] = float(np.clip(raw_arr[36], 0.0, 1.0))
+                if target_se > 11:
+                    se[11] = float(np.clip(raw_arr[24], 0.0, 1.0))
+        else:
+            se = se_in[:target_se]
         blocks.append(se)
+    if int(spatial_grid) > 0:
+        grid = build_spatial_grid(terrain_grid, ents, self_yaw=self_yaw, grid_size=int(spatial_grid))
+        blocks.append(grid.reshape(-1))
     return np.concatenate(blocks).astype(np.float32)
 
 

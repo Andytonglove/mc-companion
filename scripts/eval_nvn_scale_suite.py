@@ -47,6 +47,8 @@ def wait_ports(ports: list[int], timeout: float = 180.0) -> None:
 
 def load_policy(path: str) -> tuple[RecurrentEntityPointerPolicy, dict]:
     ck = torch.load(path, map_location="cpu")
+    sg = int(ck.get("spatial_grid", 0))
+    sc = int(ck.get("spatial_channels", 9)) if sg > 0 else 0
     model = RecurrentEntityPointerPolicy(
         hidden=int(ck.get("hidden", 128)),
         heads=4,
@@ -56,6 +58,8 @@ def load_policy(path: str) -> tuple[RecurrentEntityPointerPolicy, dict]:
         num_roles=int(ck.get("num_roles", 0)),
         self_equip_size=int(ck.get("self_equip_size", 0)),
         role_film=bool(ck.get("role_film", False)),
+        spatial_grid=sg,
+        spatial_channels=sc if sg > 0 else 9,
     ).eval()
     model.load_state_dict(ck.get("state_dict", ck), strict=False)
     return model, ck
@@ -76,19 +80,25 @@ def eval_scale_suite(
     b_behavior: str = "standard",
     a_gear: str = "default",
     b_gear: str = "default",
+    terrain_mode: str = "flat",
+    init_a_hp: int | None = None,
     out_path: Path,
 ) -> dict:
     if policy_path:
         shared, meta = load_policy(policy_path)
         ego = bool(meta.get("ego_centric", True))
-        use_self_equip = int(meta.get("self_equip_size", 0)) > 0
+        se_size = int(meta.get("self_equip_size", 0))
+        sg_size = int(meta.get("spatial_grid", 0))
+        use_self_equip = se_size > 0
         models = {f"A{i}": (shared, None) for i in range(1, a_size + 1)}
     else:
         assert a1_path and a2_path
         m1, meta1 = load_policy(a1_path)
         m2, meta2 = load_policy(a2_path)
         ego = bool(meta1.get("ego_centric", True) or meta2.get("ego_centric", True))
-        use_self_equip = int(meta1.get("self_equip_size", 0)) > 0 or int(meta2.get("self_equip_size", 0)) > 0
+        se_size = max(int(meta1.get("self_equip_size", 0)), int(meta2.get("self_equip_size", 0)))
+        sg_size = max(int(meta1.get("spatial_grid", 0)), int(meta2.get("spatial_grid", 0)))
+        use_self_equip = se_size > 0
         models = {}
         for i in range(1, a_size + 1):
             use_a2 = (i % 2 == 0)
@@ -102,12 +112,17 @@ def eval_scale_suite(
         sizes={"A": a_size, "B": max(1, b_players + len(b_mobs))},
         ego_centric=ego,
         self_equip=use_self_equip,
+        self_equip_size=se_size,
+        spatial_grid=sg_size,
     )
     w = l = d = 0
     rows = []
-    act_counts = {"total": 0, "back": 0, "strafe": 0, "shield": 0, "jump": 0, "sprint": 0}
+    act_counts = {"total": 0, "back": 0, "strafe": 0, "shield": 0, "jump": 0, "sprint": 0, "use": 0, "surrounded": 0}
     per_bot_stats = {
-        k: {"steps": 0, "shld": 0, "bck": 0, "strf": 0, "jmp": 0, "spr": 0, "r0_sum": 0.0, "dist_sum": 0.0, "dmg_taken": 0.0}
+        k: {
+            "steps": 0, "shld": 0, "bck": 0, "strf": 0, "jmp": 0, "spr": 0, "use": 0,
+            "surrounded": 0, "r0_sum": 0.0, "dist_sum": 0.0, "dmg_taken": 0.0,
+        }
         for k in a_keys
     }
     bot_gear: dict[str, str] = {}
@@ -119,6 +134,7 @@ def eval_scale_suite(
         eff_a_gear = "default"
     try:
         for ep in range(episodes):
+            ep_seed = seed + ep
             opts = {
                 "sizes": {"A": a_size, "B": int(b_players)},
                 "bMobs": list(b_mobs),
@@ -127,11 +143,13 @@ def eval_scale_suite(
                 "aGear": eff_a_gear,
                 "bGear": b_gear,
                 **({"botGear": bot_gear} if bot_gear else {}),
+                **({"terrainMode": terrain_mode, "terrainSeed": ep_seed} if terrain_mode != "flat" else {}),
+                **({"healths": {k: int(init_a_hp) for k in a_keys}} if init_a_hp is not None else {}),
                 "distance": 3.5 if not b_mobs else 4.0,
                 "randomSides": True,
                 "teamTermination": True,
             }
-            obs_map, info = env.reset(seed=seed + ep, options=opts)
+            obs_map, info = env.reset(seed=ep_seed, options=opts)
             hiddens = {k: models[k][0].zero_hidden(1) for k in a_keys}
             dealt_ep = 0.0
             taken_ep = 0.0
@@ -157,6 +175,7 @@ def eval_scale_suite(
                         if anp[4] == 1: act_counts["shield"] += 1
                         if anp[5] == 1: act_counts["jump"] += 1
                         if anp[6] == 1: act_counts["sprint"] += 1
+                        if anp[7] == 1: act_counts["use"] += 1
                         ps = per_bot_stats[k]
                         ps["steps"] += 1
                         if anp[4] == 1: ps["shld"] += 1
@@ -164,13 +183,18 @@ def eval_scale_suite(
                         if anp[2] != 0: ps["strf"] += 1
                         if anp[5] == 1: ps["jmp"] += 1
                         if anp[6] == 1: ps["spr"] += 1
+                        if anp[7] == 1: ps["use"] += 1
                         if m.last_role_probs is not None:
                             ps["r0_sum"] += float(m.last_role_probs.reshape(-1)[0])
-                        # Nearest living enemy distance from obs slot[8]*16
+                        # Nearest living enemy distance from obs slot[8]*16 & surrounded check (>=2 enemies within 3.5 blocks)
                         o_slots = np.asarray(obs_map[k][7:7 + 7 * 23], dtype=np.float32).reshape(7, 23)
                         em = (o_slots[:, 0] > 0.5) & (o_slots[:, 2] < 0.5)
                         if np.any(em):
-                            ps["dist_sum"] += float(o_slots[em, 8].min()) * 16.0
+                            enemy_dists = o_slots[em, 8] * 16.0
+                            ps["dist_sum"] += float(enemy_dists.min())
+                            if int(np.sum(enemy_dists <= 3.5)) >= 2:
+                                act_counts["surrounded"] += 1
+                                ps["surrounded"] += 1
                 obs_map, _, term, trunc, info = env.step(act_map)
                 dmg_map = info.get("damageByBot") or {}
                 for k in a_keys:
@@ -204,12 +228,14 @@ def eval_scale_suite(
         "avg_steps": round(sum(r["steps"] for r in rows) / max(len(rows), 1), 1),
         "avg_damage_dealt": round(sum(r["damage_dealt"] for r in rows) / max(len(rows), 1), 2),
         "avg_damage_taken": round(sum(r["damage_taken"] for r in rows) / max(len(rows), 1), 2),
+        "surrounded_rate": round(act_counts["surrounded"] / tot_a, 3),
         "tactics": {
             "back": round(act_counts["back"] / tot_a, 3),
             "strafe": round(act_counts["strafe"] / tot_a, 3),
             "shield": round(act_counts["shield"] / tot_a, 3),
             "jump": round(act_counts["jump"] / tot_a, 3),
             "sprint": round(act_counts["sprint"] / tot_a, 3),
+            "use": round(act_counts["use"] / tot_a, 3),
         },
         "per_bot": {
             k: {
@@ -218,6 +244,7 @@ def eval_scale_suite(
                 "shld": round(ps["shld"] / max(ps["steps"], 1), 3),
                 "bck": round(ps["bck"] / max(ps["steps"], 1), 3),
                 "strf": round(ps["strf"] / max(ps["steps"], 1), 3),
+                "surrounded": round(ps["surrounded"] / max(ps["steps"], 1), 3),
                 "avg_dist": round(ps["dist_sum"] / max(ps["steps"], 1), 2),
                 "avg_taken": round(ps["dmg_taken"] / max(episodes, 1), 2),
             }
@@ -237,7 +264,11 @@ def main() -> int:
     p.add_argument("--a1", default="")
     p.add_argument("--a2", default="")
     p.add_argument("--episodes", type=int, default=50)
-    p.add_argument("--preset", choices=("scale", "asymmetric", "gear", "role"), default="scale")
+    p.add_argument(
+        "--preset", "--suite", dest="preset",
+        choices=("scale", "asymmetric", "gear", "role", "solo_pack", "terrain_sustain"),
+        default="scale",
+    )
     p.add_argument("--skip-existing", action="store_true", help="Reuse existing per-suite JSON files if already present")
     p.add_argument("--ports", default="8930,8931,8932,8933")
     p.add_argument("--out-dir", required=True)
@@ -249,7 +280,32 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     print("SCALE EVAL CLUSTER READY", ports, flush=True)
 
-    if a.preset == "role":
+    if a.preset == "terrain_sustain":
+        # Fixed 1800000+ seed range: micro wilderness terrain, cave corridors, and low-HP food sustain.
+        # Extended tuple: (name, a_sz, b_players, b_mobs, b_beh, a_gear, b_gear, seed, terrain_mode, init_a_hp)
+        suites = [
+            ("micro_1v2_sword_z_sk", 1, 0, ["zombie", "skeleton"], "standard", "sword", "default", 1800000, "micro", None),
+            ("micro_1v3_sword_pack", 1, 0, ["zombie", "zombie", "skeleton"], "standard", "sword", "default", 1801000, "micro", None),
+            ("micro_1v3_stone_pack", 1, 0, ["zombie", "spider", "skeleton"], "standard", "stone_noshield", "default", 1802000, "micro", None),
+            ("micro_1v2_wood_z2", 1, 0, ["zombie", "zombie"], "standard", "none", "default", 1803000, "micro", None),
+            ("cave_1v2_stone_z_sk", 1, 0, ["zombie", "skeleton"], "standard", "stone_noshield", "default", 1804000, "cave", None),
+            ("cave_1v3_sword_pack", 1, 0, ["zombie", "zombie", "skeleton"], "standard", "sword", "default", 1805000, "cave", None),
+            ("micro_1v3_stone_food_lowhp", 1, 0, ["zombie", "zombie", "skeleton"], "standard", "stone_food", "default", 1806000, "micro", 12),
+            ("micro_1v3_sword_food_lowhp", 1, 0, ["zombie", "zombie", "skeleton"], "standard", "sword_food", "default", 1807000, "micro", 10),
+        ]
+    elif a.preset == "solo_pack":
+        # Fixed 1700000+ seed range (distinct from role=1600000+, gear=1500000+, asymmetric=1400000+, scale=1300000+)
+        suites = [
+            ("1v2_sword_noshield_z_sk", 1, 0, ["zombie", "skeleton"], "standard", "sword", "default", 1700000),
+            ("1v3_sword_noshield_pack", 1, 0, ["zombie", "zombie", "skeleton"], "standard", "sword", "default", 1701000),
+            ("1v2_stone_noshield_z2", 1, 0, ["zombie", "zombie"], "standard", "stone_noshield", "default", 1702000),
+            ("1v3_stone_noshield_pack", 1, 0, ["zombie", "spider", "skeleton"], "standard", "stone_noshield", "default", 1703000),
+            ("1v2_wood_noshield_z2", 1, 0, ["zombie", "zombie"], "standard", "none", "default", 1704000),
+            ("1v2_stone_creeper_zombie", 1, 0, ["creeper", "zombie"], "standard", "stone_noshield", "default", 1705000),
+            ("1v4_sword_noshield_horde", 1, 0, ["zombie", "zombie", "zombie", "spider"], "standard", "sword", "default", 1706000),
+            ("1v2_bare_noshield_z2", 1, 0, ["zombie", "zombie"], "standard", "bare", "default", 1707000),
+        ]
+    elif a.preset == "role":
         suites = [
             ("role_A1tank_A2dps_vs_2sword_pvp", 2, 2, [], "standard", "tank+glass_dps", "sword", 1608000),
             ("role_A1dps_A2tank_vs_2sword_pvp_SWAP", 2, 2, [], "standard", "glass_dps+tank", "sword", 1609000),
@@ -313,17 +369,22 @@ def main() -> int:
     for start in range(0, len(pending), len(ports)):
         wave = pending[start:start + len(ports)]
         with ThreadPoolExecutor(max_workers=len(wave)) as ex:
-            futs = [
-                ex.submit(
-                    eval_scale_suite,
-                    name=name, port=ports[i], a_size=asz, b_players=bp, b_mobs=bm,
-                    episodes=a.episodes, seed=sd,
-                    policy_path=a.policy or None, a1_path=a.a1 or None, a2_path=a.a2 or None,
-                    b_behavior=beh, a_gear=ag, b_gear=bg,
-                    out_path=out_dir / f"{name}-{a.episodes}.json",
+            futs = []
+            for i, item in enumerate(wave):
+                name, asz, bp, bm, beh, ag, bg, sd = item[:8]
+                tmode = item[8] if len(item) > 8 else "flat"
+                ihp = item[9] if len(item) > 9 else None
+                futs.append(
+                    ex.submit(
+                        eval_scale_suite,
+                        name=name, port=ports[i], a_size=asz, b_players=bp, b_mobs=bm,
+                        episodes=a.episodes, seed=sd,
+                        policy_path=a.policy or None, a1_path=a.a1 or None, a2_path=a.a2 or None,
+                        b_behavior=beh, a_gear=ag, b_gear=bg,
+                        terrain_mode=tmode, init_a_hp=ihp,
+                        out_path=out_dir / f"{name}-{a.episodes}.json",
+                    )
                 )
-                for i, (name, asz, bp, bm, beh, ag, bg, sd) in enumerate(wave)
-            ]
             for f in futs:
                 r = f.result()
                 summary.append({k: v for k, v in r.items() if k != "rows"})

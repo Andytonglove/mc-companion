@@ -88,6 +88,7 @@ def symmetric_agent_rewards(
     timeout: bool = False,
     draw_penalty: float = 0.0,
     alpha: float = 0.5,
+    taken_coef: float = 0.6,
 ) -> list[float]:
     """Symmetric, non-leaking per-agent reward mixing team and individual credit.
 
@@ -100,9 +101,10 @@ def symmetric_agent_rewards(
     if timeout and not won and not lost:
         shaped_team -= float(draw_penalty)
     w = float(np.clip(alpha, 0.0, 1.0))
+    tc = float(taken_coef)
     out: list[float] = []
     for agent in agents:
-        indiv = float(dealt_map.get(agent, 0.0)) - 0.6 * float(taken_map.get(agent, 0.0))
+        indiv = float(dealt_map.get(agent, 0.0)) - tc * float(taken_map.get(agent, 0.0))
         out.append((1.0 - w) * shaped_team + w * indiv)
     return out
 

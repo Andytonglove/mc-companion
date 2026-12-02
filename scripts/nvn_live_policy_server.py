@@ -24,6 +24,8 @@ from mc_rl.nvn_target_env import build_nvn_obs
 
 def load_policy(path: str) -> tuple[RecurrentEntityPointerPolicy, dict]:
     ck = torch.load(path, map_location="cpu")
+    sg = int(ck.get("spatial_grid", 0))
+    sc = int(ck.get("spatial_channels", 9)) if sg > 0 else 0
     model = RecurrentEntityPointerPolicy(
         hidden=int(ck.get("hidden", 128)),
         heads=4,
@@ -33,6 +35,8 @@ def load_policy(path: str) -> tuple[RecurrentEntityPointerPolicy, dict]:
         num_roles=int(ck.get("num_roles", 0)),
         self_equip_size=int(ck.get("self_equip_size", 0)),
         role_film=bool(ck.get("role_film", False)),
+        spatial_grid=sg,
+        spatial_channels=sc if sg > 0 else 9,
     ).eval()
     model.load_state_dict(ck.get("state_dict", ck), strict=False)
     return model, ck
@@ -49,7 +53,7 @@ def nearest_living_enemy_dist(entities: list[dict]) -> float | None:
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--policy", default=str(ROOT / "rl/runs/nvn-ego/phase3-shared-20k/policy.pt"))
+    p.add_argument("--policy", default=str(ROOT / "artifacts/nvn-solo-kite-v2/policy.pt"))
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8940)
     p.add_argument("--deterministic", action="store_true", default=True)
@@ -59,7 +63,9 @@ def main() -> int:
     model, meta = load_policy(args.policy)
     obs_v2 = bool(meta.get("obs_v2", True))
     ego_centric = bool(meta.get("ego_centric", True))
-    use_self_equip = int(meta.get("self_equip_size", 0)) > 0
+    self_equip_size = int(meta.get("self_equip_size", 0))
+    spatial_grid = int(meta.get("spatial_grid", 0))
+    use_self_equip = self_equip_size > 0
     hiddens: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -68,7 +74,8 @@ def main() -> int:
     srv.listen(4)
     print(
         f"LIVE POLICY READY {args.host}:{args.port} "
-        f"policy={args.policy} obs_v2={obs_v2} ego={ego_centric} num_roles={model.num_roles}",
+        f"policy={args.policy} obs_v2={obs_v2} ego={ego_centric} num_roles={model.num_roles} "
+        f"self_equip={self_equip_size} spatial_grid={spatial_grid}",
         flush=True,
     )
 
@@ -112,6 +119,9 @@ def main() -> int:
                                         raw, ents, self_yaw=yaw,
                                         obs_v2=obs_v2, ego_centric=ego_centric,
                                         self_equip=se,
+                                        self_equip_size=self_equip_size if use_self_equip else None,
+                                        terrain_grid=payload.get("terrainGrid") if spatial_grid > 0 else None,
+                                        spatial_grid=spatial_grid,
                                     )
                                     h_in = hiddens.get(key)
                                     if h_in is None:

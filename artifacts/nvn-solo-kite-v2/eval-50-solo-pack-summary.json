@@ -1,0 +1,350 @@
+[
+  {
+    "name": "1v2_sword_noshield_z_sk",
+    "a_size": 1,
+    "learners": 1,
+    "b_players": 0,
+    "b_mobs": [
+      "zombie",
+      "skeleton"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "sword",
+    "b_gear": "default",
+    "episodes": 50,
+    "wins": 39,
+    "losses": 11,
+    "draws": 0,
+    "win_rate": 0.78,
+    "avg_steps": 72.7,
+    "avg_damage_dealt": 38.36,
+    "avg_damage_taken": 6.94,
+    "surrounded_rate": 0.048,
+    "tactics": {
+      "back": 0.265,
+      "strafe": 0.947,
+      "shield": 0.0,
+      "jump": 0.973,
+      "sprint": 0.988,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "sword",
+        "r0": 0.659,
+        "shld": 0.0,
+        "bck": 0.265,
+        "strf": 0.947,
+        "surrounded": 0.048,
+        "avg_dist": 4.02,
+        "avg_taken": 6.94
+      }
+    },
+    "seed_start": 1700000
+  },
+  {
+    "name": "1v3_sword_noshield_pack",
+    "a_size": 1,
+    "learners": 1,
+    "b_players": 0,
+    "b_mobs": [
+      "zombie",
+      "zombie",
+      "skeleton"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "sword",
+    "b_gear": "default",
+    "episodes": 50,
+    "wins": 31,
+    "losses": 19,
+    "draws": 0,
+    "win_rate": 0.62,
+    "avg_steps": 109.7,
+    "avg_damage_dealt": 55.77,
+    "avg_damage_taken": 11.26,
+    "surrounded_rate": 0.105,
+    "tactics": {
+      "back": 0.37,
+      "strafe": 0.936,
+      "shield": 0.0,
+      "jump": 0.959,
+      "sprint": 0.975,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "sword",
+        "r0": 0.557,
+        "shld": 0.0,
+        "bck": 0.37,
+        "strf": 0.936,
+        "surrounded": 0.105,
+        "avg_dist": 3.97,
+        "avg_taken": 11.26
+      }
+    },
+    "seed_start": 1701000
+  },
+  {
+    "name": "1v2_stone_noshield_z2",
+    "a_size": 1,
+    "learners": 1,
+    "b_players": 0,
+    "b_mobs": [
+      "zombie",
+      "zombie"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "stone_noshield",
+    "b_gear": "default",
+    "episodes": 50,
+    "wins": 50,
+    "losses": 0,
+    "draws": 0,
+    "win_rate": 1.0,
+    "avg_steps": 66.7,
+    "avg_damage_dealt": 40.0,
+    "avg_damage_taken": 1.56,
+    "surrounded_rate": 0.15,
+    "tactics": {
+      "back": 0.54,
+      "strafe": 0.862,
+      "shield": 0.0,
+      "jump": 0.93,
+      "sprint": 0.968,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "stone_noshield",
+        "r0": 0.382,
+        "shld": 0.0,
+        "bck": 0.54,
+        "strf": 0.862,
+        "surrounded": 0.15,
+        "avg_dist": 3.45,
+        "avg_taken": 1.56
+      }
+    },
+    "seed_start": 1702000
+  },
+  {
+    "name": "1v3_stone_noshield_pack",
+    "a_size": 1,
+    "learners": 1,
+    "b_players": 0,
+    "b_mobs": [
+      "zombie",
+      "spider",
+      "skeleton"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "stone_noshield",
+    "b_gear": "default",
+    "episodes": 50,
+    "wins": 29,
+    "losses": 21,
+    "draws": 0,
+    "win_rate": 0.58,
+    "avg_steps": 113.2,
+    "avg_damage_dealt": 50.74,
+    "avg_damage_taken": 11.64,
+    "surrounded_rate": 0.1,
+    "tactics": {
+      "back": 0.354,
+      "strafe": 0.924,
+      "shield": 0.0,
+      "jump": 0.956,
+      "sprint": 0.983,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "stone_noshield",
+        "r0": 0.577,
+        "shld": 0.0,
+        "bck": 0.354,
+        "strf": 0.924,
+        "surrounded": 0.1,
+        "avg_dist": 3.88,
+        "avg_taken": 11.64
+      }
+    },
+    "seed_start": 1703000
+  },
+  {
+    "name": "1v2_wood_noshield_z2",
+    "a_size": 1,
+    "learners": 1,
+    "b_players": 0,
+    "b_mobs": [
+      "zombie",
+      "zombie"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "none",
+    "b_gear": "default",
+    "episodes": 50,
+    "wins": 50,
+    "losses": 0,
+    "draws": 0,
+    "win_rate": 1.0,
+    "avg_steps": 80.8,
+    "avg_damage_dealt": 40.0,
+    "avg_damage_taken": 2.22,
+    "surrounded_rate": 0.147,
+    "tactics": {
+      "back": 0.536,
+      "strafe": 0.873,
+      "shield": 0.0,
+      "jump": 0.93,
+      "sprint": 0.966,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "none",
+        "r0": 0.378,
+        "shld": 0.0,
+        "bck": 0.536,
+        "strf": 0.873,
+        "surrounded": 0.147,
+        "avg_dist": 3.41,
+        "avg_taken": 2.22
+      }
+    },
+    "seed_start": 1704000
+  },
+  {
+    "name": "1v2_stone_creeper_zombie",
+    "a_size": 1,
+    "learners": 1,
+    "b_players": 0,
+    "b_mobs": [
+      "creeper",
+      "zombie"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "stone_noshield",
+    "b_gear": "default",
+    "episodes": 50,
+    "wins": 47,
+    "losses": 3,
+    "draws": 0,
+    "win_rate": 0.94,
+    "avg_steps": 21.6,
+    "avg_damage_dealt": 39.51,
+    "avg_damage_taken": 8.06,
+    "surrounded_rate": 0.192,
+    "tactics": {
+      "back": 0.416,
+      "strafe": 0.913,
+      "shield": 0.0,
+      "jump": 0.975,
+      "sprint": 0.994,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "stone_noshield",
+        "r0": 0.544,
+        "shld": 0.0,
+        "bck": 0.416,
+        "strf": 0.913,
+        "surrounded": 0.192,
+        "avg_dist": 3.98,
+        "avg_taken": 8.06
+      }
+    },
+    "seed_start": 1705000
+  },
+  {
+    "name": "1v4_sword_noshield_horde",
+    "a_size": 1,
+    "learners": 1,
+    "b_players": 0,
+    "b_mobs": [
+      "zombie",
+      "zombie",
+      "zombie",
+      "spider"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "sword",
+    "b_gear": "default",
+    "episodes": 50,
+    "wins": 46,
+    "losses": 4,
+    "draws": 0,
+    "win_rate": 0.92,
+    "avg_steps": 113.9,
+    "avg_damage_dealt": 74.19,
+    "avg_damage_taken": 6.3,
+    "surrounded_rate": 0.273,
+    "tactics": {
+      "back": 0.62,
+      "strafe": 0.837,
+      "shield": 0.0,
+      "jump": 0.896,
+      "sprint": 0.935,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "sword",
+        "r0": 0.298,
+        "shld": 0.0,
+        "bck": 0.62,
+        "strf": 0.837,
+        "surrounded": 0.273,
+        "avg_dist": 3.22,
+        "avg_taken": 6.3
+      }
+    },
+    "seed_start": 1706000
+  },
+  {
+    "name": "1v2_bare_noshield_z2",
+    "a_size": 1,
+    "learners": 1,
+    "b_players": 0,
+    "b_mobs": [
+      "zombie",
+      "zombie"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "bare",
+    "b_gear": "default",
+    "episodes": 50,
+    "wins": 0,
+    "losses": 2,
+    "draws": 48,
+    "win_rate": 0.0,
+    "avg_steps": 240.0,
+    "avg_damage_dealt": 29.82,
+    "avg_damage_taken": 4.46,
+    "surrounded_rate": 0.158,
+    "tactics": {
+      "back": 0.594,
+      "strafe": 0.904,
+      "shield": 0.0,
+      "jump": 0.951,
+      "sprint": 0.982,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "bare",
+        "r0": 0.317,
+        "shld": 0.0,
+        "bck": 0.594,
+        "strf": 0.904,
+        "surrounded": 0.158,
+        "avg_dist": 3.3,
+        "avg_taken": 4.46
+      }
+    },
+    "seed_start": 1707000
+  }
+]

@@ -2,11 +2,11 @@
 /**
  * Start the Phase 4 live NvN policy inference server for `executor/`.
  *
- * Defaults to the frozen 721-d equipment-aware single-weight checkpoint
- * `artifacts/nvn-equip-kite-v1/policy.pt` on `127.0.0.1:8940`.
+ * Defaults to the frozen 1818-d 2.5D terrain-aware & food-sustain single-weight checkpoint
+ * `artifacts/nvn-solo-kite-v2/policy.pt` on `127.0.0.1:8940`.
  *
  * Env overrides:
- *   MC_NVN_POLICY_PATH  - path to .pt checkpoint (Equip-Kite-v1 or Shared-Role-v1)
+ *   MC_NVN_POLICY_PATH  - path to .pt checkpoint (Solo-Kite-v2, Equip-Kite-v1, or Shared-Role-v1)
  *   MC_NVN_POLICY_HOST  - bind host (default 127.0.0.1)
  *   MC_NVN_POLICY_PORT  - bind port (default 8940)
  */
@@ -19,7 +19,7 @@ const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const venvPython = resolve(ROOT, 'rl/.venv/bin/python');
 const pythonBin = existsSync(venvPython) ? venvPython : 'python3';
 const script = resolve(ROOT, 'scripts/nvn_live_policy_server.py');
-const policyPath = resolve(ROOT, process.env.MC_NVN_POLICY_PATH ?? 'artifacts/nvn-equip-kite-v1/policy.pt');
+const policyPath = resolve(ROOT, process.env.MC_NVN_POLICY_PATH ?? 'artifacts/nvn-solo-kite-v2/policy.pt');
 const host = process.env.MC_NVN_POLICY_HOST ?? '127.0.0.1';
 const port = process.env.MC_NVN_POLICY_PORT ?? '8940';
 

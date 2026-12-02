@@ -278,3 +278,12 @@ test('stop() removes the timer and event subscriptions', () => {
   ctx.harness.emit('entityHurt', (ctx.harness.bot as any).players.Owner.entity, null);
   assert.equal(ctx.scheduler.submissions.length, 0);
 });
+
+test('selfDefense recognizes flying hostile mobs such as phantom (type=mob in 1.21.6)', () => {
+  const harness = createFakeBot({ position: { x: 0, y: 64, z: 0 } });
+  harness.spawnEntity({ name: 'phantom', type: 'mob', position: { x: 1, y: 66, z: 0 } });
+  const ctx = setup(harness);
+  ctx.engine.evaluate();
+  assert.equal(submissionsFor(ctx.scheduler, 'reflex_self_defense').length, 1);
+  ctx.engine.stop();
+});

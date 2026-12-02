@@ -407,8 +407,32 @@ export function scriptedCooldownTicks(behavior = 'standard', defaultTicks = 20) 
  * Arena spawn spots: team A on the -x side, team B on the +x side, spread
  * evenly on z around the arena centre.
  */
-export function spawnSpots(roster, { distance = 3.5, arenaX = 0, zSpacing = 1.5, aSign = -1 } = {}) {
+export function spawnSpots(roster, {
+  distance = 3.5,
+  arenaX = 0,
+  zSpacing = 1.5,
+  aSign = -1,
+  flankSpawn = false,
+} = {}) {
   const spots = {};
+  if (flankSpawn && roster.A.length === 1 && roster.B.length >= 2) {
+    // Semi-flanked / surrounded wilderness ambush: learner near center, enemies fanned across 150-240 deg.
+    spots[roster.A[0]] = { team: 'A', x: arenaX, z: 0 };
+    const radius = Math.max(2.6, Math.min(8.0, Number(distance) || 4.0));
+    const nB = roster.B.length;
+    const baseAngle = aSign > 0 ? Math.PI : 0;
+    const arcSpan = nB === 2 ? Math.PI * 0.85 : Math.PI * 1.25;
+    roster.B.forEach((id, index) => {
+      const frac = nB === 1 ? 0 : (index / (nB - 1)) - 0.5;
+      const angle = baseAngle + frac * arcSpan;
+      spots[id] = {
+        team: 'B',
+        x: arenaX + Math.round(Math.cos(angle) * radius * 100) / 100,
+        z: Math.round(Math.sin(angle) * radius * 100) / 100,
+      };
+    });
+    return spots;
+  }
   for (const team of ['A', 'B']) {
     const ids = roster[team];
     const sign = team === 'A' ? aSign : -aSign;

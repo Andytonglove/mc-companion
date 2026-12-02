@@ -81,8 +81,16 @@ export function checkAttack({
   if (tick - lastAttackTick < ATTACK_COOLDOWN_TICKS) {
     return { ok: false, reason: 'cooldown', yawError, pitchError, distance };
   }
-  if (weaponName && weaponName !== 'iron_sword') {
-    return { ok: false, reason: 'no_weapon', yawError, pitchError, distance };
+  if (weaponName) {
+    const bare = String(weaponName).replace(/^minecraft:/, '').toLowerCase();
+    const isMeleeWeapon =
+      bare.endsWith('_sword') ||
+      bare.endsWith('_axe') ||
+      bare === 'trident' ||
+      bare === 'mace';
+    if (!isMeleeWeapon) {
+      return { ok: false, reason: 'no_weapon', yawError, pitchError, distance };
+    }
   }
   return { ok: true, yawError, pitchError, distance };
 }

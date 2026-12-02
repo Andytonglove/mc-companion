@@ -104,6 +104,9 @@ const lastTarget = {};
 const attackIssued = Object.fromEntries(ALL_BOTS.map((key) => [key, false]));
 const attackTarget = Object.fromEntries(ALL_BOTS.map((key) => [key, null]));
 const shieldRaised = Object.fromEntries(ALL_BOTS.map((key) => [key, false]));
+const eatingFood = Object.fromEntries(ALL_BOTS.map((key) => [key, false]));
+const eatingStartStep = Object.fromEntries(ALL_BOTS.map((key) => [key, -1]));
+const eatingStartFood = Object.fromEntries(ALL_BOTS.map((key) => [key, 20]));
 const recentDamage = Object.fromEntries(ALL_BOTS.map((key) => [key, 0]));
 const mobState = {};
 
@@ -112,6 +115,8 @@ let activeKeys = rosterBots(roster);
 let activePlayerKeys = playerIdsOf(roster);
 let activeMobKeys = mobIdsOf(roster);
 let hadMobsPrev = false;
+let hadTerrainPrev = false;
+let naturalRegenEnabled = false;
 let learner = roster.learner;
 let recentDealtByTeam = { A: 0, B: 0 };
 let arenaReady = false;
@@ -564,6 +569,118 @@ function equipmentOf(key) {
   };
 }
 
+const EDIBLE_FOOD_SET = new Set([
+  'cooked_beef', 'cooked_porkchop', 'cooked_mutton', 'cooked_chicken',
+  'cooked_salmon', 'cooked_cod', 'cooked_rabbit', 'bread', 'baked_potato',
+  'golden_apple', 'enchanted_golden_apple', 'golden_carrot', 'apple',
+  'carrot', 'melon_slice', 'sweet_berries', 'pumpkin_pie', 'cookie',
+  'mushroom_stew', 'rabbit_stew', 'beetroot_soup', 'beef', 'porkchop',
+  'mutton', 'chicken', 'rabbit',
+]);
+
+function stripNamespace(name) {
+  const s = String(name ?? '').trim().toLowerCase();
+  return s.startsWith('minecraft:') ? s.slice('minecraft:'.length) : s;
+}
+
+function hasEdibleFood(bot) {
+  if (!bot) return false;
+  const slots = bot.inventory?.slots ?? [];
+  for (const item of slots) {
+    if (item && EDIBLE_FOOD_SET.has(stripNamespace(item.name))) return true;
+  }
+  return false;
+}
+
+const HAZARD_BLOCK_SET = new Set([
+  'lava', 'flowing_lava', 'fire', 'soul_fire', 'magma_block',
+  'cactus', 'sweet_berry_bush', 'water', 'flowing_water', 'campfire', 'soul_campfire',
+]);
+
+function blockNameAt(bot, x, y, z) {
+  try {
+    const pos = makeVec({ x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) }, 0);
+    if (!pos) return '';
+    const b = bot.blockAt(pos);
+    return stripNamespace(b?.name ?? '');
+  } catch {
+    return '';
+  }
+}
+
+function solidAtXYZ(bot, x, y, z) {
+  try {
+    const pos = makeVec({ x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) }, 0);
+    if (!pos) return false;
+    const block = bot.blockAt(pos);
+    return Boolean(block && block.name !== 'air' && block.boundingBox === 'block');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 2.5D ego-centric height-slice grid: 5 channels x G x G (default 5 x 11 x 11 = 605).
+ * Row 0 = +R ahead, Row G-1 = -R behind; Col 0 = -R left, Col G-1 = +R right.
+ * Channels: [floor_solid(y-1), feet_solid(y), head_solid(y+1), ceil_solid(y+2), hazard].
+ */
+function terrainGridFor(key, gridSize = 11) {
+  const g = gridSize;
+  const half = Math.floor(g / 2);
+  const plane = g * g;
+  const out = new Array(5 * plane).fill(0);
+  const bot = bots[key];
+  const self = bot?.entity;
+  if (!bot || !self) {
+    out.fill(1, 0, plane);
+    return out;
+  }
+  const cachedSelfPos = posCache.get(key)?.pos ?? null;
+  const selfPos = cachedSelfPos ?? self.position;
+  const yaw = self.yaw ?? 0;
+  const fwdX = -Math.sin(yaw);
+  const fwdZ = -Math.cos(yaw);
+  const rightX = -fwdZ;
+  const rightZ = fwdX;
+  const baseY = Math.floor((selfPos.y ?? SPAWN_Y) + 0.05);
+
+  for (let r = 0; r < g; r += 1) {
+    const df = half - r;
+    for (let c = 0; c < g; c += 1) {
+      const dr = c - half;
+      const wx = selfPos.x + df * fwdX + dr * rightX;
+      const wz = selfPos.z + df * fwdZ + dr * rightZ;
+      const idx = r * g + c;
+      const floorSolid = solidAtXYZ(bot, wx, baseY - 1, wz) ? 1 : 0;
+      const feetSolid = solidAtXYZ(bot, wx, baseY, wz) ? 1 : 0;
+      const headSolid = solidAtXYZ(bot, wx, baseY + 1, wz) ? 1 : 0;
+      const ceilSolid = solidAtXYZ(bot, wx, baseY + 2, wz) ? 1 : 0;
+      const feetName = blockNameAt(bot, wx, baseY, wz);
+      const floorName = blockNameAt(bot, wx, baseY - 1, wz);
+      const deepDrop = !floorSolid && !solidAtXYZ(bot, wx, baseY - 2, wz) && !solidAtXYZ(bot, wx, baseY - 3, wz);
+      const hazard = (HAZARD_BLOCK_SET.has(feetName) || HAZARD_BLOCK_SET.has(floorName) || deepDrop) ? 1 : 0;
+      out[idx] = floorSolid;
+      out[plane + idx] = feetSolid;
+      out[2 * plane + idx] = headSolid;
+      out[3 * plane + idx] = ceilSolid;
+      out[4 * plane + idx] = hazard;
+    }
+  }
+  return out;
+}
+
+function obstacleProbesFor(bot, selfPos, yaw) {
+  if (!bot || !selfPos || typeof selfPos.offset !== 'function') return [0, 0, 0, 0];
+  const forward = { x: -Math.sin(yaw), z: -Math.cos(yaw) };
+  const right = { x: -forward.z, z: forward.x };
+  return [
+    solidAt(bot, selfPos.offset(forward.x * 0.8, 0, forward.z * 0.8)) ? 1 : 0,
+    solidAt(bot, selfPos.offset(-right.x * 0.8, 0, -right.z * 0.8)) ? 1 : 0,
+    solidAt(bot, selfPos.offset(right.x * 0.8, 0, right.z * 0.8)) ? 1 : 0,
+    solidAt(bot, selfPos.offset(-forward.x * 0.8, 0, -forward.z * 0.8)) ? 1 : 0,
+  ];
+}
+
 function emptyEquipment() {
   return { weaponTier: 0, armorTier: 0, shield: 0, bow: 0, potion: 0 };
 }
@@ -732,7 +849,8 @@ function obsFor(key, targetName) {
   result[27] = Math.min(1, (Date.now() - lastSwingAt[key]) / 1000);
   result[33] = self.onGround ? 1 : 0;
   result[34] = bot.controlState?.sprint ? 1 : 0;
-  result[35] = String(bot.heldItem?.name ?? '').includes('sword') ? 1 : 0;
+  const heldBare = stripNamespace(bot.heldItem?.name ?? '');
+  result[35] = (heldBare.includes('sword') || heldBare.endsWith('_axe')) ? 1 : 0;
   result[36] = (bot.usingHeldItem && String(bot.inventory?.slots?.[45]?.name ?? '').includes('shield')) ? 1 : 0;
   result[37] = clamp((equipmentOf(key).armorTier ?? 0) / 5, 0, 1);
   const targetPos = targetName ? (posCache.get(targetName)?.pos ?? bots[targetName]?.entity?.position ?? null) : null;
@@ -769,9 +887,112 @@ function obsFor(key, targetName) {
   return result;
 }
 
+function seededRng(seed) {
+  let a = (Number(seed) >>> 0) || 1;
+  return () => {
+    a |= 0;
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+async function clearArenaTerrain() {
+  const x0 = ARENA_X;
+  await rcon(`fill ${x0 - 11} 79 -11 ${x0 + 11} 79 11 minecraft:stone`);
+  await rcon(`fill ${x0 - 11} 80 -11 ${x0 + 11} 84 11 minecraft:air`);
+}
+
+function isNearAnySpot(wx, wz, spots, minDist = 2.0) {
+  for (const spot of Object.values(spots ?? {})) {
+    if (!spot) continue;
+    if (Math.hypot(wx - spot.x, wz - spot.z) < minDist) return true;
+  }
+  return false;
+}
+
+async function applyArenaTerrain(mode, spots, seed) {
+  const x0 = ARENA_X;
+  const rand = seededRng(seed ?? (Date.now() & 0xffffffff));
+  const ri = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+
+  if (mode === 'micro') {
+    // 2-3 two-block cover pillars (cobblestone y=80..81) for skeleton LOS cover & eating behind cover
+    const nPillars = ri(2, 3);
+    for (let i = 0; i < nPillars; i += 1) {
+      for (let tries = 0; tries < 10; tries += 1) {
+        const px = x0 + ri(-7, 7);
+        const pz = ri(-7, 7);
+        if (isNearAnySpot(px + 0.5, pz + 0.5, spots, 2.2)) continue;
+        await rcon(`fill ${px} 80 ${pz} ${px} 81 ${pz} minecraft:cobblestone`);
+        break;
+      }
+    }
+    // 1-2 one-block jumpable dirt mounds (1x2 or 2x1 at y=80)
+    const nMounds = ri(1, 2);
+    for (let i = 0; i < nMounds; i += 1) {
+      for (let tries = 0; tries < 10; tries += 1) {
+        const mx = x0 + ri(-7, 6);
+        const mz = ri(-7, 6);
+        const horiz = rand() < 0.5;
+        const x2 = horiz ? mx + 1 : mx;
+        const z2 = horiz ? mz : mz + 1;
+        if (isNearAnySpot(mx + 0.5, mz + 0.5, spots, 2.2) || isNearAnySpot(x2 + 0.5, z2 + 0.5, spots, 2.2)) continue;
+        await rcon(`fill ${mx} 80 ${mz} ${x2} 80 ${z2} minecraft:dirt`);
+        break;
+      }
+    }
+    // 1 shallow 1-block pit (y=79 air over solid y=78 subfloor)
+    for (let tries = 0; tries < 10; tries += 1) {
+      const px = x0 + ri(-7, 6);
+      const pz = ri(-7, 6);
+      if (isNearAnySpot(px + 0.5, pz + 0.5, spots, 2.4) || isNearAnySpot(px + 1.5, pz + 0.5, spots, 2.4)) continue;
+      await rcon(`fill ${px} 79 ${pz} ${px + 1} 79 ${pz} minecraft:air`);
+      break;
+    }
+    return;
+  }
+
+  if (mode === 'cave') {
+    // Low 2-block-high cave ceiling (y=82 deepslate) across central band -> activates ceil_solid
+    const zBand = ri(3, 5);
+    await rcon(`fill ${x0 - 8} 82 ${-zBand} ${x0 + 8} 82 ${zBand} minecraft:deepslate`);
+    // 2 short cave corner/corridor walls (length 3, height 2) leaving >= 3-block passable aisles
+    for (let w = 0; w < 2; w += 1) {
+      for (let tries = 0; tries < 12; tries += 1) {
+        const wx = x0 + ri(-6, 5);
+        const wz = (w === 0 ? -1 : 1) * ri(2, 5);
+        const alongX = rand() < 0.5;
+        const x1 = wx;
+        const x2 = alongX ? wx + 2 : wx;
+        const z1 = wz;
+        const z2 = alongX ? wz : wz + 2;
+        if (
+          isNearAnySpot(x1 + 0.5, z1 + 0.5, spots, 2.3)
+          || isNearAnySpot((x1 + x2) / 2 + 0.5, (z1 + z2) / 2 + 0.5, spots, 2.3)
+          || isNearAnySpot(x2 + 0.5, z2 + 0.5, spots, 2.3)
+        ) continue;
+        await rcon(`fill ${x1} 80 ${z1} ${x2} 81 ${z2} minecraft:cobbled_deepslate`);
+        break;
+      }
+    }
+    // 1 controlled hazard patch (magma_block or water at y=79) -> activates hazard channel safely
+    const hazardBlock = rand() < 0.5 ? 'minecraft:magma_block' : 'minecraft:water';
+    for (let tries = 0; tries < 12; tries += 1) {
+      const hx = x0 + ri(-6, 5);
+      const hz = ri(-6, 5);
+      if (isNearAnySpot(hx + 0.5, hz + 0.5, spots, 2.5) || isNearAnySpot(hx + 1.5, hz + 0.5, spots, 2.5)) continue;
+      await rcon(`fill ${hx} 79 ${hz} ${hx + 1} 79 ${hz} ${hazardBlock}`);
+      break;
+    }
+  }
+}
+
 async function setupArena() {
   const x0 = ARENA_X;
   await rcon(`forceload add ${x0 - 12} -12 ${x0 + 12} 12`);
+  await rcon(`fill ${x0 - 12} 78 -12 ${x0 + 12} 78 12 minecraft:stone`);
   await rcon(`fill ${x0 - 12} 79 -12 ${x0 + 12} 79 12 minecraft:stone`);
   await rcon(`fill ${x0 - 12} 80 -12 ${x0 + 12} 84 12 minecraft:air`);
   await rcon('time set midnight');
@@ -784,6 +1005,7 @@ async function setupArena() {
 function clearControls(key) {
   const bot = bots[key];
   shieldRaised[key] = false;
+  eatingFood[key] = false;
   if (!bot) return;
   for (const state of ['forward', 'back', 'left', 'right', 'jump', 'sprint']) {
     try { bot.setControlState(state, false); } catch {}
@@ -804,22 +1026,34 @@ async function applyLoadout(key, options = {}) {
   const name = NAME[key];
   const gear = resolveGear(roster, key, options);
   const presets = {
-    bare:          { sword: null,              shield: false, armor: null,      healthBoost: 0 },
-    none:          { sword: 'wooden_sword',    shield: false, armor: null,      healthBoost: 0 },
-    sword:         { sword: 'iron_sword',      shield: false, armor: null,      healthBoost: 0 },
-    iron_noshield: { sword: 'iron_sword',      shield: false, armor: 'iron',    healthBoost: 0 },
-    leather:       { sword: 'stone_sword',     shield: true,  armor: 'leather', healthBoost: 0 },
-    default:       { sword: 'iron_sword',      shield: true,  armor: null,      healthBoost: 0 },
-    iron:          { sword: 'iron_sword',      shield: true,  armor: 'iron',    healthBoost: 0 },
-    diamond:       { sword: 'diamond_sword',   shield: true,  armor: 'diamond', healthBoost: 0 },
-    tank:          { sword: null,              shield: true,  armor: 'diamond', healthBoost: 4 },
-    glass_dps:     { sword: 'netherite_sword', shield: false, armor: null,      healthBoost: 0 },
+    bare:           { sword: null,              shield: false, armor: null,      healthBoost: 0 },
+    none:           { sword: 'wooden_sword',    shield: false, armor: null,      healthBoost: 0 },
+    wood_leather:   { sword: 'wooden_sword',    shield: false, armor: 'leather', healthBoost: 0 },
+    stone_noshield: { sword: 'stone_sword',     shield: false, armor: null,      healthBoost: 0 },
+    stone_food:     { sword: 'stone_sword',     shield: false, armor: null,      healthBoost: 0, food: 'cooked_beef', foodCount: 4 },
+    sword_food:     { sword: 'iron_sword',      shield: false, armor: null,      healthBoost: 0, food: 'cooked_beef', foodCount: 4 },
+    sword:          { sword: 'iron_sword',      shield: false, armor: null,      healthBoost: 0 },
+    iron_noshield:  { sword: 'iron_sword',      shield: false, armor: 'iron',    healthBoost: 0 },
+    leather:        { sword: 'stone_sword',     shield: true,  armor: 'leather', healthBoost: 0 },
+    default:        { sword: 'iron_sword',      shield: true,  armor: null,      healthBoost: 0 },
+    iron:           { sword: 'iron_sword',      shield: true,  armor: 'iron',    healthBoost: 0 },
+    diamond:        { sword: 'diamond_sword',   shield: true,  armor: 'diamond', healthBoost: 0 },
+    tank:           { sword: null,              shield: true,  armor: 'diamond', healthBoost: 4 },
+    glass_dps:      { sword: 'netherite_sword', shield: false, armor: null,      healthBoost: 0 },
   };
   const kit = presets[gear] ?? presets.default;
   await rcon(`gamemode survival ${name}`);
   await rcon(`clear ${name}`);
   if (kit.sword) await rcon(`give ${name} minecraft:${kit.sword} 1`);
-  if (kit.shield) await rcon(`item replace entity ${name} weapon.offhand with minecraft:shield 1`);
+  if (kit.shield) {
+    await rcon(`item replace entity ${name} weapon.offhand with minecraft:shield 1`);
+  } else if (kit.food) {
+    // Place food in offhand for unshielded food kits so mainhand weapon never swaps away.
+    await rcon(`item replace entity ${name} weapon.offhand with minecraft:${kit.food} ${Number(kit.foodCount ?? 4)}`);
+  }
+  if (kit.food && kit.shield) {
+    await rcon(`give ${name} minecraft:${kit.food} ${Number(kit.foodCount ?? 4)}`);
+  }
   if (kit.armor) {
     const piece = { head: 'helmet', chest: 'chestplate', legs: 'leggings', feet: 'boots' };
     for (const [slot, suffix] of Object.entries(piece)) {
@@ -831,6 +1065,27 @@ async function applyLoadout(key, options = {}) {
     await rcon(`effect give ${name} minecraft:health_boost 999 ${kit.healthBoost} true`);
   }
   await rcon(`effect give ${name} minecraft:instant_health 1 10 true`);
+  if (kit.food) {
+    // Enable vanilla naturalRegeneration on food episodes so eating cooked_beef heals real HP,
+    // while draining hunger to <= 16 first so passive regen cannot fire before eating.
+    if (!naturalRegenEnabled) {
+      await rcon('gamerule naturalRegeneration true');
+      naturalRegenEnabled = true;
+    }
+    const bot = bots[key];
+    for (let attempt = 0; attempt < 10 && (bot?.food ?? 20) > 16; attempt += 1) {
+      await rcon(`effect give ${name} minecraft:hunger 2 255 true`);
+      await waitTicks(10);
+    }
+    await rcon(`effect clear ${name} minecraft:hunger`);
+  } else {
+    if (naturalRegenEnabled) {
+      await rcon('gamerule naturalRegeneration false');
+      naturalRegenEnabled = false;
+    }
+    // Restore food/saturation on non-food episodes so hunger never unexpectedly blocks sprinting.
+    await rcon(`effect give ${name} minecraft:saturation 1 5 true`);
+  }
 }
 
 function resolveHealths(options = {}) {
@@ -861,6 +1116,10 @@ async function reset(options = {}) {
   if (!arenaReady || options.rebuildArena) {
     await setupArena();
     arenaReady = true;
+    hadTerrainPrev = false;
+  } else if (hadTerrainPrev) {
+    await clearArenaTerrain();
+    hadTerrainPrev = false;
   }
 
   // 0. clear mobs from previous episode (or stray mobs whenever mobs are active)
@@ -883,8 +1142,19 @@ async function reset(options = {}) {
 
   const distance = clamp(Number(options.distance ?? START_DISTANCE), 2.2, 9);
   const swapSides = options.randomSides ? Math.random() < 0.5 : Boolean(options.swapSides);
-  const spots = spawnSpots(roster, { distance, arenaX: ARENA_X, zSpacing: SPAWN_Z_SPACING,
-                                     aSign: swapSides ? 1 : -1 });
+  const spots = spawnSpots(roster, {
+    distance,
+    arenaX: ARENA_X,
+    zSpacing: SPAWN_Z_SPACING,
+    aSign: swapSides ? 1 : -1,
+    flankSpawn: Boolean(options.flankSpawn),
+  });
+  const terrainMode = String(options.terrainMode ?? 'flat').toLowerCase();
+  if (terrainMode === 'micro' || terrainMode === 'cave') {
+    await applyArenaTerrain(terrainMode, spots, options.terrainSeed ?? Date.now());
+    hadTerrainPrev = true;
+    await waitTicks(2);
+  }
   for (const key of activePlayerKeys) {
     const spot = spots[key];
     await rcon(`spawnpoint ${NAME[key]} ${spot.x} ${SPAWN_Y} ${spot.z}`);
@@ -946,6 +1216,7 @@ async function reset(options = {}) {
     selfYaw: bots[learner]?.entity?.yaw ?? 0,
     selfPitch: bots[learner]?.entity?.pitch ?? 0,
     selfEquip: selfEquipFor(learner),
+    terrainGrid: terrainGridFor(learner),
     ...dualEntityObs(),
     info: {
       step: 0,
@@ -999,6 +1270,10 @@ async function applyAction(key, action, targetName) {
   const hasOffhandShield = Boolean(equipmentOf(key).shield);
   const effectiveShield = shield === 1 && hasOffhandShield;
   if (effectiveShield) {
+    if (eatingFood[key]) {
+      try { bot.deactivateItem(); } catch {}
+      eatingFood[key] = false;
+    }
     if (!shieldRaised[key]) {
       try { await bot.activateItem(true); } catch {}
       shieldRaised[key] = true;
@@ -1007,8 +1282,34 @@ async function applyAction(key, action, targetName) {
     try { bot.deactivateItem(); } catch {}
     shieldRaised[key] = false;
   }
-  if (use === 1 && !effectiveShield) { try { await bot.activateItem(); } catch {} }
-  else if (use === 2 && !effectiveShield) { try { bot.deactivateItem(); } catch {} }
+  const offhandName = stripNamespace(bot.inventory?.slots?.[45]?.name ?? '');
+  const curFood = Number(bot.food ?? 20);
+  const canEatOffhand = !effectiveShield && EDIBLE_FOOD_SET.has(offhandName) && curFood < 20;
+  const targetHorizDist = targetPos ? Math.hypot(targetPos.x - bot.entity.position.x, targetPos.z - bot.entity.position.z) : Infinity;
+  const meleeAttackInterrupt = attack === 1 && targetHorizDist <= 3.4;
+
+  // Toggle semantics for 8th head `use`: 0 = keep current eating state until steak finishes
+  // (32 ticks = 16 steps in vanilla MC), 1 = start eating, 2 = explicitly cancel eating.
+  if (eatingFood[key]) {
+    const finishedEating = curFood > eatingStartFood[key] || !canEatOffhand || (stepCount - eatingStartStep[key] >= 20);
+    if (finishedEating || use === 2 || meleeAttackInterrupt || effectiveShield) {
+      try { bot.deactivateItem(); } catch {}
+      eatingFood[key] = false;
+      eatingStartStep[key] = -1;
+    }
+  }
+  if (!eatingFood[key] && use === 1 && canEatOffhand && !meleeAttackInterrupt) {
+    try { await bot.activateItem(true); } catch {}
+    eatingFood[key] = true;
+    eatingStartStep[key] = stepCount;
+    eatingStartFood[key] = curFood;
+  } else if (!eatingFood[key] && use === 2 && !effectiveShield) {
+    try { bot.deactivateItem(); } catch {}
+  }
+  // Do not let sprint conflict with active offhand eating.
+  if (eatingFood[key]) {
+    bot.setControlState('sprint', false);
+  }
   if (attack === 1 && targetPos && targetEntity) {
     const tick = stepCount * ACTION_TICKS;
     const attackPos = makeVec(targetPos, 0) ?? targetPos;
@@ -1116,12 +1417,26 @@ function teacherActionA2() {
 }
 
 function selfEquipFor(key) {
+  const bot = bots[key];
+  const self = bot?.entity;
+  const cachedSelfPos = posCache.get(key)?.pos ?? null;
+  const selfPos = cachedSelfPos ? (makeVec(cachedSelfPos, 0) ?? self?.position) : self?.position;
+  const [obsF, obsL, obsR, obsB] = obstacleProbesFor(bot, selfPos, self?.yaw ?? 0);
   const eq = equipmentOf(key);
+  const shieldUp = (shieldRaised[key] || (bot?.usingHeldItem && eq.shield)) ? 1 : 0;
   return [
     eq.shield ? 1 : 0,
     clamp((eq.weaponTier ?? 0) / 5, 0, 1),
     clamp((eq.armorTier ?? 0) / 5, 0, 1),
     cooldownRatio(key, stepCount * ACTION_TICKS),
+    obsF,
+    obsL,
+    obsR,
+    obsB,
+    hasEdibleFood(bot) ? 1 : 0,
+    clamp(Number(bot?.food ?? 20) / 20, 0, 1),
+    shieldUp,
+    clamp(Number(recentDamage[key] ?? 0) / 20, 0, 1),
   ];
 }
 
@@ -1134,6 +1449,7 @@ function learnerEntityObs(key) {
     [`selfYaw${key}`]: bots[key]?.entity?.yaw ?? 0,
     [`selfPitch${key}`]: bots[key]?.entity?.pitch ?? 0,
     [`selfEquip${key}`]: selfEquipFor(key),
+    [`terrainGrid${key}`]: terrainGridFor(key),
   };
 }
 
@@ -1234,6 +1550,7 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null, a
     selfYaw: bots[learner]?.entity?.yaw ?? 0,
     selfPitch: bots[learner]?.entity?.pitch ?? 0,
     selfEquip: selfEquipFor(learner),
+    terrainGrid: terrainGridFor(learner),
     ...dualEntityObs(),
     reward,
     done,

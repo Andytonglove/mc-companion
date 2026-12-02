@@ -1,0 +1,475 @@
+[
+  {
+    "name": "2v2_standard_full",
+    "a_size": 2,
+    "learners": 2,
+    "b_players": 2,
+    "b_mobs": [],
+    "b_behavior": "standard",
+    "a_gear": "default",
+    "b_gear": "default",
+    "episodes": 50,
+    "wins": 50,
+    "losses": 0,
+    "draws": 0,
+    "win_rate": 1.0,
+    "avg_steps": 31.3,
+    "avg_damage_dealt": 39.42,
+    "avg_damage_taken": 24.46,
+    "surrounded_rate": 0.228,
+    "tactics": {
+      "back": 0.38,
+      "strafe": 0.796,
+      "shield": 0.0,
+      "jump": 0.844,
+      "sprint": 0.9,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "default",
+        "r0": 0.491,
+        "shld": 0.0,
+        "bck": 0.364,
+        "strf": 0.795,
+        "surrounded": 0.229,
+        "avg_dist": 3.58,
+        "avg_taken": 12.02
+      },
+      "A2": {
+        "gear": "default",
+        "r0": 0.469,
+        "shld": 0.0,
+        "bck": 0.396,
+        "strf": 0.798,
+        "surrounded": 0.228,
+        "avg_dist": 3.48,
+        "avg_taken": 12.44
+      }
+    },
+    "seed_start": 1300000
+  },
+  {
+    "name": "3v3_standard_full",
+    "a_size": 3,
+    "learners": 3,
+    "b_players": 3,
+    "b_mobs": [],
+    "b_behavior": "standard",
+    "a_gear": "default",
+    "b_gear": "default",
+    "episodes": 50,
+    "wins": 50,
+    "losses": 0,
+    "draws": 0,
+    "win_rate": 1.0,
+    "avg_steps": 34.0,
+    "avg_damage_dealt": 60.0,
+    "avg_damage_taken": 35.0,
+    "surrounded_rate": 0.264,
+    "tactics": {
+      "back": 0.375,
+      "strafe": 0.818,
+      "shield": 0.0,
+      "jump": 0.856,
+      "sprint": 0.901,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "default",
+        "r0": 0.517,
+        "shld": 0.0,
+        "bck": 0.355,
+        "strf": 0.847,
+        "surrounded": 0.231,
+        "avg_dist": 3.65,
+        "avg_taken": 13.42
+      },
+      "A2": {
+        "gear": "default",
+        "r0": 0.448,
+        "shld": 0.0,
+        "bck": 0.406,
+        "strf": 0.803,
+        "surrounded": 0.273,
+        "avg_dist": 3.51,
+        "avg_taken": 10.28
+      },
+      "A3": {
+        "gear": "default",
+        "r0": 0.483,
+        "shld": 0.0,
+        "bck": 0.365,
+        "strf": 0.804,
+        "surrounded": 0.288,
+        "avg_dist": 3.54,
+        "avg_taken": 11.3
+      }
+    },
+    "seed_start": 1301000
+  },
+  {
+    "name": "4v4_standard_full",
+    "a_size": 4,
+    "learners": 4,
+    "b_players": 4,
+    "b_mobs": [],
+    "b_behavior": "standard",
+    "a_gear": "default",
+    "b_gear": "default",
+    "episodes": 50,
+    "wins": 49,
+    "losses": 1,
+    "draws": 0,
+    "win_rate": 0.98,
+    "avg_steps": 38.3,
+    "avg_damage_dealt": 78.96,
+    "avg_damage_taken": 47.34,
+    "surrounded_rate": 0.271,
+    "tactics": {
+      "back": 0.398,
+      "strafe": 0.871,
+      "shield": 0.0,
+      "jump": 0.893,
+      "sprint": 0.931,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "default",
+        "r0": 0.47,
+        "shld": 0.0,
+        "bck": 0.398,
+        "strf": 0.854,
+        "surrounded": 0.283,
+        "avg_dist": 3.87,
+        "avg_taken": 13.0
+      },
+      "A2": {
+        "gear": "default",
+        "r0": 0.454,
+        "shld": 0.0,
+        "bck": 0.421,
+        "strf": 0.868,
+        "surrounded": 0.286,
+        "avg_dist": 3.72,
+        "avg_taken": 11.4
+      },
+      "A3": {
+        "gear": "default",
+        "r0": 0.486,
+        "shld": 0.0,
+        "bck": 0.4,
+        "strf": 0.872,
+        "surrounded": 0.273,
+        "avg_dist": 3.99,
+        "avg_taken": 11.56
+      },
+      "A4": {
+        "gear": "default",
+        "r0": 0.511,
+        "shld": 0.0,
+        "bck": 0.373,
+        "strf": 0.89,
+        "surrounded": 0.241,
+        "avg_dist": 3.89,
+        "avg_taken": 11.38
+      }
+    },
+    "seed_start": 1302000
+  },
+  {
+    "name": "3v3_aggressive_heldout_full",
+    "a_size": 3,
+    "learners": 3,
+    "b_players": 3,
+    "b_mobs": [],
+    "b_behavior": "aggressive",
+    "a_gear": "default",
+    "b_gear": "default",
+    "episodes": 50,
+    "wins": 45,
+    "losses": 5,
+    "draws": 0,
+    "win_rate": 0.9,
+    "avg_steps": 36.6,
+    "avg_damage_dealt": 58.66,
+    "avg_damage_taken": 45.9,
+    "surrounded_rate": 0.284,
+    "tactics": {
+      "back": 0.347,
+      "strafe": 0.683,
+      "shield": 0.0,
+      "jump": 0.75,
+      "sprint": 0.808,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "default",
+        "r0": 0.46,
+        "shld": 0.0,
+        "bck": 0.354,
+        "strf": 0.716,
+        "surrounded": 0.254,
+        "avg_dist": 3.69,
+        "avg_taken": 16.0
+      },
+      "A2": {
+        "gear": "default",
+        "r0": 0.385,
+        "shld": 0.0,
+        "bck": 0.333,
+        "strf": 0.621,
+        "surrounded": 0.351,
+        "avg_dist": 3.38,
+        "avg_taken": 15.82
+      },
+      "A3": {
+        "gear": "default",
+        "r0": 0.435,
+        "shld": 0.0,
+        "bck": 0.353,
+        "strf": 0.707,
+        "surrounded": 0.251,
+        "avg_dist": 3.55,
+        "avg_taken": 14.08
+      }
+    },
+    "seed_start": 1303000
+  },
+  {
+    "name": "4v4_fair_iron_full",
+    "a_size": 4,
+    "learners": 4,
+    "b_players": 4,
+    "b_mobs": [],
+    "b_behavior": "standard",
+    "a_gear": "iron",
+    "b_gear": "iron",
+    "episodes": 50,
+    "wins": 44,
+    "losses": 6,
+    "draws": 0,
+    "win_rate": 0.88,
+    "avg_steps": 68.2,
+    "avg_damage_dealt": 73.91,
+    "avg_damage_taken": 47.4,
+    "surrounded_rate": 0.21,
+    "tactics": {
+      "back": 0.437,
+      "strafe": 0.862,
+      "shield": 0.0,
+      "jump": 0.883,
+      "sprint": 0.927,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "iron",
+        "r0": 0.474,
+        "shld": 0.0,
+        "bck": 0.413,
+        "strf": 0.882,
+        "surrounded": 0.184,
+        "avg_dist": 4.42,
+        "avg_taken": 11.35
+      },
+      "A2": {
+        "gear": "iron",
+        "r0": 0.433,
+        "shld": 0.0,
+        "bck": 0.454,
+        "strf": 0.876,
+        "surrounded": 0.207,
+        "avg_dist": 4.28,
+        "avg_taken": 11.06
+      },
+      "A3": {
+        "gear": "iron",
+        "r0": 0.436,
+        "shld": 0.0,
+        "bck": 0.42,
+        "strf": 0.833,
+        "surrounded": 0.215,
+        "avg_dist": 4.31,
+        "avg_taken": 11.61
+      },
+      "A4": {
+        "gear": "iron",
+        "r0": 0.422,
+        "shld": 0.0,
+        "bck": 0.461,
+        "strf": 0.857,
+        "surrounded": 0.237,
+        "avg_dist": 3.98,
+        "avg_taken": 13.38
+      }
+    },
+    "seed_start": 1304000
+  },
+  {
+    "name": "3v3_player_2mob_full",
+    "a_size": 3,
+    "learners": 3,
+    "b_players": 1,
+    "b_mobs": [
+      "zombie",
+      "skeleton"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "default",
+    "b_gear": "default",
+    "episodes": 50,
+    "wins": 48,
+    "losses": 2,
+    "draws": 0,
+    "win_rate": 0.96,
+    "avg_steps": 48.3,
+    "avg_damage_dealt": 57.96,
+    "avg_damage_taken": 15.62,
+    "surrounded_rate": 0.093,
+    "tactics": {
+      "back": 0.351,
+      "strafe": 0.918,
+      "shield": 0.0,
+      "jump": 0.938,
+      "sprint": 0.968,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "default",
+        "r0": 0.535,
+        "shld": 0.0,
+        "bck": 0.347,
+        "strf": 0.933,
+        "surrounded": 0.088,
+        "avg_dist": 4.35,
+        "avg_taken": 7.74
+      },
+      "A2": {
+        "gear": "default",
+        "r0": 0.506,
+        "shld": 0.0,
+        "bck": 0.347,
+        "strf": 0.906,
+        "surrounded": 0.097,
+        "avg_dist": 4.14,
+        "avg_taken": 3.74
+      },
+      "A3": {
+        "gear": "default",
+        "r0": 0.473,
+        "shld": 0.0,
+        "bck": 0.359,
+        "strf": 0.914,
+        "surrounded": 0.093,
+        "avg_dist": 4.15,
+        "avg_taken": 4.14
+      }
+    },
+    "seed_start": 1305000
+  },
+  {
+    "name": "2v2_aggressive_heldout_full",
+    "a_size": 2,
+    "learners": 2,
+    "b_players": 2,
+    "b_mobs": [],
+    "b_behavior": "aggressive",
+    "a_gear": "default",
+    "b_gear": "default",
+    "episodes": 50,
+    "wins": 46,
+    "losses": 4,
+    "draws": 0,
+    "win_rate": 0.92,
+    "avg_steps": 29.2,
+    "avg_damage_dealt": 39.7,
+    "avg_damage_taken": 30.3,
+    "surrounded_rate": 0.252,
+    "tactics": {
+      "back": 0.314,
+      "strafe": 0.646,
+      "shield": 0.0,
+      "jump": 0.711,
+      "sprint": 0.77,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "default",
+        "r0": 0.428,
+        "shld": 0.0,
+        "bck": 0.317,
+        "strf": 0.648,
+        "surrounded": 0.254,
+        "avg_dist": 3.23,
+        "avg_taken": 14.94
+      },
+      "A2": {
+        "gear": "default",
+        "r0": 0.42,
+        "shld": 0.0,
+        "bck": 0.31,
+        "strf": 0.645,
+        "surrounded": 0.25,
+        "avg_dist": 3.28,
+        "avg_taken": 15.36
+      }
+    },
+    "seed_start": 1306000
+  },
+  {
+    "name": "2v2_fair_iron_full",
+    "a_size": 2,
+    "learners": 2,
+    "b_players": 2,
+    "b_mobs": [],
+    "b_behavior": "standard",
+    "a_gear": "iron",
+    "b_gear": "iron",
+    "episodes": 50,
+    "wins": 50,
+    "losses": 0,
+    "draws": 0,
+    "win_rate": 1.0,
+    "avg_steps": 56.0,
+    "avg_damage_dealt": 39.6,
+    "avg_damage_taken": 25.3,
+    "surrounded_rate": 0.203,
+    "tactics": {
+      "back": 0.343,
+      "strafe": 0.698,
+      "shield": 0.0,
+      "jump": 0.767,
+      "sprint": 0.825,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "iron",
+        "r0": 0.439,
+        "shld": 0.0,
+        "bck": 0.358,
+        "strf": 0.724,
+        "surrounded": 0.185,
+        "avg_dist": 3.53,
+        "avg_taken": 11.72
+      },
+      "A2": {
+        "gear": "iron",
+        "r0": 0.415,
+        "shld": 0.0,
+        "bck": 0.328,
+        "strf": 0.672,
+        "surrounded": 0.221,
+        "avg_dist": 3.41,
+        "avg_taken": 13.58
+      }
+    },
+    "seed_start": 1307000
+  }
+]

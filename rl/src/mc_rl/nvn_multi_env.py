@@ -22,6 +22,8 @@ class NvnMultiEnv(NvnTargetEnv):
         sizes: dict | None = None,
         ego_centric: bool = True,
         self_equip: bool = False,
+        self_equip_size: int = 0,
+        spatial_grid: int = 0,
     ):
         super().__init__(
             host=host,
@@ -31,7 +33,9 @@ class NvnMultiEnv(NvnTargetEnv):
             obs_v2=True,
             ego_centric=ego_centric,
         )
-        self.self_equip = bool(self_equip)
+        self.self_equip_size = int(self_equip_size) if int(self_equip_size) > 0 else (4 if self_equip else 0)
+        self.self_equip = self.self_equip_size > 0
+        self.spatial_grid = int(spatial_grid)
         self._active_learners: list[str] = ["A1"]
 
     def _agent_obs(self, response: dict, key: str) -> np.ndarray:
@@ -39,6 +43,7 @@ class NvnMultiEnv(NvnTargetEnv):
         se = response.get(f"selfEquip{suffix}") if self.self_equip else None
         if self.self_equip and se is None:
             se = [1.0, 0.6, 0.0, 1.0]
+        tgrid = response.get(f"terrainGrid{suffix}") if self.spatial_grid > 0 else None
         return build_nvn_obs(
             response.get(f"obs{suffix}", []),
             response.get(f"entities{suffix}"),
@@ -46,6 +51,9 @@ class NvnMultiEnv(NvnTargetEnv):
             obs_v2=True,
             ego_centric=self.ego_centric,
             self_equip=se,
+            self_equip_size=self.self_equip_size if self.self_equip else None,
+            terrain_grid=tgrid,
+            spatial_grid=self.spatial_grid,
         )
 
     def _collect_obs(self, response: dict) -> dict[str, np.ndarray]:

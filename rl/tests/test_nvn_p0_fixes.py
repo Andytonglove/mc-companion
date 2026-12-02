@@ -459,3 +459,292 @@ def test_role_film_and_unsupervised_mi_repulsion_specialize_without_labels():
         out = model.forward_obs(obs_tank[0], max_entities=7)
         assert out.target_logits.shape == (1, 8)
     assert parse_scenario_list("2v1@tank+glass_dps:ravager")[0] == (2, 0, ["ravager"], "tank+glass_dps", "default")
+
+
+def test_self_state_12d_obs_backward_compat_and_zero_init_expansion(tmp_path):
+    """12-d extended selfEquip (terrain/food/shield_up/recent_dmg) must:
+    1) Slice cleanly to 721-d for legacy self_equip_size=4 checkpoints.
+    2) Expand cleanly to 729-d for self_equip_size=12, with raw back-fill if 4-d given.
+    3) Zero-init warm-start from 4-d -> 12-d with bit-identical step-0 logits & shield masking.
+    """
+    from mc_rl.entity_pointer import SELF_EQUIP_SIZE, SELF_STATE_SIZE, V3_OBS_SIZE, V4_OBS_SIZE
+    from mc_rl.nvn_target_env import build_nvn_obs
+    from mc_rl.train_shared_nvn import load_shared_policy, save_shared_policy
+
+    raw = np.zeros(40, dtype=np.float32)
+    raw[0] = 0.75
+    raw[24] = 0.20  # recent_damage
+    raw[29] = 1.0   # obs_front
+    raw[30] = 0.0   # obs_left
+    raw[31] = 1.0   # obs_right
+    raw[32] = 1.0   # obs_back
+    raw[36] = 1.0   # shield_raised
+    ents = [{"present": True, "kind": "zombie", "isAlly": False, "distance": 3.0, "dx": 3.0, "dz": 0.0, "health": 20.0}]
+    se12 = [0.0, 0.4, 0.0, 0.9, 1.0, 0.0, 1.0, 1.0, 1.0, 0.85, 0.0, 0.2]
+
+    obs_v3 = build_nvn_obs(raw, ents, obs_v2=True, ego_centric=True, self_equip=se12, self_equip_size=SELF_EQUIP_SIZE)
+    assert obs_v3.shape == (V3_OBS_SIZE,)
+    assert np.allclose(obs_v3[-4:], se12[:4])
+
+    obs_v4 = build_nvn_obs(raw, ents, obs_v2=True, ego_centric=True, self_equip=se12, self_equip_size=SELF_STATE_SIZE)
+    assert obs_v4.shape == (V4_OBS_SIZE,)
+    assert np.allclose(obs_v4[-12:], se12)
+
+    # Legacy 4-d selfEquip requested at 12-d automatically back-fills obstacles/shield/damage from raw.
+    obs_backfill = build_nvn_obs(raw, ents, obs_v2=True, ego_centric=True, self_equip=se12[:4], self_equip_size=SELF_STATE_SIZE)
+    assert obs_backfill.shape == (V4_OBS_SIZE,)
+    assert np.allclose(obs_backfill[-8:-4], [1.0, 0.0, 1.0, 1.0])
+    assert abs(float(obs_backfill[-2]) - 1.0) < 1e-6
+    assert abs(float(obs_backfill[-1]) - 0.2) < 1e-6
+
+    # Save a 4-d checkpoint, warm-start into a 12-d model, and verify identical step-0 outputs.
+    torch.manual_seed(42)
+    base_model = RecurrentEntityPointerPolicy(
+        hidden=32, heads=4, obs_v2=True, num_roles=2,
+        self_equip_size=SELF_EQUIP_SIZE, role_film=True,
+    ).eval()
+    ckpt_path = tmp_path / "base_4d.pt"
+    save_shared_policy(base_model, ckpt_path, ego_centric=True)
+
+    expanded, _ = load_shared_policy(str(ckpt_path), num_roles=2, self_equip_size=SELF_STATE_SIZE, role_film=True)
+    expanded.eval()
+    assert expanded.self_equip_size == SELF_STATE_SIZE
+    assert torch.all(expanded.encoder.self_equip_proj.weight[:, 4:] == 0.0)
+    assert expanded.role_equip_skip is not None
+    assert torch.all(expanded.role_equip_skip.weight[:, 4:] == 0.0)
+
+    with torch.no_grad():
+        out_base = base_model.forward_obs(obs_v3, max_entities=7)
+        out_exp = expanded.forward_obs(obs_v4, max_entities=7)
+        assert torch.allclose(out_base.target_logits, out_exp.target_logits, atol=1e-5)
+        for lb, le in zip(out_base.action_logits, out_exp.action_logits):
+            assert torch.allclose(lb, le, atol=1e-5)
+        # Shield head (index 3) must remain hard-masked when se12[0] == 0.0
+        assert float(out_exp.action_logits[3][0, 1]) < -1e3
+
+
+def test_stage1_taken_coef_and_pack_kite_shaping():
+    """Verify configurable taken_coef and all 4 components of pack_kite_shaping."""
+    from mc_rl.entity_pointer import SELF_STATE_SIZE
+    from mc_rl.nvn_target_env import build_nvn_obs
+    from mc_rl.train_shared_nvn import pack_kite_shaping, parse_float_range
+
+    # 1. Configurable taken_coef in symmetric_agent_rewards
+    r_default = symmetric_agent_rewards(0.0, {"A1": 4.0}, {"A1": 4.0}, agents=("A1",), alpha=1.0)
+    r_strict = symmetric_agent_rewards(0.0, {"A1": 4.0}, {"A1": 4.0}, agents=("A1",), alpha=1.0, taken_coef=1.25)
+    assert abs(r_default[0] - (4.0 - 0.6 * 4.0)) < 1e-6
+    assert abs(r_strict[0] - (4.0 - 1.25 * 4.0)) < 1e-6
+    assert r_strict[0] < 0.0 < r_default[0]
+
+    raw = np.zeros(40, dtype=np.float32)
+
+    def mk_obs(ents, *, has_shield=0.0, cd=0.3):
+        se = [has_shield, 0.4, 0.0, cd, 0, 0, 0, 0, 0, 1.0, 0, 0]
+        return build_nvn_obs(raw, ents, obs_v2=True, ego_centric=True, self_equip=se, self_equip_size=SELF_STATE_SIZE)
+
+    # 2. Anti-surround penalty: two enemies on opposite sides (180 deg) vs same side (0 deg)
+    pincer_prev = mk_obs([
+        {"present": True, "kind": "zombie", "isAlly": False, "distance": 3.0, "dx": 3.0, "dz": 0.0, "health": 20.0},
+        {"present": True, "kind": "zombie", "isAlly": False, "distance": 3.0, "dx": -3.0, "dz": 0.0, "health": 20.0},
+    ], cd=0.82)
+    same_side = mk_obs([
+        {"present": True, "kind": "zombie", "isAlly": False, "distance": 3.0, "dx": 3.0, "dz": 0.2, "health": 20.0},
+        {"present": True, "kind": "zombie", "isAlly": False, "distance": 3.0, "dx": 3.0, "dz": -0.2, "health": 20.0},
+    ], cd=0.82)
+    r_pincer = pack_kite_shaping(pincer_prev, pincer_prev, pack_kite_coef=0.12, anti_surround_penalty=0.05)
+    r_herded = pack_kite_shaping(same_side, same_side, pack_kite_coef=0.12, anti_surround_penalty=0.05)
+    assert abs(r_pincer - (-0.05)) < 1e-6
+    assert abs(r_herded) < 1e-6
+
+    # 3. Melee centroid retreat on cooldown (< 0.80) inside 3.5 blocks
+    melee_close = mk_obs([
+        {"present": True, "kind": "zombie", "isAlly": False, "distance": 2.4, "dx": 2.4, "dz": 0.0, "health": 20.0},
+        {"present": True, "kind": "zombie", "isAlly": False, "distance": 2.8, "dx": 2.8, "dz": 0.3, "health": 20.0},
+    ], cd=0.35)
+    melee_backed = mk_obs([
+        {"present": True, "kind": "zombie", "isAlly": False, "distance": 3.2, "dx": 3.2, "dz": 0.0, "health": 20.0},
+        {"present": True, "kind": "zombie", "isAlly": False, "distance": 3.6, "dx": 3.6, "dz": 0.3, "health": 20.0},
+    ], cd=0.50)
+    r_retreat = pack_kite_shaping(melee_close, melee_backed, pack_kite_coef=0.15, anti_surround_penalty=0.0)
+    r_rush_cd = pack_kite_shaping(melee_backed, melee_close, pack_kite_coef=0.15, anti_surround_penalty=0.0)
+    assert r_retreat > 0.08
+    assert r_rush_cd < -0.05
+
+    # 4. Creeper fuse emergency retreat overrides approach
+    creeper_near = mk_obs([
+        {"present": True, "kind": "creeper", "isAlly": False, "distance": 2.5, "dx": 2.5, "dz": 0.0, "health": 20.0, "creeperFuse": 1},
+    ], cd=1.0)
+    creeper_far = mk_obs([
+        {"present": True, "kind": "creeper", "isAlly": False, "distance": 3.5, "dx": 3.5, "dz": 0.0, "health": 20.0, "creeperFuse": 1},
+    ], cd=1.0)
+    r_creeper_escape = pack_kite_shaping(creeper_near, creeper_far, pack_kite_coef=0.12, creeper_coef=0.30, anti_surround_penalty=0.0)
+    assert r_creeper_escape > 0.25
+
+    # 5. Ranged / bow enemy close-in pressure rewards closing on skeleton (never running away)
+    sk_far = mk_obs([
+        {"present": True, "kind": "skeleton", "isAlly": False, "distance": 6.0, "dx": 6.0, "dz": 0.0, "health": 20.0, "bow": 1},
+    ], cd=0.3)
+    sk_closer = mk_obs([
+        {"present": True, "kind": "skeleton", "isAlly": False, "distance": 5.0, "dx": 5.0, "dz": 0.0, "health": 20.0, "bow": 1},
+    ], cd=0.5)
+    r_sk_rush = pack_kite_shaping(sk_far, sk_closer, pack_kite_coef=0.12, ranged_rush_coef=0.20, anti_surround_penalty=0.0)
+    r_sk_flee = pack_kite_shaping(sk_closer, sk_far, pack_kite_coef=0.12, ranged_rush_coef=0.20, anti_surround_penalty=0.0)
+    assert r_sk_rush > 0.15
+    assert r_sk_flee < -0.05
+
+    assert parse_float_range("2.8,6.0") == (2.8, 6.0)
+    assert parse_float_range("") is None
+
+
+def test_stage2_spatial_grid_zero_init_warmstart_and_food_shaping(tmp_path):
+    """Verify 2.5D 9x11x11 Voxel-as-Channels + entity overlay, zero-init warm-start, and food shaping."""
+    from mc_rl.entity_pointer import SELF_STATE_SIZE, SPATIAL_GRID_SIZE, V4_OBS_SIZE, V5_OBS_SIZE
+    from mc_rl.nvn_target_env import build_nvn_obs, build_spatial_grid
+    from mc_rl.train_shared_nvn import (
+        EntityValueNet,
+        food_sustain_shaping,
+        load_shared_policy,
+        parse_terrain_mix,
+        save_shared_policy,
+    )
+
+    raw = np.zeros(40, dtype=np.float32)
+    raw[0] = 0.5  # 10 HP
+    # yaw=0 -> forward=(0, -1), right=(1, 0)
+    ents = [
+        {"present": True, "kind": "zombie", "isAlly": False, "distance": 3.0, "dx": 0.0, "dz": -3.0, "health": 20.0},
+        {"present": True, "kind": "skeleton", "isAlly": False, "distance": 12.0, "dx": 0.0, "dz": -12.0, "bow": 1, "health": 20.0},
+        {"present": True, "kind": "creeper", "isAlly": False, "distance": 2.0, "dx": 2.0, "dz": 0.0, "creeperFuse": 1, "health": 20.0},
+        {"present": True, "kind": "player", "isAlly": True, "distance": 2.0, "dx": -2.0, "dz": 0.0, "health": 20.0},
+    ]
+    tgrid = np.zeros((5, 11, 11), dtype=np.float32)
+    tgrid[0] = 1.0  # floor
+    tgrid[2, 3, 5] = 1.0  # cover pillar 2 blocks ahead
+    tgrid[3, 5, 5] = 1.0  # cave low ceiling overhead
+    tgrid[4, 8, 5] = 1.0  # hazard behind
+
+    grid = build_spatial_grid(tgrid.reshape(-1), ents, self_yaw=0.0, grid_size=11)
+    assert grid.shape == (9, 11, 11)
+    assert grid[2, 3, 5] == 1.0  # cover preserved
+    assert grid[3, 5, 5] == 1.0  # cave ceiling preserved
+    assert grid[4, 8, 5] == 1.0  # hazard preserved
+    assert grid[5, 2, 5] == 1.0  # melee zombie 3 blocks ahead -> row 5-3=2, col 5
+    assert grid[6, 0, 5] == 1.0  # distant skeleton 12 blocks ahead clamped to perimeter row 0, col 5
+    assert grid[7, 5, 7] == 1.0  # fusing creeper 2 blocks right -> row 5, col 5+2=7
+    assert grid[8, 5, 3] == 1.0  # ally 2 blocks left -> row 5, col 5-2=3
+
+    se12 = [0.0, 0.4, 0.0, 1.0, 0, 0, 0, 0, 1.0, 0.7, 0.0, 0.0]
+    obs_v4 = build_nvn_obs(raw, ents, obs_v2=True, ego_centric=True, self_equip=se12, self_equip_size=SELF_STATE_SIZE)
+    obs_v5 = build_nvn_obs(
+        raw, ents, obs_v2=True, ego_centric=True, self_equip=se12, self_equip_size=SELF_STATE_SIZE,
+        terrain_grid=tgrid.reshape(-1), spatial_grid=SPATIAL_GRID_SIZE,
+    )
+    assert obs_v4.shape == (V4_OBS_SIZE,)
+    assert obs_v5.shape == (V5_OBS_SIZE,)
+
+    # Zero-init warm-start from non-spatial v4 checkpoint into spatial_grid=11 v5 model
+    torch.manual_seed(7)
+    base_v4 = RecurrentEntityPointerPolicy(
+        hidden=32, heads=4, obs_v2=True, num_roles=2,
+        self_equip_size=SELF_STATE_SIZE, role_film=True, spatial_grid=0,
+    ).eval()
+    ckpt = tmp_path / "v4_flat.pt"
+    save_shared_policy(base_v4, ckpt, ego_centric=True)
+
+    spatial_v5, _ = load_shared_policy(
+        str(ckpt), num_roles=2, self_equip_size=SELF_STATE_SIZE, role_film=True, spatial_grid=11,
+    )
+    spatial_v5.eval()
+    assert spatial_v5.spatial_grid == 11
+    with torch.no_grad():
+        o4 = base_v4.forward_obs(obs_v4, max_entities=7)
+        o5 = spatial_v5.forward_obs(obs_v5, max_entities=7)
+        assert torch.allclose(o4.target_logits, o5.target_logits, atol=1e-5)
+        for la, lb in zip(o4.action_logits, o5.action_logits):
+            assert torch.allclose(la, lb, atol=1e-5)
+
+    # Critic and actor gradient flow on v5 spatial obs
+    critic = EntityValueNet(hidden=32, heads=4, self_equip_size=SELF_STATE_SIZE, spatial_grid=11)
+    v_out = critic(torch.as_tensor(obs_v5).unsqueeze(0), torch.zeros(1, 5))
+    v_out.sum().backward()
+    assert critic.encoder.spatial_encoder is not None
+    assert critic.encoder.spatial_encoder.out_proj.weight.grad is not None
+
+    # Food sustain shaping: safe eating behind cover / > 3.5 blocks vs unsafe close-range eating
+    safe_ents = [{"present": True, "kind": "zombie", "isAlly": False, "distance": 4.2, "dx": 4.2, "dz": 0.0, "health": 20.0, "visible": 1}]
+    close_ents = [{"present": True, "kind": "zombie", "isAlly": False, "distance": 1.8, "dx": 1.8, "dz": 0.0, "health": 20.0, "visible": 1}]
+    cover_ents = [{"present": True, "kind": "skeleton", "isAlly": False, "distance": 2.2, "dx": 2.2, "dz": 0.0, "health": 20.0, "visible": 0}]
+    o_safe = build_nvn_obs(raw, safe_ents, obs_v2=True, ego_centric=True, self_equip=se12, self_equip_size=SELF_STATE_SIZE)
+    raw_healed = raw.copy(); raw_healed[0] = 0.65
+    o_healed = build_nvn_obs(raw_healed, safe_ents, obs_v2=True, ego_centric=True, self_equip=se12, self_equip_size=SELF_STATE_SIZE)
+    o_close = build_nvn_obs(raw, close_ents, obs_v2=True, ego_centric=True, self_equip=se12, self_equip_size=SELF_STATE_SIZE)
+    o_cover = build_nvn_obs(raw, cover_ents, obs_v2=True, ego_centric=True, self_equip=se12, self_equip_size=SELF_STATE_SIZE)
+    assert food_sustain_shaping(o_safe, o_safe, 1, food_coef=0.5) > 0.1
+    assert food_sustain_shaping(o_cover, o_cover, 1, food_coef=0.5) > 0.1
+    assert food_sustain_shaping(o_safe, o_healed, 1, food_coef=0.5) > 1.5
+    assert food_sustain_shaping(o_close, o_close, 1, food_coef=0.5) < -0.1
+
+    mix = parse_terrain_mix("flat:0.3,micro:0.5,cave:0.2")
+    assert len(mix) == 3 and abs(sum(p for _, p in mix) - 1.0) < 1e-6
+
+
+def test_use_head_physical_masking_and_zero_grad():
+    from mc_rl.entity_pointer import SELF_STATE_SIZE, SPATIAL_GRID_SIZE
+
+    torch.manual_seed(31)
+    model = RecurrentEntityPointerPolicy(
+        hidden=32, heads=4, obs_v2=True, num_roles=2,
+        self_equip_size=SELF_STATE_SIZE, role_film=True, spatial_grid=SPATIAL_GRID_SIZE,
+    )
+    with torch.no_grad():
+        # Strongly prefer use=1 if unmasked
+        model.action_heads[6].bias.copy_(torch.tensor([-5.0, 5.0, 4.0]))
+
+    raw = np.zeros(40, dtype=np.float32); raw[0] = 0.55
+    ents = [{"present": True, "kind": "zombie", "isAlly": False, "distance": 4.0, "dx": 4.0, "dz": 0.0, "health": 20.0, "visible": 1}]
+    tgrid = np.zeros(5 * 11 * 11, dtype=np.float32)
+
+    obs_nofood = build_nvn_obs(
+        raw, ents, obs_v2=True, ego_centric=True,
+        self_equip=[0.0, 0.4, 0.0, 1.0, 0, 0, 0, 0, 0.0, 0.6, 0.0, 0.0],
+        self_equip_size=SELF_STATE_SIZE, terrain_grid=tgrid, spatial_grid=SPATIAL_GRID_SIZE,
+    )
+    obs_full = build_nvn_obs(
+        raw, ents, obs_v2=True, ego_centric=True,
+        self_equip=[0.0, 0.4, 0.0, 1.0, 0, 0, 0, 0, 1.0, 1.0, 0.0, 0.0],
+        self_equip_size=SELF_STATE_SIZE, terrain_grid=tgrid, spatial_grid=SPATIAL_GRID_SIZE,
+    )
+    obs_hungry = build_nvn_obs(
+        raw, ents, obs_v2=True, ego_centric=True,
+        self_equip=[0.0, 0.4, 0.0, 1.0, 0, 0, 0, 0, 1.0, 0.8, 0.0, 0.0],
+        self_equip_size=SELF_STATE_SIZE, terrain_grid=tgrid, spatial_grid=SPATIAL_GRID_SIZE,
+    )
+
+    with torch.no_grad():
+        a_nf, _, _, _ = model.act(obs_nofood, max_entities=7, deterministic=True)
+        a_fl, _, _, _ = model.act(obs_full, max_entities=7, deterministic=True)
+        a_hg, _, _, _ = model.act(obs_hungry, max_entities=7, deterministic=True)
+        assert int(a_nf[7]) == 0
+        assert int(a_fl[7]) == 0
+        assert int(a_hg[7]) == 1
+
+    # Masked steps must produce zero gradient on action_heads[6] so non-food steps never suppress use=1.
+    model.zero_grad()
+    lp_m, ent_m, _, _ = model.evaluate_obs_actions(
+        torch.as_tensor(np.stack([obs_nofood, obs_full]), dtype=torch.float32),
+        torch.tensor([[1, 1, 0, 0, 0, 0, 1, 0], [1, 1, 0, 0, 0, 0, 1, 0]], dtype=torch.long),
+        max_entities=7,
+    )
+    (-lp_m.mean() - 0.01 * ent_m.mean()).backward()
+    assert model.action_heads[6].bias.grad is not None
+    assert float(model.action_heads[6].bias.grad.abs().max()) < 1e-6
+
+    # Unmasked hungry-with-food step must backpropagate non-zero gradient into action_heads[6].
+    model.zero_grad()
+    lp_h, ent_h, _, _ = model.evaluate_obs_actions(
+        torch.as_tensor(obs_hungry, dtype=torch.float32).unsqueeze(0),
+        torch.tensor([[1, 1, 0, 0, 0, 0, 1, 1]], dtype=torch.long),
+        max_entities=7,
+    )
+    (-lp_h.mean() - 0.01 * ent_h.mean()).backward()
+    assert float(model.action_heads[6].bias.grad.abs().max()) > 1e-3

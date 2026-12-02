@@ -46,6 +46,8 @@ import {
   buildLiveNvnPayload,
   clearNvnCombatControls,
   createNvnCombatBodyState,
+  equipBestMeleeWeaponIfAvailable,
+  equipOffhandShieldIfAvailable,
 } from '../rl/nvnPolicyCombat.js';
 
 const require = createRequire(import.meta.url);
@@ -120,9 +122,15 @@ export function isHostileEntity(bot: Bot, entity: any): boolean {
   if (!entity || entity.username) return false;
   const type = typeof entity.type === 'string' ? entity.type.toLowerCase() : '';
   if (type === 'player') return false;
-  const name = typeof entity.name === 'string' ? entity.name : '';
+  const rawName = typeof entity.name === 'string' ? entity.name : '';
+  const name = rawName.startsWith('minecraft:') ? rawName.slice('minecraft:'.length) : rawName;
   const def = registryOf(bot as any)?.entitiesByName?.[name];
   if (def?.type === 'hostile') return true;
+  if (def?.type === 'other') return false;
+  // Some hostile mobs in minecraft-data 1.21.6 (e.g. phantom, ghast, slime,
+  // magma_cube, shulker, ender_dragon, hoglin) carry type='mob'/'animal' with
+  // category='Hostile mobs'. Recognise all whitelisted hostile mob names too.
+  if (REFLEX_HOSTILE_SET.has(name)) return true;
   return false;
 }
 
@@ -151,6 +159,10 @@ function nearestHostile(bot: Bot, radius: number): any | null {
     }
   }
   return best;
+}
+
+export function hasNearbyHostile(bot: Bot, radius: number): boolean {
+  return nearestHostile(bot, radius) !== null;
 }
 
 function distance(a: any, b: any): number {
@@ -279,7 +291,7 @@ const REFLEX_PARAMS_SCHEMA = {
   properties: {
     mode: { type: 'string', enum: ['lava', 'oxygen', 'eat', 'flee', 'pvp', 'unstuck', 'regroup'] },
     targetId: { type: 'integer' },
-    durationMs: { type: 'integer', minimum: 100, maximum: 5000 },
+    durationMs: { type: 'integer', minimum: 100, maximum: 15000 },
     // regroup passes a follow distance (1..16); the skill reads it as
     // params.distance, so the schema must allow it.
     distance: { type: 'integer', minimum: 1, maximum: 16 },
@@ -384,6 +396,9 @@ async function runBoundedReflexCombat(
   const deadline = Date.now() + durationMs;
   let usedNvn = false;
 
+  await equipBestMeleeWeaponIfAvailable(bot);
+  await equipOffhandShieldIfAvailable(bot);
+
   if (nvnClient) {
     const botKey = String(bot.username ?? 'Companion');
     const anchor = bot.entity?.position ?? target.position ?? { x: 0, y: 64, z: 0 };
@@ -393,17 +408,44 @@ async function runBoundedReflexCombat(
     }
     let ok = await nvnClient.reset([botKey]);
     if (ok) {
+      const clearWindowMs = durationMs > 2000 ? 600 : 0;
+      let clearSince: number | null = null;
+      let currentTarget: any = target;
       try {
         while (Date.now() < deadline && !signal.aborted) {
-          if (!bot.entities?.[target.id]) break;
+          // Yield immediately if health drops into emergency flee range.
+          const hp = numberOr(bot.health, 20);
+          if (durationMs > 2000 && hp <= 6) break;
+          const liveTarget = bot.entities?.[currentTarget.id];
+          const targetOutOfRange =
+            durationMs > 2000 &&
+            liveTarget?.position &&
+            bot.entity?.position &&
+            distance(bot.entity.position, liveTarget.position) > 14;
+          if (!liveTarget || targetOutOfRange) {
+            const nextThreat = durationMs > 2000 ? nearestHostile(ctx.bot, 7) : null;
+            if (nextThreat) {
+              currentTarget = nextThreat;
+              clearSince = null;
+            } else if (clearWindowMs <= 0) {
+              break;
+            } else {
+              if (clearSince === null) clearSince = Date.now();
+              if (Date.now() - clearSince >= clearWindowMs) break;
+              await sleepAbortable(Math.min(100, clearWindowMs), signal);
+              continue;
+            }
+          } else {
+            clearSince = null;
+          }
           const remainingRatio = Math.max(0, (deadline - Date.now()) / Math.max(durationMs, 1));
           const built = buildLiveNvnPayload(bot, {
             hostPlayer: ctx.hostPlayer,
             allowedHostiles: allowed,
-            anchor,
-            radius: 12,
+            anchor: bot.entity?.position ?? anchor,
+            radius: 14,
             state: nvnState,
-            priorityTargetId: target.id,
+            priorityTargetId: currentTarget.id,
             remainingRatio,
           });
           const res = await nvnClient.act(botKey, built.payload);
@@ -429,14 +471,30 @@ async function runBoundedReflexCombat(
   }
   const pvp = watchPvp(ctx.bot);
   try {
+    let activeTarget: any = target;
     if (pvp) {
       void Promise.resolve()
-        .then(() => pvp.attack(target))
+        .then(() => pvp.attack(activeTarget))
         .catch(() => undefined);
     } else {
-      await tracked(ctx, 'reflex-attack', bot.attack(target));
+      await tracked(ctx, 'reflex-attack', bot.attack(activeTarget));
     }
-    await sleepAbortable(remainingMs, signal);
+    const pollStep = durationMs > 2000 ? 150 : remainingMs;
+    while (Date.now() < deadline && !signal.aborted) {
+      if (durationMs > 2000 && numberOr(bot.health, 20) <= 6) break;
+      if (!bot.entities?.[activeTarget.id]) {
+        const nextThreat = durationMs > 2000 ? nearestHostile(ctx.bot, 7) : null;
+        if (!nextThreat) break;
+        activeTarget = nextThreat;
+        if (pvp) {
+          void Promise.resolve()
+            .then(() => pvp.attack(activeTarget))
+            .catch(() => undefined);
+        }
+      }
+      const waitMs = Math.min(pollStep, Math.max(0, deadline - Date.now()));
+      if (waitMs > 0) await sleepAbortable(waitMs, signal);
+    }
   } finally {
     stopPvp(ctx.bot);
   }
@@ -446,10 +504,10 @@ async function runBoundedReflexCombat(
 const guardHostSkill: SkillDefinition<{ targetId?: number; durationMs?: number }> = {
   id: REFLEX_SKILL_IDS.guardHost,
   title: 'Reflex: guard host',
-  description: 'Limited pvp against the confirmed attacker of the host for about 1.2 s.',
+  description: 'Bounded combat against the confirmed attacker of the host until threat clears.',
   paramsSchema: REFLEX_PARAMS_SCHEMA as unknown as Record<string, unknown>,
   interruptible: true,
-  maxRuntimeMs: 4000,
+  maxRuntimeMs: 16000,
   cleanupMs: 500,
   preconditions: (): PreconditionResult => ({ ok: true, reasons: [] }),
   async run(ctx, params, signal): Promise<SkillRunResult> {
@@ -505,10 +563,10 @@ const unstuckSkill: SkillDefinition<{ durationMs?: number }> = {
 const selfDefenseSkill: SkillDefinition<{ targetId?: number; durationMs?: number }> = {
   id: REFLEX_SKILL_IDS.selfDefense,
   title: 'Reflex: self defense',
-  description: 'Reselect a hostile within 6 blocks and pvp it for about 1.2 s.',
+  description: 'Reselect a hostile within 6 blocks and fight continuously until threat clears.',
   paramsSchema: REFLEX_PARAMS_SCHEMA as unknown as Record<string, unknown>,
   interruptible: true,
-  maxRuntimeMs: 4000,
+  maxRuntimeMs: 16000,
   cleanupMs: 500,
   preconditions: (): PreconditionResult => ({ ok: true, reasons: [] }),
   async run(ctx, params, signal): Promise<SkillRunResult> {
@@ -640,6 +698,8 @@ export interface ReflexDeps {
   reflexOverridesPlayer?: boolean;
   /** Gate for regroup (the runtime supplies the current intent's movement flag). */
   movementAllowed?: () => boolean;
+  /** Max continuous combat engagement window for guardHost / selfDefense (ms). */
+  combatDurationMs?: number;
 }
 
 interface ActiveReflex {
@@ -892,13 +952,14 @@ export class ReflexEngine {
       now < cooldownUntil &&
       (!this.active || this.active.name !== GUARD_HOST || this.active.targetId !== confirmed.id);
 
+    const durationMs = this.deps.combatDurationMs ?? REFLEX_DURATIONS_MS[GUARD_HOST];
     return {
       name: GUARD_HOST,
       priority: REFLEX_PRIORITIES[GUARD_HOST],
       interrupt: 'all',
       skillId: REFLEX_SKILL_IDS.guardHost,
-      params: { targetId: confirmed.id, durationMs: 1200 },
-      durationMs: 1200,
+      params: { targetId: confirmed.id, durationMs },
+      durationMs,
       targetId: confirmed.id,
       bypassCooldown,
     };
@@ -940,13 +1001,14 @@ export class ReflexEngine {
   private triggerSelfDefense(): Candidate | null {
     const target = nearestHostile(this.deps.bot, 4);
     if (!target) return null;
+    const durationMs = this.deps.combatDurationMs ?? REFLEX_DURATIONS_MS[SELF_DEFENSE];
     return {
       name: SELF_DEFENSE,
       priority: REFLEX_PRIORITIES[SELF_DEFENSE],
       interrupt: 'all',
       skillId: REFLEX_SKILL_IDS.selfDefense,
-      params: { targetId: target.id, durationMs: 1200 },
-      durationMs: 1200,
+      params: { targetId: target.id, durationMs },
+      durationMs,
       targetId: target.id,
     };
   }

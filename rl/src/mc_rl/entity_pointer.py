@@ -31,7 +31,15 @@ OBS_SIZE = SELF_SIZE + K_ENTITIES * SLOT_SIZE + TEAM_SIZE + K_ENTITIES * TYPE_SI
 V2_TOKEN_SIZE = SLOT_SIZE + TYPE_SIZE + EQUIPMENT_SIZE + SPECIAL_SIZE
 V2_OBS_SIZE = SELF_SIZE + 7 * V2_TOKEN_SIZE + TEAM_SIZE
 SELF_EQUIP_SIZE = 4
+SELF_STATE_SIZE = 12  # [has_shield, weapon, armor, attack_cd, obs_f/l/r/b, has_food, food, shield_up, recent_dmg]
 V3_OBS_SIZE = V2_OBS_SIZE + SELF_EQUIP_SIZE
+V4_OBS_SIZE = V2_OBS_SIZE + SELF_STATE_SIZE
+SPATIAL_GRID_SIZE = 11
+SPATIAL_TERRAIN_CHANNELS = 5  # [floor_solid(y-1), feet_solid(y), head_solid(y+1), ceil_solid(y+2), hazard]
+SPATIAL_ENTITY_CHANNELS = 4   # [enemy_melee, enemy_ranged, enemy_creeper, ally]
+SPATIAL_CHANNELS = SPATIAL_TERRAIN_CHANNELS + SPATIAL_ENTITY_CHANNELS  # 9
+SPATIAL_FLAT_SIZE = SPATIAL_CHANNELS * SPATIAL_GRID_SIZE * SPATIAL_GRID_SIZE  # 1089
+V5_OBS_SIZE = V4_OBS_SIZE + SPATIAL_FLAT_SIZE  # 1818
 NON_TARGET_NVEC = (3, 3, 2, 2, 2, 2, 3)  # forward..use after target
 
 
@@ -119,23 +127,84 @@ def masks_from_slot(slot: torch.Tensor, target_only: bool = False):
     return valid
 
 
+def split_spatial_tail(obs, *, spatial_grid: int = 0, spatial_channels: int = SPATIAL_CHANNELS):
+    """Split optional trailing ``(C * G * G)`` flattened 2.5D spatial grid from obs."""
+    x = torch.as_tensor(obs, dtype=torch.float32)
+    if spatial_grid <= 0 or spatial_channels <= 0:
+        return x, None
+    squeeze = x.ndim == 1
+    if squeeze:
+        x = x.unsqueeze(0)
+    flat = int(spatial_channels) * int(spatial_grid) * int(spatial_grid)
+    if x.shape[-1] <= flat:
+        raise ValueError(f"obs dim {x.shape[-1]} too small for spatial tail {flat}")
+    prefix = x[:, :-flat]
+    grid = x[:, -flat:].reshape(-1, int(spatial_channels), int(spatial_grid), int(spatial_grid))
+    if squeeze:
+        return prefix[0], grid[0]
+    return prefix, grid
+
+
+class SpatialGridEncoder(nn.Module):
+    """Lightweight 2.5D Voxel-as-Channels + entity-overlay CNN with zero-init residual output.
+
+    Consumes ``(B, C, G, G)`` ego-centric terrain + semantic entity grids (default ``9 x 11 x 11``),
+    extracts a 7x7 receptive-field representation (global max + global avg + center cell), and
+    projects into ``hidden`` via a strictly zero-initialized linear layer so warm-starting from
+    flat-ground checkpoints produces bit-identical step-0 logits.
+    """
+
+    def __init__(self, in_channels: int = SPATIAL_CHANNELS, grid_size: int = SPATIAL_GRID_SIZE, hidden: int = 128):
+        super().__init__()
+        self.in_channels = int(in_channels)
+        self.grid_size = int(grid_size)
+        self.conv = nn.Sequential(
+            nn.Conv2d(self.in_channels, 16, kernel_size=3, padding=1),
+            nn.GELU(),
+            nn.Conv2d(16, 24, kernel_size=3, padding=1),
+            nn.GELU(),
+            nn.Conv2d(24, 32, kernel_size=3, padding=1),
+            nn.GELU(),
+        )
+        self.out_proj = nn.Linear(32 * 3, hidden)
+        nn.init.zeros_(self.out_proj.weight)
+        nn.init.zeros_(self.out_proj.bias)
+
+    def forward(self, grid: torch.Tensor) -> torch.Tensor:
+        if grid.ndim == 3:
+            grid = grid.unsqueeze(0)
+        feat = self.conv(grid)  # (B, 32, G, G)
+        g_max = feat.amax(dim=(2, 3))
+        g_avg = feat.mean(dim=(2, 3))
+        mid = self.grid_size // 2
+        center = feat[:, :, mid, mid]
+        return self.out_proj(torch.cat([g_max, g_avg, center], dim=-1))
+
+
 class EntityAttentionEncoder(nn.Module):
-    """Self token + entity tokens -> masked attention -> pooled embedding."""
+    """Self token + entity tokens -> masked attention -> pooled embedding (+ optional 2.5D spatial CNN)."""
 
     def __init__(self, hidden: int = 128, heads: int = 4, dropout: float = 0.0,
-                 obs_v2: bool = False, self_equip_size: int = 0):
+                 obs_v2: bool = False, self_equip_size: int = 0,
+                 spatial_grid: int = 0, spatial_channels: int = SPATIAL_CHANNELS):
         super().__init__()
         if hidden % heads:
             raise ValueError("hidden must be divisible by heads")
         self.hidden = hidden
         self.obs_v2 = bool(obs_v2)
         self.self_equip_size = int(self_equip_size)
+        self.spatial_grid = int(spatial_grid)
+        self.spatial_channels = int(spatial_channels) if self.spatial_grid > 0 else 0
         self.self_proj = nn.Linear(SELF_SIZE, hidden)
         self.team_proj = nn.Linear(TEAM_SIZE, hidden)
         self.self_equip_proj = nn.Linear(self.self_equip_size, hidden) if self.self_equip_size > 0 else None
         if self.self_equip_proj is not None:
             nn.init.zeros_(self.self_equip_proj.weight)
             nn.init.zeros_(self.self_equip_proj.bias)
+        self.spatial_encoder = (
+            SpatialGridEncoder(in_channels=self.spatial_channels, grid_size=self.spatial_grid, hidden=hidden)
+            if self.spatial_grid > 0 else None
+        )
         input_size = SLOT_SIZE + TYPE_SIZE + (EQUIPMENT_SIZE + SPECIAL_SIZE if self.obs_v2 else 0)
         self.entity_proj = nn.Sequential(
             nn.Linear(input_size, hidden),
@@ -146,7 +215,8 @@ class EntityAttentionEncoder(nn.Module):
         self.norm = nn.LayerNorm(hidden)
         self.pool = nn.Sequential(nn.Linear(hidden, hidden), nn.GELU())
 
-    def forward(self, self_vec, slot, team, types, entity_mask=None, equipment=None, special=None, self_equip=None):
+    def forward(self, self_vec, slot, team, types, entity_mask=None, equipment=None, special=None,
+                self_equip=None, spatial=None):
         if self_vec.ndim == 1:
             self_vec, slot, team, types = (t.unsqueeze(0) for t in (self_vec, slot, team, types))
             if equipment is not None:
@@ -155,6 +225,8 @@ class EntityAttentionEncoder(nn.Module):
                 special = special.unsqueeze(0)
             if self_equip is not None:
                 self_equip = self_equip.unsqueeze(0)
+            if spatial is not None and spatial.ndim == 3:
+                spatial = spatial.unsqueeze(0)
         b, n, _ = slot.shape
         if entity_mask is None:
             entity_mask = slot[..., 0] > 0.5
@@ -180,6 +252,8 @@ class EntityAttentionEncoder(nn.Module):
         w = entity_mask.to(attn_out.dtype).unsqueeze(-1)
         pooled_ent = (ent_out * w).sum(1) / w.sum(1).clamp_min(1.0)
         embedding = self.pool(self_out + pooled_ent)
+        if self.spatial_encoder is not None and spatial is not None:
+            embedding = embedding + self.spatial_encoder(spatial)
         return embedding, ent_out
 
 
@@ -302,13 +376,16 @@ class RecurrentEntityPointerPolicy(nn.Module):
 
     def __init__(self, hidden: int = 128, heads: int = 4, dropout: float = 0.0,
                  obs_v2: bool = False, identity_size: int = 0, a2_adapter: bool = False,
-                 num_roles: int = 0, self_equip_size: int = 0, role_film: bool = False):
+                 num_roles: int = 0, self_equip_size: int = 0, role_film: bool = False,
+                 spatial_grid: int = 0, spatial_channels: int = SPATIAL_CHANNELS):
         super().__init__()
         self.hidden = hidden
         self.obs_v2 = bool(obs_v2)
         self.num_roles = int(num_roles)
         self.self_equip_size = int(self_equip_size)
         self.role_film = bool(role_film) and self.num_roles > 0
+        self.spatial_grid = int(spatial_grid)
+        self.spatial_channels = int(spatial_channels) if self.spatial_grid > 0 else 0
         self.a2_adapter = None
         if a2_adapter:
             self.a2_adapter = nn.Sequential(nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, hidden))
@@ -341,6 +418,8 @@ class RecurrentEntityPointerPolicy(nn.Module):
         self.encoder = EntityAttentionEncoder(
             hidden=hidden, heads=heads, dropout=dropout, obs_v2=obs_v2,
             self_equip_size=self.self_equip_size,
+            spatial_grid=self.spatial_grid,
+            spatial_channels=self.spatial_channels if self.spatial_grid > 0 else SPATIAL_CHANNELS,
         )
         self.rnn = nn.LSTMCell(hidden, hidden)
         self.target = PointerTargetHead(hidden)
@@ -353,7 +432,7 @@ class RecurrentEntityPointerPolicy(nn.Module):
                 torch.zeros(batch, self.hidden, device=device))
 
     def forward(self, self_vec, slot, team, types, entity_mask=None, target_mask=None, hidden=None,
-                equipment=None, special=None, identity=None, self_equip=None):
+                equipment=None, special=None, identity=None, self_equip=None, spatial=None):
         if identity is not None and identity.ndim == 1:
             identity = identity.unsqueeze(0)
         if self_vec.ndim == 1:
@@ -364,11 +443,14 @@ class RecurrentEntityPointerPolicy(nn.Module):
                 special = special.unsqueeze(0)
             if self_equip is not None:
                 self_equip = self_equip.unsqueeze(0)
+            if spatial is not None and spatial.ndim == 3:
+                spatial = spatial.unsqueeze(0)
         b = slot.shape[0]
         if hidden is None:
             hidden = self.zero_hidden(b, slot.device)
         emb, tokens = self.encoder(
-            self_vec, slot, team, types, entity_mask, equipment, special, self_equip=self_equip,
+            self_vec, slot, team, types, entity_mask, equipment, special,
+            self_equip=self_equip, spatial=spatial,
         )
         if self.identity_proj is not None and identity is not None:
             emb = emb + self.identity_proj(identity)
@@ -397,24 +479,33 @@ class RecurrentEntityPointerPolicy(nn.Module):
             no_shield = (self_equip[:, 0] < 0.5).unsqueeze(-1)
             shield_mask = torch.cat([torch.zeros_like(no_shield), no_shield], dim=-1)
             action_logits[3] = action_logits[3].masked_fill(shield_mask, -1e4)
+            # Mask out invalid use=1/2 when physically unable to eat (has_food == 0 or food_level >= 0.98).
+            if self.self_equip_size >= 10:
+                cannot_eat = ((self_equip[:, 8] < 0.5) | (self_equip[:, 9] >= 0.98)).unsqueeze(-1)
+                use_mask = torch.cat([torch.zeros_like(cannot_eat), cannot_eat, cannot_eat], dim=-1)
+                action_logits[6] = action_logits[6].masked_fill(use_mask, -1e4)
         return RecurrentPointerOutput(target_logits, action_logits, self.critic(h_act), h_act, tokens, hidden)
 
     def role_probs_from_obs(self, obs, max_entities: int = K_ENTITIES) -> Optional[torch.Tensor]:
         """Compute differentiable latent-role probabilities directly from an obs batch."""
         if self.role_selector is None:
             return None
+        base_obs, spatial = split_spatial_tail(
+            obs, spatial_grid=self.spatial_grid, spatial_channels=self.spatial_channels,
+        )
         self_equip = None
         if self.obs_v2 and self.self_equip_size > 0:
             self_vec, slot, team, types, equipment, special, self_equip = obs_to_tokens_v3(
-                obs, max_entities, self_equip_size=self.self_equip_size,
+                base_obs, max_entities, self_equip_size=self.self_equip_size,
             )
         elif self.obs_v2:
-            self_vec, slot, team, types, equipment, special = obs_to_tokens_v2(obs, max_entities)
+            self_vec, slot, team, types, equipment, special = obs_to_tokens_v2(base_obs, max_entities)
         else:
-            self_vec, slot, team, types = obs_to_tokens(obs, max_entities)
+            self_vec, slot, team, types = obs_to_tokens(base_obs, max_entities)
             equipment = special = None
         emb, _ = self.encoder(
-            self_vec, slot, team, types, masks_from_slot(slot), equipment, special, self_equip=self_equip,
+            self_vec, slot, team, types, masks_from_slot(slot), equipment, special,
+            self_equip=self_equip, spatial=spatial,
         )
         role_logits = self.role_selector(emb)
         if self.role_equip_skip is not None and self_equip is not None:
@@ -422,21 +513,24 @@ class RecurrentEntityPointerPolicy(nn.Module):
         return torch.softmax(role_logits, dim=-1)
 
     def forward_obs(self, obs, max_entities: int = K_ENTITIES, hidden=None, identity=None):
+        base_obs, spatial = split_spatial_tail(
+            obs, spatial_grid=self.spatial_grid, spatial_channels=self.spatial_channels,
+        )
         self_equip = None
         if self.obs_v2 and self.self_equip_size > 0:
             self_vec, slot, team, types, equipment, special, self_equip = obs_to_tokens_v3(
-                obs, max_entities, self_equip_size=self.self_equip_size,
+                base_obs, max_entities, self_equip_size=self.self_equip_size,
             )
         elif self.obs_v2:
-            self_vec, slot, team, types, equipment, special = obs_to_tokens_v2(obs, max_entities)
+            self_vec, slot, team, types, equipment, special = obs_to_tokens_v2(base_obs, max_entities)
         else:
-            self_vec, slot, team, types = obs_to_tokens(obs, max_entities)
+            self_vec, slot, team, types = obs_to_tokens(base_obs, max_entities)
             equipment = special = None
         entity_mask = masks_from_slot(slot)
         target_mask = masks_from_slot(slot, target_only=True)
         return self(
             self_vec, slot, team, types, entity_mask, target_mask, hidden,
-            equipment, special, identity, self_equip=self_equip,
+            equipment, special, identity, self_equip=self_equip, spatial=spatial,
         )
 
     @torch.no_grad()

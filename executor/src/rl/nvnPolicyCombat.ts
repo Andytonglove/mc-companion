@@ -53,7 +53,17 @@ export interface LiveNvnBotPayload {
   raw: number[];
   entities: LiveNvnEntity[];
   selfYaw: number;
-  selfEquip: [number, number, number, number];
+  /**
+   * 12-d self-equipment & local survival state vector:
+   * `[hasShield, weaponNorm, armorNorm, attackCd, obsFront, obsLeft, obsRight, obsBack, hasFood, foodNorm, shieldRaised, recentDamageNorm]`.
+   * Legacy 4-d checkpoints automatically slice `[:4]` on the inference server.
+   */
+  selfEquip: number[];
+  /**
+   * Optional 2.5D ego-centric height-slice terrain grid (`5 * 11 * 11 = 605`):
+   * `[floor_solid(y-1), feet_solid(y), head_solid(y+1), ceil_solid(y+2), hazard]`.
+   */
+  terrainGrid?: number[];
 }
 
 export interface NvnPolicyActionResult {
@@ -81,12 +91,156 @@ export interface NvnPolicyClientOptions {
 
 export interface NvnCombatBodyState {
   shieldRaised: boolean;
+  eatingFood: boolean;
   lastSwingAt: number;
   lastTargetId: number | null;
+  lastHealth: number | null;
+  recentDamage: number;
 }
 
 export function createNvnCombatBodyState(): NvnCombatBodyState {
-  return { shieldRaised: false, lastSwingAt: 0, lastTargetId: null };
+  return {
+    shieldRaised: false,
+    eatingFood: false,
+    lastSwingAt: 0,
+    lastTargetId: null,
+    lastHealth: null,
+    recentDamage: 0,
+  };
+}
+
+const EDIBLE_FOOD_SET = new Set([
+  'cooked_beef',
+  'cooked_porkchop',
+  'cooked_mutton',
+  'cooked_chicken',
+  'cooked_salmon',
+  'cooked_cod',
+  'cooked_rabbit',
+  'bread',
+  'baked_potato',
+  'golden_apple',
+  'enchanted_golden_apple',
+  'golden_carrot',
+  'apple',
+  'carrot',
+  'melon_slice',
+  'sweet_berries',
+  'pumpkin_pie',
+  'cookie',
+  'mushroom_stew',
+  'rabbit_stew',
+  'beetroot_soup',
+  'beef',
+  'porkchop',
+  'mutton',
+  'chicken',
+  'rabbit',
+]);
+
+const HAZARD_BLOCK_SET = new Set([
+  'lava',
+  'flowing_lava',
+  'fire',
+  'soul_fire',
+  'magma_block',
+  'cactus',
+  'sweet_berry_bush',
+  'water',
+  'flowing_water',
+  'campfire',
+  'soul_campfire',
+]);
+
+function findEdibleFoodItem(bot: Bot): any | null {
+  const anyBot = bot as any;
+  const inv = anyBot.inventory;
+  if (typeof inv?.items === 'function') {
+    for (const item of inv.items() ?? []) {
+      if (item && EDIBLE_FOOD_SET.has(stripNamespace(item.name ?? ''))) return item;
+    }
+  }
+  const slots: any[] = inv?.slots ?? [];
+  for (const item of slots) {
+    if (item && EDIBLE_FOOD_SET.has(stripNamespace(item.name ?? ''))) return item;
+  }
+  return null;
+}
+
+export function botHasEdibleFood(bot: Bot): boolean {
+  return findEdibleFoodItem(bot) !== null;
+}
+
+function blockNameAt(bot: Bot, x: number, y: number, z: number): string {
+  const anyBot = bot as any;
+  if (typeof anyBot.blockAt !== 'function') return '';
+  try {
+    const pos = anyBot.entity?.position;
+    if (!pos || typeof pos.offset !== 'function') return '';
+    const target = pos.offset(Math.floor(x) - pos.x, Math.floor(y) - pos.y, Math.floor(z) - pos.z);
+    const block = anyBot.blockAt(target);
+    return stripNamespace(block?.name ?? '');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Builds the 2.5D ego-centric height-slice grid (`5 * G * G`, default `5 * 11 * 11 = 605`)
+ * matching `tools/nvn-bridge.mjs` and `rl/src/mc_rl/nvn_target_env.py`:
+ *   - ch0: floor_solid (y-1)
+ *   - ch1: feet_solid  (y)
+ *   - ch2: head_solid  (y+1, LOS cover)
+ *   - ch3: ceil_solid  (y+2, cave low ceiling)
+ *   - ch4: hazard      (lava/fire/water/magma/cactus/deep drop >= 3)
+ */
+export function buildTerrainGrid(
+  bot: Bot,
+  selfPos: { x: number; y: number; z: number },
+  yaw: number,
+  gridSize = 11,
+): number[] {
+  const g = gridSize;
+  const half = Math.floor(g / 2);
+  const plane = g * g;
+  const out = new Array<number>(5 * plane).fill(0);
+  const anyBot = bot as any;
+  if (typeof anyBot.blockAt !== 'function' || typeof anyBot.entity?.position?.offset !== 'function') {
+    out.fill(1, 0, plane);
+    return out;
+  }
+  const fwdX = -Math.sin(yaw);
+  const fwdZ = -Math.cos(yaw);
+  const rightX = -fwdZ;
+  const rightZ = fwdX;
+  const baseY = Math.floor(selfPos.y + 0.05);
+
+  for (let r = 0; r < g; r += 1) {
+    const df = half - r;
+    for (let c = 0; c < g; c += 1) {
+      const dr = c - half;
+      const wx = selfPos.x + df * fwdX + dr * rightX;
+      const wz = selfPos.z + df * fwdZ + dr * rightZ;
+      const idx = r * g + c;
+      const floorSolid = solidAt(bot, Math.floor(wx), baseY - 1, Math.floor(wz)) ? 1 : 0;
+      const feetSolid = solidAt(bot, Math.floor(wx), baseY, Math.floor(wz)) ? 1 : 0;
+      const headSolid = solidAt(bot, Math.floor(wx), baseY + 1, Math.floor(wz)) ? 1 : 0;
+      const ceilSolid = solidAt(bot, Math.floor(wx), baseY + 2, Math.floor(wz)) ? 1 : 0;
+      const feetName = blockNameAt(bot, wx, baseY, wz);
+      const floorName = blockNameAt(bot, wx, baseY - 1, wz);
+      const deepDrop =
+        !floorSolid &&
+        !solidAt(bot, Math.floor(wx), baseY - 2, Math.floor(wz)) &&
+        !solidAt(bot, Math.floor(wx), baseY - 3, Math.floor(wz));
+      const hazard = HAZARD_BLOCK_SET.has(feetName) || HAZARD_BLOCK_SET.has(floorName) || deepDrop ? 1 : 0;
+      out[idx] = floorSolid;
+      out[plane + idx] = feetSolid;
+      out[2 * plane + idx] = headSolid;
+      out[3 * plane + idx] = ceilSolid;
+      out[4 * plane + idx] = hazard;
+    }
+  }
+  return out;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -243,6 +397,15 @@ export function buildLiveNvnPayload(bot: Bot, opts: BuildPayloadOptions): BuiltL
     const isCreeper = bareName === 'creeper';
     const creeperFuse = isCreeper && (ent.metadata?.[16] === 1 || horizDist < 3.0) ? 1 : 0;
     const bowDrawn = isBowMob && Boolean((ent.metadata?.[8] ?? 0) & 0x10) ? 1 : 0;
+    const isHeavyBoss = bareName === 'piglin_brute' || bareName === 'ravager';
+    const isArmedMob = bareName === 'vindicator' || bareName === 'wither_skeleton' || bareName === 'zombified_piglin';
+    const entHeldName = stripNamespace(ent.heldItem?.name ?? ent.equipment?.[0]?.name ?? '');
+    const entHeldTier = itemTier(entHeldName);
+    const mobWeaponTier = Math.max(isHeavyBoss ? 4 : isArmedMob ? 3 : 0, entHeldTier);
+    const entEquipment: any[] = Array.isArray(ent.equipment) ? ent.equipment : [];
+    const entArmorTier = Math.max(0, ...entEquipment.slice(2, 6).map((item) => itemTier(item?.name ?? '')));
+    const entOffhand = stripNamespace(entEquipment[1]?.name ?? '');
+    const entHasShield = entOffhand.includes('shield') || entHeldName.includes('shield') ? 1 : 0;
     const rec: LiveNvnEntity = {
       id: typeof ent.id === 'number' ? ent.id : null,
       name: isHost ? opts.hostPlayer : `${bareName}_${ent.id}`,
@@ -263,10 +426,10 @@ export function buildLiveNvnPayload(bot: Bot, opts: BuildPayloadOptions): BuiltL
       bearing,
       visible: true,
       threat: isHost ? 0 : clamp(1 - horizDist / 16, 0, 1) + (creeperFuse ? 0.5 : 0),
-      weaponTier: isHost ? 3 : (bareName === 'vindicator' || bareName === 'piglin_brute' ? 3 : 0),
-      armorTier: 0,
-      shield: 0,
-      bow: isBowMob ? 1 : 0,
+      weaponTier: isHost ? (entHeldTier || 3) : mobWeaponTier,
+      armorTier: entArmorTier,
+      shield: entHasShield,
+      bow: isBowMob || /bow|crossbow/.test(entHeldName) ? 1 : 0,
       potion: bareName === 'witch' ? 1 : 0,
       creeperFuse,
       bowDrawn,
@@ -286,9 +449,14 @@ export function buildLiveNvnPayload(bot: Bot, opts: BuildPayloadOptions): BuiltL
   const entities = chosen.map((c) => c.rec);
   const slotEntities = chosen.map((c) => c.entity);
 
-  const selfEquip = computeSelfEquip(bot, opts.state.lastSwingAt, now);
+  const selfEquipBase = computeSelfEquip(bot, opts.state.lastSwingAt, now);
   const raw = new Array<number>(40).fill(0);
-  raw[0] = clamp(Number(anyBot.health ?? 20) / 20, 0, 1);
+  const curHealth = typeof anyBot.health === 'number' && Number.isFinite(anyBot.health) ? anyBot.health : 20;
+  const stepDmg = opts.state.lastHealth != null ? Math.max(0, opts.state.lastHealth - curHealth) : 0;
+  opts.state.lastHealth = curHealth;
+  opts.state.recentDamage = stepDmg;
+
+  raw[0] = clamp(curHealth / 20, 0, 1);
   const relX = (selfPos.x - opts.anchor.x) / Math.max(opts.radius, 1);
   const relZ = (selfPos.z - opts.anchor.z) / Math.max(opts.radius, 1);
   raw[5] = clamp(relX, -1, 1);
@@ -299,15 +467,18 @@ export function buildLiveNvnPayload(bot: Bot, opts: BuildPayloadOptions): BuiltL
   raw[9] = clamp((Number(selfVel.x ?? 0) * fwd.x + Number(selfVel.z ?? 0) * fwd.z) / 0.6, -1, 1);
   raw[10] = clamp((Number(selfVel.x ?? 0) * right.x + Number(selfVel.z ?? 0) * right.z) / 0.6, -1, 1);
   raw[11] = clamp(Number(selfVel.y ?? 0) / 0.6, -1, 1);
-  raw[12] = selfEquip[3]; // attack cooldown
+  raw[12] = selfEquipBase[3]; // attack cooldown
   raw[18] = Number(selfPos.y ?? 64) / 100;
   raw[21] = 1;
   raw[23] = clamp(opts.remainingRatio ?? 0.9, 0, 1);
+  raw[24] = clamp(stepDmg / 20, 0, 1);
   raw[33] = selfEntity?.onGround ? 1 : 0;
   raw[34] = anyBot.controlState?.sprint ? 1 : 0;
-  raw[35] = stripNamespace(anyBot.heldItem?.name ?? '').includes('sword') ? 1 : 0;
-  raw[36] = opts.state.shieldRaised && selfEquip[0] > 0.5 ? 1 : 0;
-  raw[37] = selfEquip[2];
+  const heldBare = stripNamespace(anyBot.heldItem?.name ?? '');
+  raw[35] = heldBare.includes('sword') || heldBare.endsWith('_axe') ? 1 : 0;
+  const shieldUp = opts.state.shieldRaised && selfEquipBase[0] > 0.5 ? 1 : 0;
+  raw[36] = shieldUp;
+  raw[37] = selfEquipBase[2];
 
   const primary = enemies[0];
   if (primary) {
@@ -333,13 +504,27 @@ export function buildLiveNvnPayload(bot: Bot, opts: BuildPayloadOptions): BuiltL
   raw[31] = solidAt(bot, selfPos.x + right.x * 0.8, selfPos.y, selfPos.z + right.z * 0.8) ? 1 : 0;
   raw[32] = solidAt(bot, selfPos.x - fwd.x * 0.8, selfPos.y, selfPos.z - fwd.z * 0.8) ? 1 : 0;
 
+  const selfEquip: number[] = [
+    ...selfEquipBase,
+    raw[29],
+    raw[30],
+    raw[31],
+    raw[32],
+    botHasEdibleFood(bot) ? 1 : 0,
+    clamp(Number(anyBot.food ?? 20) / 20, 0, 1),
+    shieldUp,
+    raw[24],
+  ];
+
+  const terrainGrid = buildTerrainGrid(bot, selfPos, yaw, 11);
+
   return {
-    payload: { raw, entities, selfYaw: yaw, selfEquip },
+    payload: { raw, entities, selfYaw: yaw, selfEquip, terrainGrid },
     slotEntities,
   };
 }
 
-/** Releases all movement keys and lowers the shield; safe to call multiple times. */
+/** Releases all movement keys and lowers the shield / stops eating; safe to call multiple times. */
 export function clearNvnCombatControls(bot: Bot, state?: NvnCombatBodyState): void {
   const anyBot = bot as any;
   for (const ctrl of ['forward', 'back', 'left', 'right', 'jump', 'sprint']) {
@@ -349,13 +534,16 @@ export function clearNvnCombatControls(bot: Bot, state?: NvnCombatBodyState): vo
       // ignore
     }
   }
-  if (!state || state.shieldRaised) {
+  if (!state || state.shieldRaised || state.eatingFood) {
     try {
       anyBot.deactivateItem?.();
     } catch {
       // ignore
     }
-    if (state) state.shieldRaised = false;
+    if (state) {
+      state.shieldRaised = false;
+      state.eatingFood = false;
+    }
   }
 }
 
@@ -378,7 +566,7 @@ export async function applyNvnCombatAction(
 ): Promise<AppliedActionOutcome> {
   const anyBot = bot as any;
   const now = opts.now ?? Date.now();
-  const [targetIdx = 0, fwd = 0, strafe = 0, atk = 0, shld = 0, jmp = 0, spr = 0] = action;
+  const [targetIdx = 0, fwd = 0, strafe = 0, atk = 0, shld = 0, jmp = 0, spr = 0, use = 0] = action;
 
   let targetIdx0 = -1;
   if (targetIdx >= 1 && targetIdx <= built.payload.entities.length) {
@@ -408,6 +596,14 @@ export async function applyNvnCombatAction(
   const hasShield = botHasShield(bot);
   const wantShield = shld === 1 && hasShield;
   if (wantShield && !state.shieldRaised) {
+    if (state.eatingFood) {
+      try {
+        anyBot.deactivateItem?.();
+      } catch {
+        // ignore
+      }
+      state.eatingFood = false;
+    }
     try {
       anyBot.activateItem?.(true);
       state.shieldRaised = true;
@@ -423,20 +619,81 @@ export async function applyNvnCombatAction(
     state.shieldRaised = false;
   }
 
-  // Wilderness terrain assist: jump over 1-block obstacles when advancing or climbing toward target.
+  // Stage 2: 8th action head `use` — toggle semantics (`0=keep, 1=start_eat, 2=cancel_eat`)
+  // matching vanilla MC's 1.6s eating duration and `tools/nvn-bridge.mjs`.
+  const foodLevel = Number(anyBot.food ?? 20);
+  const offhandName = stripNamespace(anyBot.inventory?.slots?.[45]?.name ?? '');
+  const offhandFood = EDIBLE_FOOD_SET.has(offhandName);
+  const enemyTooClose = Boolean(targetRec && targetRec.distance <= 2.4);
+  const meleeInterrupt = atk === 1 && Boolean(targetRec && targetRec.distance <= 3.4);
+  const canEatNow = !wantShield && foodLevel < 20 && !enemyTooClose && !meleeInterrupt && botHasEdibleFood(bot);
+
+  if (state.eatingFood) {
+    if (use === 2 || !canEatNow) {
+      try {
+        anyBot.deactivateItem?.();
+      } catch {
+        // ignore
+      }
+      state.eatingFood = false;
+      if (!offhandFood) {
+        await equipBestMeleeWeaponIfAvailable(bot);
+      }
+    }
+  } else if (use === 1 && canEatNow) {
+    try {
+      if (offhandFood) {
+        anyBot.activateItem?.(true);
+        state.eatingFood = true;
+      } else {
+        const foodItem = findEdibleFoodItem(bot);
+        if (foodItem && typeof anyBot.equip === 'function') {
+          await Promise.resolve(anyBot.equip(foodItem, 'hand'));
+          anyBot.activateItem?.(false);
+          state.eatingFood = true;
+        }
+      }
+    } catch {
+      // ignore transient eat failure
+    }
+  }
+
+  // Wilderness terrain assist: jump over 1-block obstacles in any active movement
+  // direction (forward/back/left/right) or when climbing toward an elevated target.
   const obstacleAhead = fwd === 1 && (built.payload.raw[29] ?? 0) > 0.5;
+  const obstacleLeft = strafe === 1 && (built.payload.raw[30] ?? 0) > 0.5;
+  const obstacleRight = strafe === 2 && (built.payload.raw[31] ?? 0) > 0.5;
+  const obstacleBack = fwd === 2 && (built.payload.raw[32] ?? 0) > 0.5;
+  const obstacleBlocked = obstacleAhead || obstacleLeft || obstacleRight || obstacleBack;
   const stepUpNeeded = Boolean(targetRec && targetRec.dy > 0.6 && targetRec.distance < 4.5 && fwd === 1);
-  const wantJump = jmp === 1 || obstacleAhead || stepUpNeeded;
+  const wantJump = jmp === 1 || obstacleBlocked || stepUpNeeded;
 
   anyBot.setControlState?.('forward', fwd === 1);
   anyBot.setControlState?.('back', fwd === 2);
   anyBot.setControlState?.('left', strafe === 1);
   anyBot.setControlState?.('right', strafe === 2);
   anyBot.setControlState?.('jump', wantJump);
-  anyBot.setControlState?.('sprint', spr === 1 && fwd === 1 && !wantShield);
+  anyBot.setControlState?.('sprint', spr === 1 && fwd === 1 && !wantShield && !state.eatingFood);
 
   let attackedEntityId: number | null = null;
-  if (atk === 1 && targetEntity && targetRec && targetRec.distance <= 3.6) {
+  const eyeToCenterDist = targetRec
+    ? Math.hypot(targetRec.dx, targetRec.dy + targetRec.height * 0.5 - 1.62, targetRec.dz)
+    : Infinity;
+  const inMeleeReach = Boolean(
+    targetRec &&
+      ((targetRec.distance <= 3.6 && Math.abs(targetRec.dy) <= 1.8) || eyeToCenterDist <= 3.6),
+  );
+  const isFlyingMob = Boolean(
+    targetRec &&
+      (targetRec.kind === 'phantom' ||
+        targetRec.kind === 'blaze' ||
+        targetRec.kind === 'ghast' ||
+        targetRec.kind === 'vex' ||
+        targetRec.kind === 'breeze' ||
+        targetRec.kind === 'ender_dragon'),
+  );
+  const wantAttack = atk === 1 || (isFlyingMob && eyeToCenterDist <= 3.6);
+  if (wantAttack && targetEntity && targetRec && inMeleeReach) {
     const heldName = stripNamespace(anyBot.heldItem?.name ?? '');
     const cooldownMs = heldName.endsWith('_axe') ? 900 : 550;
     if (now - state.lastSwingAt >= cooldownMs) {
@@ -464,6 +721,40 @@ export async function applyNvnCombatAction(
   }
 
   return { targetEntity, attackedEntityId };
+}
+
+function meleeWeaponScore(name: string): number {
+  const bare = stripNamespace(name);
+  if (!bare.endsWith('_sword') && !bare.endsWith('_axe')) return -1;
+  const tier = itemTier(bare);
+  const kindBonus = bare.endsWith('_sword') ? 2 : 1;
+  return tier * 10 + kindBonus;
+}
+
+/** Equips the strongest sword/axe from inventory if it outranks the currently held item. */
+export async function equipBestMeleeWeaponIfAvailable(bot: Bot): Promise<boolean> {
+  const anyBot = bot as any;
+  const inv = anyBot.inventory;
+  if (!inv || typeof inv.items !== 'function' || typeof anyBot.equip !== 'function') return false;
+  const heldName = stripNamespace(anyBot.heldItem?.name ?? '');
+  const heldScore = meleeWeaponScore(heldName);
+  let best: { item: any; name: string; score: number } | null = null;
+  for (const item of inv.items() ?? []) {
+    if (!item || typeof item.name !== 'string') continue;
+    const score = meleeWeaponScore(item.name);
+    if (score < 0) continue;
+    if (!best || score > best.score) {
+      best = { item, name: stripNamespace(item.name), score };
+    }
+  }
+  if (!best) return heldScore >= 0;
+  if (best.name === heldName || best.score <= heldScore) return true;
+  try {
+    await Promise.resolve(anyBot.equip(best.item, 'hand'));
+    return stripNamespace(anyBot.heldItem?.name ?? '') === best.name;
+  } catch {
+    return false;
+  }
 }
 
 /** Equips a shield to off-hand if the bot owns one and off-hand is empty. */
