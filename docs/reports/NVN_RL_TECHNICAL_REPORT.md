@@ -168,7 +168,39 @@ flowchart TB
 
 ---
 
-## 五、当前边界与下一阶段演进方向
+## 五、实战与斗兽场视频演示
+
+### 1. 真实生存场景即时近战（零样本部署）
+实际 1.21.6 生存世界中遭遇怪物时，Executor 实时调用 10Hz 近战策略执行走位、拉扯与击杀：
+
+https://github.com/user-attachments/assets/a79cfc34-fa0f-423c-af45-fa0d5eb8361f
+
+### 2. 统一单权重动态角色自涌现（肉盾 + DPS 协同打怪）
+双 Bot 使用**同一份共享权重**合作打怪，在无人工角色标签下自发分化出前排抗伤肉盾与后排输出 DPS：
+
+https://github.com/user-attachments/assets/a512c0e9-5b14-4f98-b850-25a639f05d5d
+
+### 3. `Kite-v1` 少打多与双人打怪风筝（僵尸 + 骷髅）
+单 Bot 面对近战 + 远程混合怪群的冷却拉扯风筝：
+
+https://github.com/user-attachments/assets/e132a061-5f04-405e-b4c2-51624ebe229f
+
+双 Bot 协同清剿僵尸 + 骷髅：
+
+https://github.com/user-attachments/assets/37524925-d25c-4a46-a617-b48c33f58008
+
+### 4. `Kite-v1` 多人规模 NvN 对抗（蓝方 RL vs 红方脚本 Bot）
+2v2 标准对抗：
+
+https://github.com/user-attachments/assets/a6eddb77-0517-4dcf-94e0-6f2132cfda7b
+
+4v4 规模团战泛化：
+
+https://github.com/user-attachments/assets/c7809aa1-a837-4a13-bfa3-87b56c82325b
+
+---
+
+## 六、当前边界与下一阶段演进方向
 
 1. **吃肉时机精细化**：当前残血与满血略饿时的进食概率接近（虽有近身挥剑自动打断兜底），后续可增加 `is_eating` 状态位并强化满血进食惩罚，将残血食物局推向 65%+；
 2. **带盾主动格挡**：当前模型在带盾局偏向纯高机动走位拉扯，面对多只骷髅齐射时增加箭矢格挡激励可进一步降低承伤；

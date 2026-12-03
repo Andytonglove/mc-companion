@@ -62,5 +62,7 @@ __pycache__/
 validation/*.json
 validation/*.log
 
-# local-only research notes
+# local-only research notes & demo videos (hosted via GitHub user-attachments)
 docs/research/
+docs/assets/*.mp4
+docs/assets/compressed/

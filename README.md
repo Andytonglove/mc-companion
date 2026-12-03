@@ -19,6 +19,46 @@
 
 ---
 
+## 实战演示（Demo）
+
+### 1. 中文自然语言陪玩交互
+真实 1.21.6 服务端内，玩家通过公屏输入中文自然语言指令，Companion 实时路由、规划并执行反馈：
+
+https://github.com/user-attachments/assets/e753bfb1-1c5a-482d-a379-8f9cc1cad064
+
+### 2. 真实生存场景即时近战
+实际生存遭遇敌对生物时，Executor 实时接入 10Hz RL 策略执行高频走位与挥剑风筝：
+
+https://github.com/user-attachments/assets/a79cfc34-fa0f-423c-af45-fa0d5eb8361f
+
+### 3. 单权重自涌现分工：肉盾 + DPS 协同打怪
+两个 Bot 加载**完全相同的单份权重**，无人工角色标签，按局势与装备自发分化为「前排抗伤肉盾」与「外侧输出 DPS」协同清怪：
+
+https://github.com/user-attachments/assets/a512c0e9-5b14-4f98-b850-25a639f05d5d
+
+<details>
+<summary>展开更多斗兽场演示（1vN 少打多风筝 / 2v2 / 4v4 规模对抗）</summary>
+
+#### `Kite-v1` 单挑僵尸 + 骷髅（少打多冷却风筝）
+
+https://github.com/user-attachments/assets/e132a061-5f04-405e-b4c2-51624ebe229f
+
+#### `Kite-v1` 双 Bot 协同打僵尸 + 骷髅
+
+https://github.com/user-attachments/assets/37524925-d25c-4a46-a617-b48c33f58008
+
+#### `Kite-v1` 2v2 对抗（蓝方 RL vs 红方脚本 Bot）
+
+https://github.com/user-attachments/assets/a6eddb77-0517-4dcf-94e0-6f2132cfda7b
+
+#### `Kite-v1` 4v4 规模团战（蓝方 RL vs 红方脚本 Bot）
+
+https://github.com/user-attachments/assets/c7809aa1-a837-4a13-bfa3-87b56c82325b
+
+</details>
+
+---
+
 ## 核心成果
 
 ### 1. 真实 1.21.6 生存陪玩闭环

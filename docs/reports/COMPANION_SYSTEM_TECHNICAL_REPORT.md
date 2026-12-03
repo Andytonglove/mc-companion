@@ -120,3 +120,17 @@ Python 侧（`planner/`）作为无身体所有权的常驻守护进程，通过
 | `cross-language:http-chain` | 真实 Node 夹具 + Python 协调器端到端幂等契约 | **3 passed** |
 | `rl:unittest` + `rl:nvn-p0-pytest` | Task RL + NvN 实体指针/2.5D 网格/物理 Mask 回归 | **105 + 17 passed** |
 | `tools:*`（4 套件） | `nvn-rules`、`rcon`、`setup-rl-server`、`start-planner-dsh` | **43 / 43 PASS** |
+
+---
+
+## 六、真实 1.21.6 实服运行演示
+
+### 1. 玩家中文自然语言指令交互
+展示真人玩家通过公屏发送中文指令，经由混合意图路由、唯一身体调度器与技能/规划链路完成端到端响应与反馈：
+
+https://github.com/user-attachments/assets/e753bfb1-1c5a-482d-a379-8f9cc1cad064
+
+### 2. 实际游戏场景即时战斗策略
+展示真实生存场景下，Executor 通过 `:8940` TCP 策略服务实时驱动 10Hz 近战微操与护主/自卫：
+
+https://github.com/user-attachments/assets/a79cfc34-fa0f-423c-af45-fa0d5eb8361f
