@@ -61,3 +61,6 @@ __pycache__/
 # machine-local validation outputs (keep validation/README.md)
 validation/*.json
 validation/*.log
+
+# local-only research notes
+docs/research/

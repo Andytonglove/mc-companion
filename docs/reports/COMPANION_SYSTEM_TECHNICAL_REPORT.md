@@ -1,7 +1,7 @@
 # mc-companion 陪玩智能体系统架构与工程实现技术报告
 
 > **版本基线**：2026-12-03 · Minecraft Java **1.21.6** · 全仓回归 `verify-all.mjs` **13/13 套件全通过**  
-> **配套报告**：近战强化学习与 NvN 通用战斗架构详见 [NVN_RL_TECHNICAL_REPORT.md](NVN_RL_TECHNICAL_REPORT.md)；跨模块接口签名详见 [INTERFACES.md](../INTERFACES.md)。
+> **配套文档**：近战强化学习与 NvN 通用战斗架构详见 [NVN_RL_TECHNICAL_REPORT.md](NVN_RL_TECHNICAL_REPORT.md)；安装与运行步骤详见 [RUNBOOK.md](../RUNBOOK.md)。
 
 ---
 

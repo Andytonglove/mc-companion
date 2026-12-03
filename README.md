@@ -42,7 +42,7 @@
 
 ### 环境准备
 - **Java 21**（运行 Minecraft 1.21.6 服务端）、**Node.js 20+**（Executor 与工具）、**Python 3.11+**（Planner / Judge / RL 推理服务）
-- 首次初始化正式服、安装依赖与配置 `planner/.env` 请见 [`docs/RUNNING.md`](docs/RUNNING.md)。
+- 首次初始化正式服、安装依赖与配置 `planner/.env` 请见 [`docs/RUNBOOK.md`](docs/RUNBOOK.md)。
 
 ### 启动完整 5 服务陪玩栈
 
@@ -93,7 +93,7 @@ node scripts/verify-all.mjs
 |---|---|
 | **[陪玩系统架构与工程实现报告](docs/reports/COMPANION_SYSTEM_TECHNICAL_REPORT.md)** | 5 服务分层设计、唯一身体调度器、任务中断自动续跑、本地 JEV 路由、`/craft-check` 防幻觉与安全边界 |
 | **[NvN 通用近战强化学习技术报告（Phase 1–4B）](docs/reports/NVN_RL_TECHNICAL_REPORT.md)** | Entity-Pointer + 2.5D 地形 CNN + 物理 Mask 架构、域随机化与 Shaping、踩坑复盘及 1,600 局完整数据 |
-| **[运行手册（RUNNING.md）](docs/RUNNING.md)** | 完整安装、端口隔离、4 路训练集群、本地旁观斗兽场与排障指南 |
+| **[运行手册（RUNBOOK.md）](docs/RUNBOOK.md)** | 完整安装、端口隔离、4 路训练集群、本地旁观斗兽场与排障指南 |
 | **[交互式项目演示（Showcase）](docs/mc-companion-showcase.html)** | 浏览器直接打开的交互式架构与 RL 图解 |
 | **[冻结模型资产（Solo-Kite-v2）](artifacts/nvn-solo-kite-v2/README.md)** | 权重文件、`SHA256SUMS` 与 4 套 50-seed 评估 JSON |
 | **[全仓文档索引（docs/README.md）](docs/README.md)** | 跨模块接口契约、已知边界、历史阶段报告与仓库脚本清单 |
