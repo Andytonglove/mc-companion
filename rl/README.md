@@ -3,7 +3,7 @@
 Python 3.10+ / 3.11 package containing two isolated RL tracks for Minecraft Java **1.21.6**:
 
 1. **General NvN Melee Policy (Phase 1–4)**: `RecurrentEntityPointerPolicy` (717-d `obs_v2` / 721-d `selfEquip` ego-centric entity attention + LSTM + pointer target head + 7 action heads + dynamic latent roles / `role_film`) trained over `tools/nvn-bridge.mjs` across 4 isolated server shards (`scripts/nvn_cluster.py`), with frozen milestone assets in [`../artifacts/`](../artifacts/).
-2. **Task-oriented Single-Agent RL (`mc-rl-v2`)**: `duel` / `navigate` / `combat` over the authenticated Node RL bridge (`executor/dist/src/rl/server.js`), described in [`../AGENT_REPRODUCTION_SPEC.md`](../AGENT_REPRODUCTION_SPEC.md) and [`../docs/RL_TASKS.md`](../docs/RL_TASKS.md).
+2. **Task-oriented Single-Agent RL (`mc-rl-v2`)**: `duel` / `navigate` / `combat` over the authenticated Node RL bridge (`executor/dist/src/rl/server.js`), see [`../docs/reports/NVN_RL_TECHNICAL_REPORT.md`](../docs/reports/NVN_RL_TECHNICAL_REPORT.md) for overall RL architecture and milestones.
 
 Training and offline evaluation never touch the formal companion server (`.server/`). Phase 4 live inference in production `executor/` goes read-only over TCP to `scripts/nvn_live_policy_server.py` with automatic fallback to `mineflayer-pvp`.
 
@@ -57,7 +57,7 @@ python -B -m mc_rl.train --base-url http://127.0.0.1:8890 --task navigate --run-
 python -B -m mc_rl.evaluate --task navigate --model rl/runs/ppo-nav/final.zip --run-dir rl/runs/eval-nav --episodes 5
 ```
 
-Full NvN reproduction recipes are documented in [`../docs/reports/NVN_PHASE3_SHARED_ROLE_AND_EQUIP_REPORT_2026-11-27.md`](../docs/reports/NVN_PHASE3_SHARED_ROLE_AND_EQUIP_REPORT_2026-11-27.md) and [`../docs/reports/NVN_CTDE_TACTICAL_BREAKTHROUGH_2026-11-26.md`](../docs/reports/NVN_CTDE_TACTICAL_BREAKTHROUGH_2026-11-26.md).
+Full NvN architecture, evaluation benchmarks, and reproduction recipes are documented in [`../docs/reports/NVN_RL_TECHNICAL_REPORT.md`](../docs/reports/NVN_RL_TECHNICAL_REPORT.md) and [`../docs/RUNBOOK.md`](../docs/RUNBOOK.md).
 
 ## Tests
 

@@ -1,6 +1,6 @@
 # mc-executor
 
-Node.js / TypeScript 实时游戏执行层（Minecraft Java **1.21.6** + Mineflayer）：拥有唯一身体调度所有权、13 项确定性技能、安全反射、Loopback HTTP 桥、本地 JEV 意图路由与 Phase 4 NvN 实时战斗接入。
+Node.js / TypeScript 实时游戏执行层（Minecraft Java **1.21.6** + Mineflayer）：拥有唯一身体调度所有权（`P0–P4`）、19 项确定性技能、安全反射与 0ms 伴随表现、Loopback HTTP 桥、本地 JEV 意图路由与 Phase 4 NvN 实时战斗接入。
 
 ## 目录结构
 
@@ -53,4 +53,4 @@ npm test
 - 可选接入本地 JEV 路由：设置 `MC_INTENT_JUDGE_URL=http://127.0.0.1:8792`。
 - 可选接入 Phase 4 NvN 实战战斗：设置 `MC_NVN_POLICY_PORT=8940`（断线或超时会自动降级回 `mineflayer-pvp`）。
 
-详细接口契约见 [`../docs/INTERFACES.md`](../docs/INTERFACES.md)，完整启动顺序见 [`../docs/RUNNING.md`](../docs/RUNNING.md)。
+系统架构与模块边界见 [`../docs/reports/COMPANION_SYSTEM_TECHNICAL_REPORT.md`](../docs/reports/COMPANION_SYSTEM_TECHNICAL_REPORT.md)，完整启动顺序见 [`../docs/RUNBOOK.md`](../docs/RUNBOOK.md)。

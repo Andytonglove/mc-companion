@@ -51,7 +51,7 @@ in `AGENT_REPRODUCTION_SPEC.md` section 14.2 (or run `node scripts/verify-cross-
 
 ## Known limitations
 
-See [`../docs/KNOWN_GAPS.md`](../docs/KNOWN_GAPS.md) and module docstrings for the full list.
+See [`../docs/reports/COMPANION_SYSTEM_TECHNICAL_REPORT.md`](../docs/reports/COMPANION_SYSTEM_TECHNICAL_REPORT.md) and module docstrings for the full architecture and safety boundaries.
 Summarised: the goal templates are finite (not general NLU); not every bridge
 response branch is fully schema-validated; Python checkpoints do not make the
 Node in-memory ledger exactly-once across a Node crash; one-shot partial

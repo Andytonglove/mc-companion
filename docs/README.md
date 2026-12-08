@@ -1,7 +1,5 @@
 # mc-companion 文档索引
 
-> **语言 / Language**: **简体中文** · [English](README.en.md)
-
 本目录提供 `mc-companion` 的运行手册、两份综合技术报告、交互式架构演示以及全仓模块导览。
 
 ---
@@ -14,7 +12,6 @@
 | [`reports/COMPANION_SYSTEM_TECHNICAL_REPORT.md`](reports/COMPANION_SYSTEM_TECHNICAL_REPORT.md) | **陪玩系统架构与工程实现报告**：5 服务分层、唯一身体调度器、19 技能、反射中断续跑、本地 JEV 路由、`/craft-check` 防幻觉与回归验证 | 系统工程阅读 |
 | [`reports/NVN_RL_TECHNICAL_REPORT.md`](reports/NVN_RL_TECHNICAL_REPORT.md) | **NvN 通用近战强化学习综合技术报告（Phase 1–4B）**：Entity-Pointer + 2.5D 地形 CNN + 物理 Mask 架构、11 项底层踩坑复盘与 `Solo-Kite-v2` 1,600 局完整数据 | RL / 算法阅读 |
 | [`mc-companion-showcase.html`](mc-companion-showcase.html) | 交互式视觉演说与架构图解（浏览器直接打开） | 项目展示 |
-| [`ROADMAP_2026-12.md`](ROADMAP_2026-12.md) | **v2 路线图与演进记录**：自发协作型陪玩搭子主线（双系统 JEV+LLM 协作、真实感知与库存缺口引擎、Stage 0–3 落地进展与下阶段规划） | 规划与迭代 |
 
 ---
 

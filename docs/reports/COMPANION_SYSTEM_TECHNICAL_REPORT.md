@@ -1,7 +1,5 @@
 # mc-companion 陪玩智能体系统架构与工程实现技术报告
 
-> **语言 / Language**: **简体中文** · [English](COMPANION_SYSTEM_TECHNICAL_REPORT.en.md)
-
 > **版本基线**：2026-12-08（v2 · 自发协作型陪玩搭子架构）· Minecraft Java **1.21.6** · 19 项公开技能 · 双系统协作（System 1 本地 JEV + System 2 云端 LLM）  
 > **配套文档**：近战强化学习与 NvN 通用战斗架构详见 [NVN_RL_TECHNICAL_REPORT.md](NVN_RL_TECHNICAL_REPORT.md)；安装与运行步骤详见 [RUNBOOK.md](../RUNBOOK.md)。
 

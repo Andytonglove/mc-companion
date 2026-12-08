@@ -1,7 +1,5 @@
 # mc-companion 运行手册（Runbook）
 
-> **语言 / Language**: **简体中文** · [English](RUNBOOK.en.md)
-
 本手册说明如何从零安装、配置并运行 `mc-companion`：包括 **完整 5 服务中文陪玩链路**、**3 服务纯战斗测试模式**、**本地旁观斗兽场**、**4 路隔离 RL 训练/评估集群**、**全仓回归测试**与**常见排障**。
 
 > 命令默认按 macOS / Linux（zsh / bash）编写。**Windows（PowerShell）等价写法**：
