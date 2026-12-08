@@ -80,21 +80,23 @@
 
   .legend {
     display: flex;
-    gap: 8px;
+    gap: 6px;
     align-items: center;
+    flex-shrink: 0;
   }
   .pill {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 5px 11px;
+    gap: 5px;
+    padding: 4px 9px;
     border-radius: 999px;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
     background: #ffffff;
     border: 1px solid #e2e8f0;
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
     color: #334155;
+    white-space: nowrap;
   }
   .dot {
     width: 8px;
@@ -261,22 +263,23 @@
   .prio-bar {
     display: flex;
     align-items: center;
-    gap: 6px;
-    margin: 8px 0 10px 0;
+    gap: 4px;
+    margin: 7px 0 9px 0;
     flex-wrap: nowrap;
   }
   .prio {
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 700;
-    padding: 4px 10px;
-    border-radius: 7px;
+    padding: 3px 7px;
+    border-radius: 6px;
     white-space: nowrap;
   }
   .p0 { background: #ffe4e6; color: #9f1239; border: 1px solid #fda4af; }
   .p1 { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; }
   .p2 { background: #ede9fe; color: #5b21b6; border: 1px solid #c4b5fd; }
   .p3 { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
-  .gt { color: #94a3b8; font-weight: 800; font-size: 12px; }
+  .p4 { background: #d1fae5; color: #065f46; border: 1px solid #6ee7b7; }
+  .gt { color: #94a3b8; font-weight: 800; font-size: 11px; }
 
   .chip-row {
     display: flex;
@@ -303,28 +306,29 @@
   .planner-steps {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    margin-top: 8px;
+    gap: 6px;
+    margin-top: 7px;
   }
   .p-step {
     background: #ffffff;
     border: 1px solid #fde68a;
     border-radius: 9px;
-    padding: 8px 11px;
+    padding: 6px 10px;
   }
   .p-step-title {
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 700;
     color: #78350f;
     display: flex;
     justify-content: space-between;
     align-items: center;
     margin-bottom: 2px;
+    white-space: nowrap;
   }
   .p-step-desc {
-    font-size: 11.5px;
+    font-size: 11.2px;
     color: #475569;
-    line-height: 1.4;
+    line-height: 1.38;
   }
 
   /* Edge label pill on SVG */
@@ -366,16 +370,16 @@
   <div class="header">
     <div class="title-block">
       <h1>
-        mc-companion 五服务分层解耦架构
+        mc-companion v2 五服务双系统协作架构
         <span class="title-badge">Minecraft Java 1.21.6</span>
       </h1>
-      <p>快慢思考分离 · 唯一身体调度器（Node Executor）· 本地 JEV 极速路由 · 在线 LLM 多步规划 · Phase 4 NvN RL 实时近战</p>
+      <p>真实感知驱动 · 唯一身体调度 (P0–P4) · System 1 本地 JEV 态势直觉 · System 2 云端 LLM 协作大脑 · 10Hz NvN RL 近战</p>
     </div>
     <div class="legend">
-      <div class="pill"><span class="dot dot-emerald"></span>Minecraft 专服</div>
-      <div class="pill"><span class="dot dot-blue"></span>0ms 规则 / 身体调度</div>
-      <div class="pill"><span class="dot dot-violet"></span>~82ms 本地 JEV</div>
-      <div class="pill"><span class="dot dot-amber"></span>1–3s 在线 LLM</div>
+      <div class="pill"><span class="dot dot-emerald"></span>MC 专服/伴随</div>
+      <div class="pill"><span class="dot dot-blue"></span>0ms 规则/调度</div>
+      <div class="pill"><span class="dot dot-violet"></span>~60–160ms JEV</div>
+      <div class="pill"><span class="dot dot-amber"></span>1–3s 云端 LLM</div>
       <div class="pill"><span class="dot dot-rose"></span>~10ms NvN RL</div>
     </div>
   </div>
@@ -385,195 +389,198 @@
 
     <!-- ZONE: Node.js Executor Runtime -->
     <div class="zone" style="left: 342px; top: 8px; width: 694px; height: 626px;">
-      <div class="zone-label">服务 ④ Node.js Executor 实时运行时（唯一身体控制器 · executor/）</div>
+      <div class="zone-label">服务 ④ Node.js Executor 实时运行时（唯一身体控制器 · 感知 / 伴随 / 反射 / 19 技能 · executor/）</div>
     </div>
 
     <!-- 1. PLAYER / MINECRAFT SERVER (Top Left) -->
-    <div class="card card-emerald" style="left: 0px; top: 18px; width: 294px; height: 178px;">
+    <div class="card card-emerald" style="left: 0px; top: 18px; width: 294px; height: 186px;">
       <div class="card-head">
         <div class="card-title"><span class="icon-box bg-emerald">MC</span>玩家 & 1.21.6 专服</div>
         <span class="tag tag-emerald">:25566</span>
       </div>
       <div class="sub">
-        本地隔离正式服（RCON <span class="mono">:25575</span>），主人通过公屏发送中文自然语言指令，Bot 实时执行并回传公屏汇报。
+        本地隔离正式服（RCON <span class="mono">:25575</span>），持续输出玩家动作、聊天指令与周边世界状态，接收 Bot 行动与公屏播报。
       </div>
       <div class="chip-row">
-        <span class="chip chip-emerald">“停 / 别动”</span>
-        <span class="chip chip-emerald">“砍4个木头”</span>
-        <span class="chip chip-emerald">“到我这边来”</span>
-        <span class="chip chip-emerald">“采集牛肉给我”</span>
+        <span class="chip chip-emerald">60s 行为时间线</span>
+        <span class="chip chip-emerald">准星 / 蹲起</span>
+        <span class="chip chip-emerald">露面矿 / 掉落物</span>
+        <span class="chip chip-emerald">24m 动物 / skyLight</span>
       </div>
     </div>
 
-    <!-- 2. CHAT ENTRY & HYBRID ROUTER (Top Center, inside Executor zone) -->
+    <!-- 2. CHAT ENTRY & PERCEPTION (Top Center, inside Executor zone) -->
     <div class="card card-blue" style="left: 362px; top: 28px; width: 654px; height: 164px;">
       <div class="card-head">
-        <div class="card-title"><span class="icon-box bg-blue">1</span>聊天入口 & 混合意图路由 <span class="mono">chatRouter.ts</span></div>
-        <span class="tag tag-blue">0ms 规则优先</span>
+        <div class="card-title"><span class="icon-box bg-blue">1</span>混合聊天入口 & 真实感知层 <span class="mono">chatRouter · hostTracker</span></div>
+        <span class="tag tag-blue">0ms 规则 + 24m 感知</span>
       </div>
       <div class="route-grid">
         <div class="mini-card" style="border-color: #fda4af; background: #fff8f9;">
-          <h4>① 急停词 <span class="tag tag-rose">0ms</span></h4>
-          <p><span class="mono">停 / 别动</span> 同步中断当前动作，清空待执行队列。</p>
-        </div>
-        <div class="mini-card" style="border-color: #93c5fd; background: #f8fbff;">
-          <h4>② 明确指令 <span class="tag tag-blue">0ms</span></h4>
-          <p><span class="mono">跟我来 / 砍4个木头</span> 正则命中，直达调度器快通道。</p>
+          <h4>① 急停 & 快指令 <span class="tag tag-rose">0ms</span></h4>
+          <p><span class="mono">停</span> 急停并锁 <span class="mono">stayPut</span>；<span class="mono">跟我来 / 砍木</span> 直达调度器快通道。</p>
         </div>
         <div class="mini-card" style="border-color: #c4b5fd; background: #fbf9ff;">
-          <h4>③ 模糊口语 <span class="tag tag-violet">→ JEV</span></h4>
-          <p>非正则句送本地 JEV 分类，按置信度分流快/慢通道。</p>
+          <h4>② 模糊口语分流 <span class="tag tag-violet">→ JEV</span></h4>
+          <p>非正则句送本地 JEV 分类，按置信度分流快通道或规划/只读问答。</p>
+        </div>
+        <div class="mini-card" style="border-color: #6ee7b7; background: #f2fdf8;">
+          <h4>③ 真实世界感知 <span class="tag tag-emerald">Grounding</span></h4>
+          <p>仅报露面矿石、精确掉落物、动物、露天 <span class="mono">skyLight</span> 与 4 类变化信号。</p>
         </div>
       </div>
     </div>
 
     <!-- 3. LOCAL JEV SERVICE (Middle Left, outside Executor zone) -->
-    <div class="card card-violet" style="left: 0px; top: 256px; width: 294px; height: 224px;">
-      <div class="card-head">
-        <div class="card-title"><span class="icon-box bg-violet">J</span>服务 ③ 本地 JEV 路由</div>
+    <div class="card card-violet" style="left: 0px; top: 244px; width: 294px; height: 266px; padding: 12px 15px;">
+      <div class="card-head" style="margin-bottom: 6px;">
+        <div class="card-title" style="font-size: 14px;"><span class="icon-box bg-violet">J</span>服务 ③ 本地 JEV (S1)</div>
         <span class="tag tag-violet">:8792</span>
       </div>
-      <div class="sub">
-        自托管 <span class="mono">judge/</span>（<span class="mono">v1/systemone</span>），基于 <strong>Qwen2.5-0.5B-Instruct (MPS)</strong> 单次前向读 logits 做<strong>封闭 7 路选择题</strong>，不生成自由文本。
+      <div class="sub" style="line-height: 1.42;">
+        自托管 <span class="mono">judge/</span>（<span class="mono">v1/systemone</span>），<strong>Qwen2.5-0.5B (MPS)</strong> 单次前向读 logits，兼任<strong>聊天模糊分流</strong>与 <strong>System 1 态势闸门</strong>：
       </div>
-      <div class="chip-row">
-        <span class="chip chip-violet">control</span>
-        <span class="chip chip-violet">follow</span>
-        <span class="chip chip-violet">come</span>
-        <span class="chip chip-violet">gather</span>
-        <span class="chip chip-violet">combat</span>
-        <span class="chip chip-violet">complex</span>
-        <span class="chip chip-violet">chat</span>
+      <div class="chip-row" style="margin-top: 7px; gap: 5px;">
+        <span class="chip chip-violet" style="font-size: 11px; padding: 2px 7px;">assist_gather</span>
+        <span class="chip chip-violet" style="font-size: 11px; padding: 2px 7px;">support_logistics</span>
+        <span class="chip chip-violet" style="font-size: 11px; padding: 2px 7px;">self_supply</span>
+        <span class="chip chip-violet" style="font-size: 11px; padding: 2px 7px;">regroup_near</span>
+        <span class="chip chip-violet" style="font-size: 11px; padding: 2px 7px;">stay_silent</span>
+        <span class="chip chip-violet" style="font-size: 11px; padding: 2px 7px;">escalate_llm</span>
       </div>
-      <div class="stat-line">
-        <span>延迟：<strong>~82ms</strong></span>
+      <div class="stat-line" style="margin-top: 8px; padding-top: 7px;">
+        <span>延迟：<strong>~60–160ms</strong></span>
         <span>费用：<strong>零 API 费</strong></span>
       </div>
     </div>
 
     <!-- 4. EXECUTOR TASK SCHEDULER (Middle Center, inside Executor zone) -->
-    <div class="card card-blue" style="left: 362px; top: 228px; width: 416px; height: 184px;">
+    <div class="card card-blue" style="left: 362px; top: 226px; width: 416px; height: 186px;">
       <div class="card-head">
         <div class="card-title"><span class="icon-box bg-blue">2</span>唯一身体调度器 <span class="mono">TaskScheduler</span></div>
         <span class="tag tag-blue">单点仲裁</span>
       </div>
       <div class="prio-bar">
-        <span class="prio p0">P0 安全反射</span><span class="gt">&gt;</span>
-        <span class="prio p1">P1 玩家指令</span><span class="gt">&gt;</span>
+        <span class="prio p0">P0 反射</span><span class="gt">&gt;</span>
+        <span class="prio p1">P1 玩家</span><span class="gt">&gt;</span>
         <span class="prio p2">P2 仲裁</span><span class="gt">&gt;</span>
-        <span class="prio p3">P3 计划</span>
+        <span class="prio p3">P3 计划</span><span class="gt">&gt;</span>
+        <span class="prio p4">P4 主动</span>
       </div>
       <div class="sub">
-        严格串行化身体控制权，避免反射/快通道/LLM 计划互相抢舵；内置 <strong>follow 自动让路</strong>、<strong>STOP_TIMEOUT 故障自愈</strong>与强回执校验（不把 HTTP 202 当完成）。
+        严格串行化身体所有权，P0–P3 均可 <strong>0ms 抢占 P4</strong>；内置 <strong>sessionId + intentRevision</strong> 防陈旧、<strong>中断自动续跑</strong>、<strong>STOP_TIMEOUT 自愈</strong>与真实世界产出核验。
       </div>
     </div>
 
     <!-- 5. EXECUTOR HTTP BRIDGE (Middle Right, inside Executor zone) -->
-    <div class="card card-slate" style="left: 800px; top: 228px; width: 216px; height: 184px; border-color: #94a3b8; padding: 12px 14px;">
+    <div class="card card-slate" style="left: 800px; top: 226px; width: 216px; height: 186px; border-color: #94a3b8; padding: 12px 14px;">
       <div class="card-head" style="margin-bottom: 6px;">
         <div class="card-title"><span class="icon-box bg-slate">⇄</span>HTTP 桥</div>
         <span class="tag tag-slate">:8766</span>
       </div>
-      <div class="sub" style="margin-bottom: 6px; line-height: 1.4;">
-        跨语言契约（<span class="mono">bridge/v1</span>），隔离 Node 身体与 Python 大脑：
+      <div class="sub" style="margin-bottom: 5px; line-height: 1.38;">
+        跨语言契约（<span class="mono">bridge/v1</span>），隔离身体与认知：
       </div>
-      <div class="chip-row" style="gap: 5px; margin-top: 6px;">
-        <span class="chip">GET /state</span>
-        <span class="chip">GET /commands</span>
-        <span class="chip">POST /plans</span>
-        <span class="chip">POST /say</span>
+      <div class="chip-row" style="gap: 5px; margin-top: 5px;">
+        <span class="chip">/observation</span>
+        <span class="chip">/signals</span>
+        <span class="chip">/commands</span>
+        <span class="chip">/plans</span>
+        <span class="chip">/proactive</span>
+        <span class="chip">/craft-check</span>
       </div>
     </div>
 
-    <!-- 6. PYTHON PLANNER + LLM (Right Column, tall card) -->
-    <div class="card card-amber" style="left: 1082px; top: 18px; width: 374px; height: 598px;">
+    <!-- 6. PYTHON PLANNER + DUAL-PROCESS BRAIN (Right Column, tall card) -->
+    <div class="card card-amber" style="left: 1082px; top: 18px; width: 374px; height: 600px;">
       <div class="card-head">
         <div class="card-title" style="font-size: 14.5px;"><span class="icon-box bg-amber">L</span>服务 ⑤ Python Planner</div>
-        <span class="tag tag-amber">LLM · 1–3s</span>
+        <span class="tag tag-amber">双系统协作大脑</span>
       </div>
       <div class="sub">
-        常驻协调进程 <span class="mono">mc_planner/daemon.py</span>，轮询观测与未决命令，负责开放式多步规划、安全边界校验与中文对话。
+        常驻守护进程 <span class="mono">mc_planner.daemon</span>，融合本地 System 1 直觉、云端 System 2 策略与持久记忆，带连接池自动自愈。
       </div>
 
       <div class="planner-steps">
-        <div class="p-step">
-          <div class="p-step-title">
-            <span>1. 目标解析 & 白名单拦截</span>
-            <span class="mono">goals.py</span>
+        <div class="p-step" style="border-color: #c4b5fd; background: #fcfaff;">
+          <div class="p-step-title" style="color: #5b21b6;">
+            <span>1. System 1 态势直觉闸门（4s）</span>
+            <span class="mono">system1_gate.py</span>
           </div>
           <div class="p-step-desc">
-            归一化中文实体/物品（如牲畜/牛肉/木头），拦截不支持能力并诚实拒答；禁止直接执行代码或 RCON。
+            调用 ③ JEV (<span class="mono">:8792</span>) + Grounded 参数绑定，零云端成本直出捡漏、缺口采矿、洞穴照明与生存补给；复杂局势升级 S2。
           </div>
         </div>
 
         <div class="p-step">
           <div class="p-step-title">
-            <span>2. 在线 LLM 多步编排</span>
-            <span class="mono">planner.py</span>
+            <span>2. 背包 + 仓库库存缺口引擎</span>
+            <span class="mono">survival_needs.py</span>
           </div>
           <div class="p-step-desc">
-            结合背包与周围环境观测，将复杂指令拆解为 <strong>1～4 步原子技能链</strong>（如：狩猎牛 → 拾取牛肉 → 交付主人）。
+            汇总背包与 <span class="mono">WorldMemory</span> 箱子记忆，按配额（煤/铁/铜/金/钻）直接补采露面矿、采够即停；白天缺口粮安全主动打猎。
           </div>
         </div>
 
         <div class="p-step">
           <div class="p-step-title">
-            <span>3. 候选仲裁（Shadow / Live）</span>
-            <span class="mono">arbiter/</span>
+            <span>3. System 2 云端协作与规划</span>
+            <span class="mono">proactive · planner</span>
           </div>
           <div class="p-step-desc">
-            可选调用本地 JEV 对候选方案做快速打分与恢复决策。
+            <span class="mono">CoopState</span> 共享黑板 + 提议分工；<span class="mono">LlmPlanner</span> 处理指代消解（如给镐/打通前方）、1–4 步编排与续采恢复。
           </div>
         </div>
 
         <div class="p-step">
           <div class="p-step-title">
-            <span>4. 中文对话 & 完工播报</span>
+            <span>4. 言行一致护栏 & 只读对话</span>
             <span class="mono">dialogue.py</span>
           </div>
           <div class="p-step-desc">
-            回答玩家闲聊/问答，并在多步计划执行完毕或失败后向公屏汇报真实产出。
+            被安全阀拦截的动作严禁输出承诺句；只读问答结合 <span class="mono">/craft-check</span> 与仓库快照诚实作答，绝不编造或假装执行。
           </div>
         </div>
       </div>
 
       <div class="stat-line">
-        <span>输入：<strong>commandLog + 观测</strong></span>
-        <span>输出：<strong>合法 JSON 计划 / 播报</strong></span>
+        <span>输入：<strong>观测 + 信号 + 仓库记忆</strong></span>
+        <span>输出：<strong>P1/P3 计划 · P4 主动</strong></span>
       </div>
     </div>
 
-    <!-- 7. REFLEX ENGINE (Bottom Left inside Executor zone) -->
-    <div class="card card-rose" style="left: 362px; top: 444px; width: 280px; height: 174px; padding: 12px 15px;">
-      <div class="card-head" style="margin-bottom: 6px;">
-        <div class="card-title"><span class="icon-box bg-rose">P0</span>底层安全反射</div>
-        <span class="tag tag-rose">0ms 抢占</span>
+    <!-- 7. REFLEX & PRESENCE (Bottom Left inside Executor zone) -->
+    <div class="card card-rose" style="left: 362px; top: 444px; width: 288px; height: 174px; padding: 11px 14px;">
+      <div class="card-head" style="margin-bottom: 5px;">
+        <div class="card-title" style="font-size: 13.5px; white-space: nowrap;"><span class="icon-box bg-rose">P0</span>反射 &amp; 伴随层</div>
+        <span class="tag tag-rose">P0 / P4</span>
       </div>
-      <div class="sub" style="line-height: 1.42;">高危状态毫秒级接管身体，优先级高于一切玩家指令与计划：</div>
-      <div class="chip-row" style="margin-top: 7px;">
-        <span class="chip chip-rose">selfPreservation 防溺/岩浆</span>
-        <span class="chip chip-rose">guardHost 护主</span>
-        <span class="chip chip-rose">selfDefense 自卫</span>
-        <span class="chip chip-rose">regroup 归队</span>
+      <div class="sub" style="line-height: 1.38; font-size: 11.5px;">高危 0ms 抢占（3D 视线评估），闲时自然伴随：</div>
+      <div class="chip-row" style="margin-top: 6px; gap: 5px;">
+        <span class="chip chip-rose" style="font-size: 11px; padding: 2px 7px;">防溺游岸 / 避岩浆</span>
+        <span class="chip chip-rose" style="font-size: 11px; padding: 2px 7px;">3D LOS 护主/自卫</span>
+        <span class="chip chip-emerald" style="font-size: 11px; padding: 2px 7px;">默认空闲跟随</span>
+        <span class="chip chip-emerald" style="font-size: 11px; padding: 2px 7px;">抬头/蹲起/让路</span>
+        <span class="chip chip-emerald" style="font-size: 11px; padding: 2px 7px;">洞穴照明(野外跳过)</span>
       </div>
     </div>
 
-    <!-- 8. 13 DETERMINISTIC SKILLS (Bottom Right inside Executor zone) -->
-    <div class="card card-blue" style="left: 662px; top: 444px; width: 354px; height: 174px; padding: 12px 15px;">
+    <!-- 8. 19 DETERMINISTIC SKILLS (Bottom Right inside Executor zone) -->
+    <div class="card card-blue" style="left: 668px; top: 444px; width: 348px; height: 174px; padding: 12px 14px;">
       <div class="card-head" style="margin-bottom: 6px;">
-        <div class="card-title"><span class="icon-box bg-blue">3</span>13 项确定性技能执行层</div>
+        <div class="card-title" style="font-size: 14px;"><span class="icon-box bg-blue">3</span>19 项确定性技能执行层</div>
         <span class="tag tag-blue">executor/skills</span>
       </div>
-      <div class="sub" style="line-height: 1.42;">
-        按 1.21.6 注册表<strong>自动切最优斧/镐/铲或空手</strong>，地表暴露面优先扫描，显式牲畜狩猎与掉落拾取。
+      <div class="sub" style="line-height: 1.4;">
+        <strong>严格切最优武器/工具或空手</strong>；露面矿放行、石材禁竖井、禁搭 1×1 柱；高崖 ≥4 格侧搭方块安全下崖。
       </div>
-      <div class="chip-row" style="margin-top: 7px;">
-        <span class="chip chip-blue">collect</span>
-        <span class="chip chip-blue">mine</span>
-        <span class="chip chip-blue">craft</span>
-        <span class="chip chip-blue">place / build</span>
-        <span class="chip chip-blue">give</span>
-        <span class="chip chip-blue">follow</span>
+      <div class="chip-row" style="margin-top: 6px; gap: 5px;">
+        <span class="chip chip-blue">follow / travel</span>
+        <span class="chip chip-blue">collect / mine</span>
+        <span class="chip chip-blue">craft / smelt</span>
+        <span class="chip chip-blue">chest / sleep</span>
+        <span class="chip chip-blue">give / share</span>
+        <span class="chip chip-blue">place_torch</span>
         <span class="chip chip-rose">attack_mob</span>
       </div>
     </div>
@@ -590,33 +597,34 @@
       <div class="chip-row">
         <span class="chip chip-rose">Entity-Attention + Pointer 选敌</span>
         <span class="chip chip-rose">2.5D 微地形 / 地洞避险</span>
+        <span class="chip chip-rose">挥刀前复核武器 / 空手</span>
         <span class="chip chip-rose">少打多风筝 + 战中吃肉回血</span>
-        <span class="chip chip-slate">断线毫秒级降级 mineflayer-pvp</span>
+        <span class="chip chip-slate">断线自动降级 mineflayer-pvp</span>
       </div>
     </div>
 
     <!-- 10. FEEDBACK & CLOSED LOOP (Bottom Right) -->
     <div class="card card-emerald" style="left: 1082px; top: 672px; width: 374px; height: 170px;">
       <div class="card-head">
-        <div class="card-title" style="font-size: 14.5px;"><span class="icon-box bg-emerald">✓</span>任务回执 & 公屏汇报闭环</div>
-        <span class="tag tag-emerald">回传玩家公屏</span>
+        <div class="card-title" style="font-size: 14.5px;"><span class="icon-box bg-emerald">✓</span>真实核验 & 决策追踪闭环</div>
+        <span class="tag tag-emerald">回传公屏 + Trace</span>
       </div>
       <div class="sub">
-        所有技能执行后均校验真实世界状态（背包增量、击杀确认、未知副作用标记 <span class="mono">effectState=unknown</span> 不盲目重试），并通过双通道汇报玩家：
+        所有动作均核验真实世界变化（背包增量、击杀确认、<span class="mono">effectState=unknown</span> 绝不盲目重放），并落盘 <span class="mono">var/traces/</span> 供离线回放：
       </div>
       <div class="chip-row">
-        <span class="chip chip-emerald">快通道完工播报（Executor）</span>
-        <span class="chip chip-amber">多步计划播报（Planner）</span>
+        <span class="chip chip-emerald">快通道播报（Executor）</span>
+        <span class="chip chip-amber">主动 / 计划播报（Planner）</span>
       </div>
     </div>
 
     <!-- 11. DEPLOYMENT SUMMARY CARD (Bottom Left) -->
-    <div class="card card-slate" style="left: 0px; top: 534px; width: 294px; height: 308px; background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);">
-      <div class="card-head">
+    <div class="card card-slate" style="left: 0px; top: 534px; width: 294px; height: 308px; padding: 12px 15px; background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);">
+      <div class="card-head" style="margin-bottom: 6px;">
         <div class="card-title"><span class="icon-box bg-slate">5</span>五服务启动端口一览</div>
         <span class="tag tag-slate">Loopback</span>
       </div>
-      <div class="sub" style="display: flex; flex-direction: column; gap: 9px; margin-top: 6px;">
+      <div class="sub" style="display: flex; flex-direction: column; gap: 7px; margin-top: 4px;">
         <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 9px; background:#ecfdf5; border-radius:8px; border:1px solid #a7f3d0;">
           <strong style="color:#065f46;">① MC 1.21.6 专服</strong>
           <span class="mono">:25566</span>
@@ -626,7 +634,7 @@
           <span class="mono">:8940</span>
         </div>
         <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 9px; background:#f5f3ff; border-radius:8px; border:1px solid #ddd6fe;">
-          <strong style="color:#5b21b6;">③ 本地 JEV 服务</strong>
+          <strong style="color:#5b21b6;">③ 本地 JEV (S1)</strong>
           <span class="mono">:8792</span>
         </div>
         <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 9px; background:#eff6ff; border-radius:8px; border:1px solid #bfdbfe;">
@@ -635,11 +643,11 @@
         </div>
         <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 9px; background:#fffbeb; border-radius:8px; border:1px solid #fde68a;">
           <strong style="color:#92400e;">⑤ Python Planner</strong>
-          <span class="mono">daemon</span>
+          <span class="mono">S1+S2 daemon</span>
         </div>
       </div>
-      <div class="stat-line" style="margin-top: 10px;">
-        <span>全部默认绑定 <span class="mono">127.0.0.1</span>，与 RL 训练服完全隔离。</span>
+      <div class="stat-line" style="margin-top: 8px; padding-top: 7px; font-size: 11px;">
+        <span>绑定 <span class="mono">127.0.0.1</span>，与 RL 训练服完全隔离。</span>
       </div>
     </div>
 
@@ -705,13 +713,13 @@
     </svg>
 
     <!-- FLOATING EDGE LABELS -->
-    <div class="edge-label edge-emerald" style="left: 298px; top: 76px; font-size: 10.5px; padding: 2px 7px;">中文指令</div>
-    <div class="edge-label edge-violet" style="left: 176px; top: 204px; font-size: 10.5px; padding: 2px 8px;">模糊口语 7 路分类</div>
+    <div class="edge-label edge-emerald" style="left: 294px; top: 76px; font-size: 10.5px; padding: 2px 6px;">指令 / 感知</div>
+    <div class="edge-label edge-violet" style="left: 162px; top: 204px; font-size: 10.5px; padding: 2px 8px;">模糊分流 / S1 直觉</div>
     <div class="edge-label edge-violet" style="left: 296px; top: 315px; font-size: 10.5px; padding: 2px 6px;">快通道直达</div>
-    <div class="edge-label edge-blue" style="left: 580px; top: 197px; font-size: 10.5px;">正则快通道</div>
-    <div class="edge-label edge-amber" style="left: 904px; top: 197px; font-size: 10.5px;">写入 commandLog</div>
-    <div class="edge-label edge-amber" style="left: 1020px; top: 266px; font-size: 10.5px; padding: 2px 7px;">轮询观测</div>
-    <div class="edge-label edge-blue" style="left: 1020px; top: 356px; font-size: 10.5px; padding: 2px 7px;">下发计划</div>
+    <div class="edge-label edge-blue" style="left: 580px; top: 196px; font-size: 10.5px;">规则快通道</div>
+    <div class="edge-label edge-amber" style="left: 902px; top: 196px; font-size: 10.5px;">命令 & 变化信号</div>
+    <div class="edge-label edge-amber" style="left: 1018px; top: 266px; font-size: 10.5px; padding: 2px 6px;">观测/信号</div>
+    <div class="edge-label edge-blue" style="left: 1018px; top: 356px; font-size: 10.5px; padding: 2px 6px;">计划/主动</div>
     <div class="edge-label edge-rose" style="left: 414px; top: 638px; font-size: 10.5px;">护主 / 自卫</div>
     <div class="edge-label edge-rose" style="left: 848px; top: 638px; font-size: 10.5px;">attack_mob 10Hz 推理</div>
     <div class="edge-label edge-emerald" style="left: 1278px; top: 638px; font-size: 10.5px;">公屏播报</div>

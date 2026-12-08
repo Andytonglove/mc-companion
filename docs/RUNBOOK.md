@@ -1,5 +1,7 @@
 # mc-companion 运行手册（Runbook）
 
+> **语言 / Language**: **简体中文** · [English](RUNBOOK.en.md)
+
 本手册说明如何从零安装、配置并运行 `mc-companion`：包括 **完整 5 服务中文陪玩链路**、**3 服务纯战斗测试模式**、**本地旁观斗兽场**、**4 路隔离 RL 训练/评估集群**、**全仓回归测试**与**常见排障**。
 
 > 命令默认按 macOS / Linux（zsh / bash）编写。**Windows（PowerShell）等价写法**：
@@ -40,7 +42,7 @@ cd rl && python3.11 -m venv .venv \
   && .venv/bin/pip install --no-build-isolation --no-deps -e . && cd ..
 ```
 
-> 若需要在线 LLM 规划与对话，请在 `planner/.env` 中填入 OpenAI 兼容接口的 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`；若不配置，系统会自动降级为纯确定性规则 + 13 技能 + RL 战斗模式。
+> 若需要在线 LLM 规划与对话，请在 `planner/.env` 中填入 OpenAI 兼容接口的 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`；若不配置，系统会自动降级为纯确定性规则 + 19 技能 + RL 战斗模式。
 
 ---
 
@@ -90,12 +92,16 @@ MC_INTENT_JUDGE_MODEL=Qwen/Qwen2.5-0.5B-Instruct MC_INTENT_JUDGE_THRESHOLD=0.45 
 MC_INTENT_JUDGE_TIMEOUT_MS=1500 MC_INTENT_JUDGE_ALL=false \
 node tools/start-executor.mjs
 
-# 终端 5：启动 Python Planner 守护进程
+# 终端 5：启动 Python Planner 守护进程（开启 System 1 本地 JEV 态势闸门 + System 2 主动协作大脑 + world.db 世界记忆）
+# 可选环境变量：MC_SYSTEM1_MODE=active|shadow|off（默认 off，建议 active），MC_AUTONOMY=lively|balanced|obedient（默认 lively），MC_PROACTIVE=1|0
 cd planner && JEV_BASE_URL=http://127.0.0.1:8792 JEV_MODEL=Qwen/Qwen2.5-0.5B-Instruct \
-JEV_ENDPOINT=v1/systemone MC_JUDGE_MODE=shadow \
+JEV_ENDPOINT=v1/systemone MC_JUDGE_MODE=shadow MC_SYSTEM1_MODE=active MC_AUTONOMY=lively MC_PROACTIVE=1 \
 .venv/bin/python -u -B -m mc_planner.daemon --base-url http://127.0.0.1:8766 \
   --env-file .env --checkpoint runs/coordinator.json
 ```
+
+> 离线一键验证新版双人协作全链路（场景 B 开荒过夜 + 场景 A 下矿探洞 + 世界记忆 + Trace 回放）：
+> `node scripts/eval-companion.mjs`；回放实服决策记录：`node scripts/trace-replay.mjs`。
 
 ### 3. 仅测试 RL 战斗 / 护主（3 服务最小启动）
 
@@ -114,8 +120,8 @@ node tools/start-executor.mjs
 
 ```bash
 curl -s http://127.0.0.1:8766/health        # 检查 state 与 faults
-curl -s http://127.0.0.1:8766/skills?all=1  # 确认 13 项技能就绪
-curl -s http://127.0.0.1:8766/observation   # 查看实时位置/血量/背包观测
+curl -s http://127.0.0.1:8766/skills?all=1  # 确认 19 项技能就绪
+curl -s http://127.0.0.1:8766/observation   # 查看实时位置/血量/背包/光照与露面资源观测
 ```
 
 使用 Minecraft Java **1.21.6** 客户端连接 `127.0.0.1:25566`（离线模式，ID 与 `HOST_PLAYER` 严格一致），直接在公屏输入中文指令即可：

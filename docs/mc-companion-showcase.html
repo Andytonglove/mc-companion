@@ -363,18 +363,18 @@
 
             <g class="svg-node" data-sys-id="planner">
               <rect class="box" x="208" y="48" width="184" height="96" rx="11" fill="var(--card)" stroke="var(--chart-1)" stroke-width="1.8"></rect>
-              <text x="220" y="70" fill="var(--foreground)" font-size="13" font-weight="700">Python Planner</text>
-              <text x="220" y="88" fill="var(--chart-1)" font-size="10.5" font-family="monospace">Daemon + LLM 规划</text>
-              <text x="220" y="106" fill="var(--muted-foreground)" font-size="10.5">只输出结构化原子计划</text>
+              <text x="220" y="70" fill="var(--foreground)" font-size="13" font-weight="700">Python Planner (v2)</text>
+              <text x="220" y="88" fill="var(--chart-1)" font-size="10.5" font-family="monospace">System 1+2 协作大脑</text>
+              <text x="220" y="106" fill="var(--muted-foreground)" font-size="10.5">共享黑板 · 仓库缺口 · 言行一致</text>
               <rect x="218" y="114" width="164" height="22" rx="5" fill="var(--error)" fill-opacity="0.16"></rect>
               <text x="300" y="129" fill="var(--error)" font-size="10" font-family="monospace" text-anchor="middle">禁止: RCON/代码/直接操控</text>
             </g>
 
             <g class="svg-node" data-sys-id="judge">
               <rect class="box" x="208" y="186" width="184" height="78" rx="11" fill="var(--card)" stroke="var(--chart-3)" stroke-width="1.6"></rect>
-              <text x="220" y="208" fill="var(--foreground)" font-size="12.5" font-weight="700">自托管 Judge (可选)</text>
-              <text x="220" y="226" fill="var(--chart-3)" font-size="10.5" font-family="monospace">so1 + Qwen0.5B Shadow</text>
-              <text x="220" y="246" fill="var(--muted-foreground)" font-size="10.5">旁路概率评分 · 不阻塞执行</text>
+              <text x="220" y="208" fill="var(--foreground)" font-size="12.5" font-weight="700">本地 JEV (System 1)</text>
+              <text x="220" y="226" fill="var(--chart-3)" font-size="10.5" font-family="monospace">so1 + Qwen0.5B (~60-160ms)</text>
+              <text x="220" y="246" fill="var(--muted-foreground)" font-size="10.5">聊天模糊路由 + 4s 态势直觉</text>
             </g>
 
             <g class="svg-node" data-sys-id="schema">
@@ -387,27 +387,27 @@
             <!-- Executor Compound Box -->
             <g class="svg-node" data-sys-id="executor">
               <rect class="box" x="606" y="42" width="246" height="180" rx="12" fill="var(--card)" stroke="var(--primary)" stroke-width="2"></rect>
-              <text x="620" y="64" fill="var(--foreground)" font-size="13" font-weight="700">Node/TS Executor（唯一身体调度）</text>
-              <!-- Reflex sub-box -->
+              <text x="620" y="64" fill="var(--foreground)" font-size="13" font-weight="700">Node/TS Executor（P0–P4 唯一身体）</text>
+              <!-- Reflex & Presence sub-box -->
               <rect x="618" y="74" width="222" height="44" rx="7" fill="var(--error)" fill-opacity="0.12" stroke="var(--error)" stroke-width="1.2"></rect>
-              <text x="628" y="92" fill="var(--error)" font-size="11" font-weight="700">⚡ 反射层（最高抢占优先级）</text>
-              <text x="628" y="109" fill="var(--muted-foreground)" font-size="10" font-family="monospace">guardHost · selfDefense · lava_escape</text>
-              <!-- 13 skills sub-box -->
+              <text x="628" y="92" fill="var(--error)" font-size="11" font-weight="700">⚡ P0 反射 &amp; P4 0ms 伴随层</text>
+              <text x="628" y="109" fill="var(--muted-foreground)" font-size="10" font-family="monospace">3D LOS 护主 · 防溺游岸 · 默认跟随</text>
+              <!-- 19 skills sub-box -->
               <rect x="618" y="126" width="222" height="42" rx="7" fill="var(--secondary)"></rect>
-              <text x="628" y="144" fill="var(--foreground)" font-size="11" font-weight="700">🛠️ 13 项确定性技能 (12/12 实服过)</text>
-              <text x="628" y="160" fill="var(--muted-foreground)" font-size="10" font-family="monospace">采矿/合成/建房/装备/吃食物/attack_mob</text>
+              <text x="628" y="144" fill="var(--foreground)" font-size="11" font-weight="700">🛠️ 19 项确定性技能 (严格工具/脱困)</text>
+              <text x="628" y="160" fill="var(--muted-foreground)" font-size="10" font-family="monospace">采矿/合成/熔炼/存箱/插火把/attack_mob</text>
               <!-- Phase 4 combat bridge -->
               <rect x="618" y="175" width="222" height="38" rx="7" fill="var(--success)" fill-opacity="0.12" stroke="var(--success)" stroke-width="1.2"></rect>
               <text x="628" y="192" fill="var(--success)" font-size="10.5" font-weight="700">Phase 4: nvnPolicyCombat.ts</text>
-              <text x="628" y="206" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">主人=isAlly · 1格跨障 · 150ms回退pvp</text>
+              <text x="628" y="206" fill="var(--muted-foreground)" font-size="9.5" font-family="monospace">主人=isAlly · 挥刀复核武器 · 降级pvp</text>
             </g>
 
             <!-- Live Policy Server -->
             <g class="svg-node" data-sys-id="rl_server">
               <rect class="box" x="606" y="250" width="246" height="66" rx="11" fill="var(--card)" stroke="var(--success)" stroke-width="1.8"></rect>
               <text x="620" y="272" fill="var(--foreground)" font-size="12.5" font-weight="700">RL 实时推理服务 (TCP 8940)</text>
-              <text x="620" y="290" fill="var(--success)" font-size="10.5" font-family="monospace">Equip-Kite-v1 (721d) / Shared-Role-v1</text>
-              <text x="620" y="306" fill="var(--muted-foreground)" font-size="10" font-family="monospace">纯去中心化前向 · chaseGuard 护航</text>
+              <text x="620" y="290" fill="var(--success)" font-size="10.5" font-family="monospace">Solo-Kite-v2 (1818-d · 2.5D 地形)</text>
+              <text x="620" y="306" fill="var(--muted-foreground)" font-size="10" font-family="monospace">10Hz 单权重前向 · 少打多风筝+吃肉</text>
             </g>
 
             <!-- MC 1.21.6 Prod Server -->

@@ -1,21 +1,27 @@
 # mc-companion
 
-能在真实 **Minecraft Java 1.21.6** 生存世界里与你一起玩的中文 AI 陪玩 Bot：**听得懂中文指令与闲聊、能自主采集/建造/狩猎并在遇险后自动续跑、打怪时会风筝拉扯/绕地形/地洞避险/战中吃肉护主**。
+> **语言 / Language**: **简体中文** · [English](README.en.md)
+
+能在真实 **Minecraft Java 1.21.6** 生存世界里与你一起玩的中文 AI 陪玩搭子：**无需处处下令即可自主跟随陪伴、看得懂玩家行为与环境变化、按背包与仓库库存缺口顺手采矿与补给、听得懂中文自然语言与闲聊、遇险能 10Hz RL 风筝护主并在安全后无缝续跑**。
 
 ---
 
-## 系统架构
+## 系统架构（v2 · 自发协作型陪玩搭子）
 
-采用 **5 服务分层解耦架构**，将快思考（规则反射 + 10Hz RL 近战）与慢思考（本地意图路由 + 在线 LLM 多步规划与对话）彻底解耦：
+采用 **5 服务分层解耦架构** + **双系统协作认知（System 1 本地快直觉 + System 2 云端慢推理）**，所有身体动作统一收口至唯一身体调度器（`P0 Reflex > P1 Player > P2 Arbiter > P3 Plan > P4 Proactive`）：
 
-![mc-companion 五服务分层解耦架构](docs/assets/architecture.png)
+![mc-companion v2 五服务双系统协作架构](docs/assets/architecture.png)
 
 | 层级 | 延迟 / 成本 | 负责的事情 | 示例 |
 | --- | :---: | --- | --- |
-| **规则与反射层** | `0ms` / 免费 | 急停、确定指令、防溺水、躲岩浆、护主与自卫 | `停`、`跟我来`、`砍4个木头` |
-| **本地意图路由** | `~82ms` / 免费 | 离线小模型封闭分类，将自然表达极速分流 | `到我这边来` → 过来；`先做什么好？` → 对话 |
-| **在线 LLM 规划** | `1–3s` / API | 多步任务编排、真实配方查缺料、中文闲聊 | `采集一些牛肉给我`、`做石剑还缺什么？` |
-| **近战 RL 策略** | `~10ms` / 免费 | 10Hz 近战微操、少打多风筝、地形/地洞走位与吃肉回血 | 遇怪自卫、主动护主、清怪 |
+| **规则、伴随与反射层** | `0ms` / 免费 | 急停、精确指令、默认空闲跟随与安全脱困、防溺水/岩浆、洞穴照明、护主自卫 | `停`、`跟我来`、`砍4个木头`、闲时跟跑/回头/蹲起回应 |
+| **本地 JEV 快思考（System 1）** | `~60–160ms` / 免费 | 聊天模糊意图分流 + 高频态势直觉（Grounded 参数绑定，0 云端成本） | `到我这边来` → 过来；捡掉落物、按库存缺口采露面矿、暗处插火把 |
+| **在线 LLM 慢思考（System 2）** | `1–3s` / API | 多步任务编排、共享协作黑板与仓库记忆、真实配方查缺料、中文闲聊与提议分工 | `给我你的镐`、`帮我把这个地方打通`、`做石剑还缺什么？` |
+| **近战 RL 策略** | `~10ms` / 免费 | 10Hz 近战微操、少打多风筝、地形/地洞走位与战中吃肉回血 | 遇怪自卫、主动护主、清怪 |
+
+- **单身体与优先级护栏**：任何安全反射（`P0`）或玩家指令（`P1`）都能 0ms 抢占后台伴随与主动动作（`P4`），急停词绕过所有模型。
+- **快慢双系统协同**：高频态势判断（捡漏、按「背包 + 仓库记忆」库存缺口补采露面矿、洞穴照明、生存补给）由本地 0.5B JEV 零成本完成；复杂多步规划、指代消解与分工对话由云端 LLM 承担。
+- **行为边界与言行一致**：无指令时默认空闲跟随（显式 `stop` 即锁定原地）、野外露天不浪费火把、不擅自挖地道或伐木；被安全阀拦截的动作严禁发出虚假行动承诺，只读问答不假装执行动作。
 
 ---
 
@@ -62,8 +68,8 @@ https://github.com/user-attachments/assets/c7809aa1-a837-4a13-bfa3-87b56c82325b
 ## 核心成果
 
 ### 1. 真实 1.21.6 生存陪玩闭环
-- **全流程实服跑通**：支持真人主人中文聊天互动、自主采集/挖矿/合成/狩猎/交付、真实背包与 1.21.6 配方核对（不编造缺料）、遇怪自动自卫/护主并在战斗结束后**无缝恢复被中断的采集或跟随任务**。
-- **全仓自动化验证**：`node scripts/verify-all.mjs` **13/13 套件全绿**（Node Executor 440 项 + Python Planner 579 项 + Judge 13 项 + 跨语言 HTTP 链 + RL 122 项 + 工具 43 项）。
+- **全流程实服跑通**：内置 **19 项公开技能**（跟随、采矿、拾取、合成、建造、熔炼、箱子存取、插火把、睡觉、分享补给、狩猎、战斗等），支持真人主人中文互动与指代消解、默认空闲跟随与安全搭方块脱困、严格工具/武器/空手切换、背包+仓库库存驱动按缺口采矿、野外不浪费火把、**言行一致硬护栏**，以及遇怪自动 RL 护主后无缝续跑。
+- **全仓自动化验证**：支持 `node scripts/verify-all.mjs` 多套件联合回归（Node Executor + Python Planner + Local Judge + 跨语言 HTTP 链 + RL + 工具链）。
 
 ### 2. 实战近战 RL 模型成绩单（`Solo-Kite-v2` · 1,600 局 50-Seed 独立评估）
 
@@ -103,9 +109,10 @@ MC_NVN_POLICY_PORT=8940 MC_INTENT_JUDGE_URL=http://127.0.0.1:8792 \
 MC_INTENT_JUDGE_MODEL=Qwen/Qwen2.5-0.5B-Instruct MC_INTENT_JUDGE_THRESHOLD=0.45 \
 node tools/start-executor.mjs
 
-# 5) 启动 Python Planner（负责多步任务规划与中文对话）
+# 5) 启动 Python Planner（开启 System 1 本地快直觉 + System 2 主动协作大脑与中文对话）
 cd planner && JEV_BASE_URL=http://127.0.0.1:8792 JEV_MODEL=Qwen/Qwen2.5-0.5B-Instruct \
-JEV_ENDPOINT=v1/systemone MC_JUDGE_MODE=shadow \
+JEV_ENDPOINT=v1/systemone MC_JUDGE_MODE=shadow MC_SYSTEM1_MODE=active \
+MC_AUTONOMY=lively MC_PROACTIVE=1 \
 .venv/bin/python -u -B -m mc_planner.daemon --base-url http://127.0.0.1:8766 \
   --env-file .env --checkpoint runs/coordinator.json
 ```
