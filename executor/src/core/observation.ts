@@ -11,6 +11,8 @@
  */
 import minecraftData from 'minecraft-data';
 import type { Bot } from 'mineflayer';
+import type { HostTracker } from './hostTracker.js';
+import { readWorldSnapshot } from './hostTracker.js';
 import type {
   ChatLine,
   CurrentTaskSnapshot,
@@ -30,6 +32,7 @@ export interface BuildObservationOptions {
   sessionId: () => string;
   chat?: ChatHistory;
   currentTask?: () => CurrentTaskSnapshot | null;
+  hostTracker?: HostTracker;
   now?: () => number;
   entityRadius?: number;
   maxEntities?: number;
@@ -222,6 +225,18 @@ function readEntities(
         distance: d,
       };
       if (typeof entity.username === 'string' && entity.username.length > 0) observed.username = entity.username;
+      if (name === 'item' || type === 'object') {
+        try {
+          const drop = typeof entity.getDroppedItem === 'function' ? entity.getDroppedItem() : null;
+          const dropName = bareName(drop);
+          if (dropName) {
+            const dropCount = typeof drop?.count === 'number' && Number.isFinite(drop.count) && drop.count > 0 ? Math.floor(drop.count) : 1;
+            observed.droppedItem = { name: dropName, count: dropCount };
+          }
+        } catch {
+          // ignore unreadable item metadata
+        }
+      }
       out.push(observed);
     }
     out.sort((a, b) => a.distance - b.distance || a.id - b.id);
@@ -307,6 +322,10 @@ export function buildObservation(bot: Bot, opts: BuildObservationOptions): Obser
         ? Boolean((bot as any).inWater)
         : false;
 
+  const host = opts.hostTracker
+    ? opts.hostTracker.buildHostSnapshot(position)
+    : readHost(bot, opts.hostPlayer, position, log);
+
   return {
     ts: now(),
     sessionId,
@@ -325,6 +344,7 @@ export function buildObservation(bot: Bot, opts: BuildObservationOptions): Obser
     entities: readEntities(bot, position, entityRadius, maxEntities, log),
     currentTask: readCurrentTask(opts, log),
     chat: opts.chat ? opts.chat.recent(OBSERVATION_CHAT_LINES) : [],
-    host: readHost(bot, opts.hostPlayer, position, log),
+    host,
+    ...(opts.hostTracker ? { world: readWorldSnapshot(bot, position) } : {}),
   };
 }

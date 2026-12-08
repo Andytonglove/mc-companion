@@ -15,13 +15,14 @@ import type { NvnPolicyPort } from '../rl/nvnPolicyCombat.js';
 // ---------------------------------------------------------------------------
 
 /** Lower number = higher priority. The model never picks these. */
-export type Priority = 0 | 1 | 2 | 3;
+export type Priority = 0 | 1 | 2 | 3 | 4;
 
 export const PRIORITY = {
   Reflex: 0,
   Player: 1,
   Arbiter: 2,
   Plan: 3,
+  Proactive: 4,
 } as const satisfies Record<string, Priority>;
 
 export type PriorityName = keyof typeof PRIORITY;
@@ -35,8 +36,10 @@ export function priorityName(p: Priority): PriorityName {
       return 'Player';
     case 2:
       return 'Arbiter';
-    default:
+    case 3:
       return 'Plan';
+    default:
+      return 'Proactive';
   }
 }
 
@@ -78,7 +81,7 @@ export function isPlanStatus(value: unknown): value is PlanStatus {
  * Who asked for the task. Origin is informational; priority is authoritative and
  * is assigned by the controller, never taken from the caller.
  */
-export type TaskOrigin = 'player' | 'plan' | 'arbiter' | 'reflex' | 'rl';
+export type TaskOrigin = 'player' | 'plan' | 'arbiter' | 'reflex' | 'rl' | 'proactive';
 
 export type SchedulerStateName = 'idle' | 'running' | 'handover' | 'fault';
 
@@ -121,6 +124,8 @@ export interface ObservedEntity {
   distance: number;
   /** Present for players. */
   username?: string;
+  /** Present for dropped item entities when readable via Mineflayer getDroppedItem(). */
+  droppedItem?: { name: string; count: number };
 }
 
 export interface ChatLine {
@@ -137,11 +142,81 @@ export interface CurrentTaskSnapshot {
   origin: TaskOrigin;
 }
 
+export type HostActivity =
+  | 'idle'
+  | 'moving'
+  | 'mining'
+  | 'building'
+  | 'combat'
+  | 'organizing'
+  | 'unknown';
+
+export type DayPhase = 'dawn' | 'day' | 'dusk' | 'night' | 'unknown';
+
+export interface HostGazeTarget {
+  kind: 'block' | 'entity';
+  name: string;
+  position: Vec3Like;
+  distance: number;
+  entityId?: number;
+}
+
 export interface HostSnapshot {
   username: string;
   present: boolean;
   position?: Vec3Like;
   distance?: number;
+  yaw?: number;
+  pitch?: number;
+  heldItem?: string | null;
+  offhandItem?: string | null;
+  armor?: {
+    head: string | null;
+    torso: string | null;
+    legs: string | null;
+    feet: string | null;
+  };
+  sneaking?: boolean;
+  sprinting?: boolean;
+  lookingAtBot?: boolean;
+  gazeTarget?: HostGazeTarget | null;
+  activity?: HostActivity;
+  /** Compact human-readable 60s timeline summary (oldest -> newest). */
+  timeline?: string[];
+  /** Recent hostile entity id the host engaged, if any. */
+  recentCombatTargetId?: number | null;
+}
+
+export interface NearbyResourceSummary {
+  name: string;
+  count: number;
+  nearestDistance: number;
+}
+
+export interface WorldSnapshot {
+  timeOfDay?: number;
+  dayPhase: DayPhase;
+  lightLevel?: number | null;
+  skyLight?: number | null;
+  outdoors?: boolean;
+  nearbyInteractables?: string[];
+  nearbyResources?: NearbyResourceSummary[];
+}
+
+export type CompanionSignalKind =
+  | 'activity_shift'
+  | 'world_transition'
+  | 'social_cue'
+  | 'coop_milestone'
+  | 'change_heartbeat';
+
+export interface CompanionSignal {
+  id: number;
+  ts: number;
+  kind: CompanionSignalKind;
+  code: string;
+  summary: string;
+  data?: Record<string, unknown>;
 }
 
 /**
@@ -169,6 +244,8 @@ export interface Observation {
   currentTask: CurrentTaskSnapshot | null;
   chat: ChatLine[];
   host: HostSnapshot | null;
+  /** Optional world context (day phase, light, nearby chests/furnaces/beds). */
+  world?: WorldSnapshot;
 }
 
 // ---------------------------------------------------------------------------

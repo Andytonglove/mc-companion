@@ -707,6 +707,11 @@ export async function applyNvnCombatAction(
       }
       if (typeof anyBot.attack === 'function') {
         try {
+          // Always verify we swing the best melee weapon (or bare hand if none),
+          // guarding against torches or mid-combat item pickups into the active hotbar slot.
+          if (!state.eatingFood) {
+            await equipBestMeleeWeaponIfAvailable(bot);
+          }
           if (typeof targetEntity.id === 'number') {
             opts.onBeforeAttack?.(targetEntity.id);
           }
@@ -731,7 +736,7 @@ function meleeWeaponScore(name: string): number {
   return tier * 10 + kindBonus;
 }
 
-/** Equips the strongest sword/axe from inventory if it outranks the currently held item. */
+/** Equips the strongest sword/axe from inventory if it outranks the currently held item, or bare hand if none. */
 export async function equipBestMeleeWeaponIfAvailable(bot: Bot): Promise<boolean> {
   const anyBot = bot as any;
   const inv = anyBot.inventory;
@@ -747,7 +752,30 @@ export async function equipBestMeleeWeaponIfAvailable(bot: Bot): Promise<boolean
       best = { item, name: stripNamespace(item.name), score };
     }
   }
-  if (!best) return heldScore >= 0;
+  if (!best) {
+    if (heldScore >= 0) return true;
+    // No sword/axe owned: switch to bare hand rather than swinging torches/blocks/pickaxes.
+    if (anyBot.heldItem) {
+      try {
+        const slots = inv.slots;
+        if (Array.isArray(slots) && slots.length >= 45 && typeof anyBot.setQuickBarSlot === 'function') {
+          for (let i = 0; i < 9; i++) {
+            if (slots[36 + i] == null) {
+              anyBot.setQuickBarSlot(i);
+              if (!anyBot.heldItem) return false;
+              break;
+            }
+          }
+        }
+        if (anyBot.heldItem && typeof anyBot.unequip === 'function') {
+          await Promise.resolve(anyBot.unequip('hand'));
+        }
+      } catch {
+        // Best-effort bare-hand fallback.
+      }
+    }
+    return false;
+  }
   if (best.name === heldName || best.score <= heldScore) return true;
   try {
     await Promise.resolve(anyBot.equip(best.item, 'hand'));

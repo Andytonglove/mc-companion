@@ -779,6 +779,9 @@ export class PlanExecutor {
       if (!cleared) {
         return { ...result, taskId: step.taskId, durationMs: totalDurationMs };
       }
+      // Brief settle window so pathfinder stop/water-exit state finishes clearing
+      // before restarting movement skills like `go_to_host`.
+      await new Promise((resolve) => setTimeout(resolve, 300));
     }
 
     return this.runStepAttempt(planId, record, index, step.taskId, params);

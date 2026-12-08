@@ -415,7 +415,7 @@ export const mineBlocksSkill: SkillDefinition<MineBlocksParams> = {
             ? stripNamespace(heldBefore.name)
             : null;
         const preferred = mustHaveTool ? pickToolFor(bot, bound.block) : pickPreferredToolFor(bot, bound.block);
-        const toolName = bound.tool ?? heldToolName ?? preferred?.name ?? null;
+        const toolName = bound.tool ?? preferred?.name ?? heldToolName ?? null;
         if (bound.tool && !toolName) return failure(`tool_missing:${bound.tool}`, dataOf());
         if (!bound.tool && mustHaveTool && !toolName) {
           return failure(`no_usable_tool:${bound.block}`, dataOf());

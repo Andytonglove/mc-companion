@@ -15,6 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
+from ..survival_needs import format_survival_needs_zh
+
 APPROX_CHARS_PER_TOKEN = 4
 DEFAULT_MAX_TOKENS = 2000
 MAX_HOSTILES = 6
@@ -99,9 +101,137 @@ def _host_line(observation: Mapping[str, Any]) -> str:
         return "主人 不在附近/未知"
     distance = host.get("distance")
     distance_text = f" 距离 {float(distance):.1f}m" if isinstance(distance, (int, float)) else ""
+    extras: list[str] = []
+    activity = host.get("activity")
+    if isinstance(activity, str) and activity and activity != "unknown":
+        extras.append(f"行为={activity}")
+    held = host.get("heldItem")
+    if isinstance(held, str) and held:
+        extras.append(f"手持={held}")
+    gaze = host.get("gazeTarget")
+    if isinstance(gaze, Mapping) and isinstance(gaze.get("name"), str):
+        extras.append(f"看着={gaze['name']}@{_position(gaze.get('position'))}")
+    if host.get("lookingAtBot"):
+        extras.append("正看着我")
+    suffix = (" | " + " ".join(extras)) if extras else ""
     return _truncate_line(
-        f"主人 {host.get('username', '?')}{distance_text} @ {_position(host.get('position'))}"
+        f"主人 {host.get('username', '?')}{distance_text} @ {_position(host.get('position'))}{suffix}"
     )
+
+
+def _world_line(observation: Mapping[str, Any]) -> str | None:
+    world = observation.get("world")
+    if not isinstance(world, Mapping):
+        return None
+    parts: list[str] = []
+    phase = world.get("dayPhase")
+    if isinstance(phase, str) and phase and phase != "unknown":
+        phase_zh = {"dawn": "黎明", "day": "白天", "dusk": "黄昏", "night": "夜晚"}.get(
+            phase, phase
+        )
+        parts.append(f"时段={phase_zh}")
+    light = world.get("lightLevel")
+    if isinstance(light, (int, float)):
+        parts.append(f"光照={int(light)}")
+    outdoors = world.get("outdoors")
+    sky = world.get("skyLight")
+    if outdoors is True or (outdoors is None and isinstance(sky, (int, float)) and sky >= 11):
+        parts.append("位置=野外露天")
+    elif outdoors is False or (isinstance(sky, (int, float)) and sky <= 6):
+        parts.append("位置=室内/矿洞")
+    interactables = world.get("nearbyInteractables")
+    if isinstance(interactables, list) and interactables:
+        shown = [str(x) for x in interactables[:6] if isinstance(x, str)]
+        if shown:
+            parts.append("附近设施=" + "、".join(shown))
+    resources = world.get("nearbyResources")
+    if isinstance(resources, list) and resources:
+        res_parts: list[str] = []
+        for entry in resources[:5]:
+            if not isinstance(entry, Mapping):
+                continue
+            rname = entry.get("name")
+            rcount = entry.get("count")
+            rdist = entry.get("nearestDistance")
+            if isinstance(rname, str) and rname:
+                cnt_txt = f"x{int(rcount)}" if isinstance(rcount, (int, float)) else ""
+                dist_txt = f"({float(rdist):.1f}m)" if isinstance(rdist, (int, float)) else ""
+                res_parts.append(f"{rname}{cnt_txt}{dist_txt}")
+        if res_parts:
+            parts.append("附近资源=" + "、".join(res_parts))
+    if not parts:
+        return None
+    return _truncate_line("环境：" + " | ".join(parts))
+
+
+def _dropped_items_line(observation: Mapping[str, Any]) -> str | None:
+    entities = observation.get("entities")
+    if not isinstance(entities, list):
+        return None
+    drops: list[tuple[float, str]] = []
+    for entity in entities:
+        if not isinstance(entity, Mapping):
+            continue
+        name = str(entity.get("name") or "")
+        etype = str(entity.get("type") or "")
+        if name != "item" and etype != "object":
+            continue
+        dist = entity.get("distance")
+        d = float(dist) if isinstance(dist, (int, float)) else 999.0
+        dropped = entity.get("droppedItem")
+        if isinstance(dropped, Mapping) and isinstance(dropped.get("name"), str) and dropped.get("name"):
+            cnt = dropped.get("count")
+            cnt_txt = f"x{int(cnt)}" if isinstance(cnt, (int, float)) and int(cnt) > 1 else ""
+            label = f"{dropped['name']}{cnt_txt}({d:.1f}m)"
+        else:
+            label = f"item({d:.1f}m)"
+        drops.append((d, label))
+    if not drops:
+        return None
+    drops.sort(key=lambda pair: pair[0])
+    shown = [label for _, label in drops[:6]]
+    extra = f"…(+{len(drops) - len(shown)}个)" if len(drops) > len(shown) else ""
+    return _truncate_line("地面掉落物：" + "、".join(shown) + extra)
+
+
+def _host_timeline_line(observation: Mapping[str, Any]) -> str | None:
+    host = observation.get("host")
+    if not isinstance(host, Mapping):
+        return None
+    timeline = host.get("timeline")
+    if not isinstance(timeline, list) or not timeline:
+        return None
+    items = [str(entry) for entry in timeline[-6:] if isinstance(entry, str) and entry.strip()]
+    if not items:
+        return None
+    return _truncate_line("玩家近60s：" + " → ".join(items))
+
+
+_EDIBLE_ANIMALS = frozenset({"cow", "pig", "sheep", "chicken", "rabbit"})
+
+
+def _animals_line(observation: Mapping[str, Any]) -> str | None:
+    """Summarize nearby passive edible livestock so planners can see huntable food sources."""
+    entities = observation.get("entities")
+    if not isinstance(entities, list):
+        return None
+    animals: list[tuple[float, str]] = []
+    for entity in entities:
+        if not isinstance(entity, Mapping):
+            continue
+        name = str(entity.get("name") or "").split(":")[-1].strip().lower()
+        if name not in _EDIBLE_ANIMALS:
+            continue
+        raw_dist = entity.get("distance")
+        dist = float(raw_dist) if isinstance(raw_dist, (int, float)) else 999.0
+        dist_text = f"{dist:.1f}m" if dist < 999.0 else "?"
+        animals.append((dist, f"{name}({dist_text})"))
+    if not animals:
+        return None
+    animals.sort(key=lambda pair: pair[0])
+    shown = [label for _, label in animals[:6]]
+    extra = f"…(+{len(animals) - len(shown)}只)" if len(animals) > len(shown) else ""
+    return _truncate_line("附近动物：" + "、".join(shown) + extra)
 
 
 def _entities(observation: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -152,6 +282,12 @@ def summarize_observation(
     )
     lines.append(_bot_line(observation))
     lines.append(_host_line(observation))
+    world_line = _world_line(observation)
+    if world_line:
+        lines.append(world_line)
+    timeline_line = _host_timeline_line(observation)
+    if timeline_line:
+        lines.append(timeline_line)
 
     hostiles = _entities(observation)
     if hostiles:
@@ -169,6 +305,14 @@ def summarize_observation(
         lines.append(_truncate_line(line))
     else:
         lines.append("敌对 0")
+
+    drops_line = _dropped_items_line(observation)
+    if drops_line:
+        lines.append(drops_line)
+
+    animals_line = _animals_line(observation)
+    if animals_line:
+        lines.append(animals_line)
 
     inventory = observation.get("inventory")
     stacks = [stack for stack in inventory if isinstance(stack, Mapping)] if isinstance(inventory, list) else []
@@ -190,6 +334,10 @@ def summarize_observation(
             if isinstance(item, str) and item
         ]
         lines.append(_truncate_line("装备：" + ("、".join(equipped) if equipped else "无")))
+
+    survival_line = format_survival_needs_zh(observation)
+    if survival_line:
+        lines.append(_truncate_line(survival_line))
 
     chat = observation.get("chat")
     if isinstance(chat, list) and chat:

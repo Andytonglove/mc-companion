@@ -157,6 +157,14 @@ class BridgeClient:
                 f"bridge timeout at {self.base_url} ({exc.__class__.__name__})"
             ) from exc
         except httpx.TransportError as exc:
+            # Reset owned HTTP pool on transport/connect errors so sleep/wake or
+            # executor restarts recover cleanly on the next poll instead of reusing
+            # dead sockets indefinitely.
+            if self._owns_client:
+                try:
+                    self.close()
+                except Exception:
+                    self._client = None
             raise BridgeUnavailable(
                 f"bridge unreachable at {self.base_url} ({exc.__class__.__name__})"
             ) from exc
@@ -325,6 +333,36 @@ class BridgeClient:
     def events(self, after: int = 0) -> dict[str, Any]:
         _, body = self._request("GET", "/events", params={"after": int(after)})
         return body
+
+    # -- companion signals & proactive (Priority 4) -------------------------
+    def signals(self, after: int = 0, limit: int = 50) -> dict[str, Any]:
+        _, body = self._request(
+            "GET", "/signals", params={"after": int(after), "limit": int(limit)}
+        )
+        return body
+
+    def submit_proactive(
+        self,
+        *,
+        task_id: str,
+        skill_id: str,
+        params: Mapping[str, Any] | None = None,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "schemaVersion": "1",
+            "taskId": task_id,
+            "skillId": skill_id,
+            "params": dict(params or {}),
+        }
+        if timeout_ms is not None:
+            payload["timeoutMs"] = int(timeout_ms)
+        status, body = self._request(
+            "POST", "/proactive", json_body=payload, allow_status=(200, 202, 409)
+        )
+        out = dict(body)
+        out.setdefault("_status", status)
+        return out
 
     # -- control ------------------------------------------------------------
     def cancel(self, request: Mapping[str, Any]) -> dict[str, Any]:

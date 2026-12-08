@@ -184,14 +184,20 @@ class TypedJudgeClient:
             f"endpoint={self.endpoint!r}, key={'set' if self._api_key else 'unset'})"
         )
 
-    def build_body(self, state: str, criteria: Mapping[str, str]) -> dict[str, Any]:
+    def build_body(
+        self,
+        state: str,
+        criteria: Mapping[str, str],
+        *,
+        instructions: str | None = None,
+    ) -> dict[str, Any]:
         return {
             "state": state,
             "model": self.model,
             "questions": {
                 "answer": {
                     "type": "choice",
-                    "instructions": "选择已绑定动作之一或 other；只输出该信封。",
+                    "instructions": instructions or "选择已绑定动作之一或 other；只输出该信封。",
                     "criteria": dict(criteria),
                 }
             },
@@ -202,6 +208,7 @@ class TypedJudgeClient:
         *,
         state: str,
         criteria: Mapping[str, str],
+        instructions: str | None = None,
         deadline: float | None = None,
         temperature: float | None = None,
     ) -> TypedJudgeResult:
@@ -209,7 +216,7 @@ class TypedJudgeClient:
             raise TypedJudgeError("typed judge needs a non-empty state")
         if not criteria:
             raise TypedJudgeError("typed judge needs at least one candidate")
-        body = self.build_body(state, criteria)
+        body = self.build_body(state, criteria, instructions=instructions)
         timeout = self.timeout_s
         if deadline is not None:
             remaining = deadline - self._wall_clock()

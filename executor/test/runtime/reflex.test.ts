@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createFakeBot, type FakeBotHarness } from '../helpers/fakeBot.js';
-import { ReflexEngine } from '../../src/reflex/modes.js';
+import { ReflexEngine, assessCombatEngagement } from '../../src/reflex/modes.js';
 import type { TelemetrySink } from '../../src/core/types.js';
 import { FakeScheduler } from './fakes.js';
 
@@ -285,5 +285,168 @@ test('selfDefense recognizes flying hostile mobs such as phantom (type=mob in 1.
   const ctx = setup(harness);
   ctx.engine.evaluate();
   assert.equal(submissionsFor(ctx.scheduler, 'reflex_self_defense').length, 1);
+  ctx.engine.stop();
+});
+
+test('selfDefense engages ranged skeleton up to 16 blocks and retaliates when bot is hurt', () => {
+  // 1. Skeleton at 14 blocks triggers selfDefense immediately instead of getting shot for free
+  const harness = createFakeBot({ position: { x: 0, y: 64, z: 0 } });
+  const skel = harness.spawnEntity({ name: 'skeleton', type: 'mob', position: { x: 14, y: 64, z: 0 } });
+  const ctx = setup(harness);
+  ctx.engine.evaluate();
+  const defs = submissionsFor(ctx.scheduler, 'reflex_self_defense');
+  assert.equal(defs.length, 1);
+  assert.equal((defs[0]!.params as any).targetId, skel.id);
+  ctx.engine.stop();
+
+  // 2. Self hurt by unknown source (arrow) retaliates against nearest hostile within 16 blocks
+  const h2 = createFakeBot({ position: { x: 0, y: 64, z: 0 } });
+  const zom = h2.spawnEntity({ name: 'zombie', type: 'mob', position: { x: 11, y: 64, z: 0 } });
+  const ctx2 = setup(h2);
+  ctx2.engine.onEvent('entityHurt', { entity: h2.bot.entity, source: null });
+  ctx2.engine.evaluate();
+  const defs2 = submissionsFor(ctx2.scheduler, 'reflex_self_defense');
+  assert.equal(defs2.length, 1);
+  assert.equal((defs2[0]!.params as any).targetId, zom.id);
+  ctx2.engine.stop();
+});
+
+test('selfPreservation never chooses eat when food >= 19 (avoids Food is full loop)', () => {
+  const harness = createFakeBot({
+    health: 6,
+    food: 19,
+    inventory: [{ name: 'rotten_flesh', count: 4 }],
+  });
+  harness.spawnEntity({ name: 'zombie', type: 'mob', position: { x: 10, y: 64, z: 0 } });
+  const ctx = setup(harness);
+  ctx.engine.evaluate();
+  assert.equal(ctx.scheduler.submissions.length, 1);
+  assert.equal((ctx.scheduler.submissions[0]!.params as any).mode, 'flee');
+  ctx.engine.stop();
+});
+
+test('selfPreservation does not flee at full HP when food=16 without food, and surfaces when head is in water', () => {
+  // 1. Full health (20), food 16, no food, zombie at 10m -> must NOT trigger blind flee
+  const fullHp = createFakeBot({ health: 20, food: 16 });
+  fullHp.spawnEntity({ name: 'zombie', type: 'mob', position: { x: 10, y: 64, z: 0 } });
+  const ctx1 = setup(fullHp);
+  ctx1.engine.evaluate();
+  assert.equal(submissionsFor(ctx1.scheduler, 'reflex_self_preservation').length, 0);
+  ctx1.engine.stop();
+
+  // 2. Head submerged in water block triggers oxygen surfacing even when entity.isInWater is false
+  const submerged = createFakeBot({ position: { x: 0, y: 60, z: 0 }, oxygen: 20, inWater: false });
+  submerged.setBlock('water', { x: 0, y: 60, z: 0 });
+  submerged.setBlock('water', { x: 0, y: 61, z: 0 });
+  const ctx2 = setup(submerged);
+  ctx2.engine.evaluate();
+  assert.equal(submissionsFor(ctx2.scheduler, 'reflex_self_preservation').length, 1);
+  assert.equal((ctx2.scheduler.submissions[0]!.params as any).mode, 'oxygen');
+  ctx2.engine.stop();
+
+  // 3. In water with oxygen <= 14 surfaces early instead of waiting until <= 6
+  const lowO2 = createFakeBot({ position: { x: 0, y: 60, z: 0 }, oxygen: 13, inWater: true });
+  const ctx3 = setup(lowO2);
+  ctx3.engine.evaluate();
+  assert.equal((ctx3.scheduler.submissions[0]!.params as any).mode, 'oxygen');
+  ctx3.engine.stop();
+});
+
+test('reflex engine does not pile duplicate equal-priority reflexes into scheduler queue while running', () => {
+  const harness = createFakeBot({ health: 6, food: 10 });
+  harness.spawnEntity({ name: 'zombie', type: 'mob', position: { x: 5, y: 64, z: 0 } });
+  const ctx = setup(harness);
+  ctx.engine.evaluate();
+  assert.equal(submissionsFor(ctx.scheduler, 'reflex_self_preservation').length, 1);
+  const firstId = ctx.scheduler.submissions[0]!.taskId;
+
+  // Simulate the first selfPreservation still running in the scheduler past active.until
+  (ctx.scheduler as any).state = () => ({
+    sessionId: ctx.scheduler.sessionId(),
+    intentRevision: ctx.scheduler.intentRevision(),
+    state: 'running',
+    faults: [],
+    current: { taskId: firstId, skillId: 'reflex_self_preservation', priority: 0, origin: 'reflex', startedAt: 1000 },
+    queueDepth: 0,
+    bodyOperations: 0,
+    metrics: {},
+  });
+  ctx.advance(3000);
+  ctx.engine.evaluate();
+  ctx.advance(3000);
+  ctx.engine.evaluate();
+  assert.equal(
+    submissionsFor(ctx.scheduler, 'reflex_self_preservation').length,
+    1,
+    'must not pile duplicate selfPreservation tasks while one is already running',
+  );
+  ctx.engine.stop();
+});
+
+test('combat engagement ignores hostiles behind walls, on other floors, or with unreachable/long detour paths', () => {
+  // 1. Zombie behind a solid stone wall -> ignored
+  const walled = createFakeBot({ position: { x: 0, y: 64, z: 0 } });
+  walled.setBlock('stone', { x: 2, y: 64, z: 0 });
+  walled.setBlock('stone', { x: 2, y: 65, z: 0 });
+  const walledZombie = walled.spawnEntity({ name: 'zombie', type: 'mob', position: { x: 4, y: 64, z: 0 } });
+  const wallRes = assessCombatEngagement(walled.bot, walledZombie);
+  assert.equal(wallRes.engage, false);
+  assert.equal(wallRes.reason, 'wall_blocked');
+  const ctxWall = setup(walled);
+  ctxWall.engine.evaluate();
+  assert.equal(submissionsFor(ctxWall.scheduler, 'reflex_self_defense').length, 0);
+  ctxWall.engine.stop();
+
+  // 2. Zombie 4 blocks upstairs -> ignored
+  const upstairs = createFakeBot({ position: { x: 0, y: 64, z: 0 } });
+  const upZombie = upstairs.spawnEntity({ name: 'zombie', type: 'mob', position: { x: 3, y: 68, z: 0 } });
+  const upRes = assessCombatEngagement(upstairs.bot, upZombie);
+  assert.equal(upRes.engage, false);
+  assert.equal(upRes.reason, 'vertical_gap');
+
+  // 3. Skeleton behind solid wall -> ignored; open-field skeleton -> engaged
+  const skelWall = createFakeBot({ position: { x: 0, y: 64, z: 0 } });
+  skelWall.setBlock('cobblestone', { x: 4, y: 64, z: 0 });
+  skelWall.setBlock('cobblestone', { x: 4, y: 65, z: 0 });
+  const blockedSkel = skelWall.spawnEntity({ name: 'skeleton', type: 'mob', position: { x: 10, y: 64, z: 0 } });
+  assert.equal(assessCombatEngagement(skelWall.bot, blockedSkel).engage, false);
+
+  const openSkelBot = createFakeBot({ position: { x: 0, y: 64, z: 0 } });
+  const openSkel = openSkelBot.spawnEntity({ name: 'skeleton', type: 'mob', position: { x: 12, y: 64, z: 0 } });
+  assert.equal(assessCombatEngagement(openSkelBot.bot, openSkel).engage, true);
+
+  // 4. Unreachable or excessive-detour path -> ignored
+  const detourBot = createFakeBot({ position: { x: 0, y: 64, z: 0 } });
+  (detourBot.bot as any).pathfinder.movements = {};
+  (detourBot.bot as any).pathfinder.getPathTo = () => ({ status: 'noPath', path: [] });
+  const unreachable = detourBot.spawnEntity({ name: 'zombie', type: 'mob', position: { x: 5, y: 64, z: 0 } });
+  const noPathRes = assessCombatEngagement(detourBot.bot, unreachable);
+  assert.equal(noPathRes.engage, false);
+  assert.equal(noPathRes.reason, 'no_path');
+
+  (detourBot.bot as any).pathfinder.getPathTo = () => ({ status: 'success', path: new Array(25).fill({}) });
+  const farDetourRes = assessCombatEngagement(detourBot.bot, unreachable, { nowMs: Date.now() + 5000 });
+  assert.equal(farDetourRes.engage, false);
+  assert.equal(farDetourRes.reason, 'path_too_far');
+});
+
+test('unstuck does not falsely trigger right after transitioning from stationary to moving', () => {
+  const ctx = setup();
+  // Stand still for 3.5s
+  ctx.engine.evaluate();
+  ctx.advance(3500);
+  ctx.engine.evaluate();
+  assert.equal(submissionsFor(ctx.scheduler, 'reflex_unstuck').length, 0);
+
+  // Start moving and evaluate 100ms later -> must NOT fire unstuck prematurely
+  (ctx.harness.bot as any).pathfinder.moving = true;
+  ctx.advance(100);
+  ctx.engine.evaluate();
+  assert.equal(submissionsFor(ctx.scheduler, 'reflex_unstuck').length, 0);
+
+  // Continuously stuck moving for >3s -> now unstuck fires
+  ctx.advance(3100);
+  ctx.engine.evaluate();
+  assert.equal(submissionsFor(ctx.scheduler, 'reflex_unstuck').length, 1);
   ctx.engine.stop();
 });

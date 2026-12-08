@@ -366,11 +366,36 @@ function mergeShortages(target: Map<string, number>, source: Map<string, number>
   }
 }
 
-function mergeFailure(previous: PlanFailure | null, next: PlanFailure): PlanFailure {
+const PREFERRED_OVERWORLD_MATERIALS: ReadonlySet<string> = new Set([
+  'oak_log',
+  'oak_planks',
+  'birch_log',
+  'spruce_log',
+  'cobblestone',
+  'stone',
+  'coal',
+  'stick',
+  'iron_ingot',
+]);
+
+function shortagePenalty(shortages: Map<string, number>): number {
+  // Prefer fewer total missing items; break ties toward common Overworld materials
+  // (e.g., cobblestone over blackstone/cobbled_deepslate, oak_log over crimson_stem).
+  let total = 0;
+  let exotic = 0;
+  for (const [name, count] of shortages) {
+    const c = Math.max(0, count);
+    total += c;
+    if (c > 0 && !PREFERRED_OVERWORLD_MATERIALS.has(name)) exotic += 1;
+  }
+  return total * 100 + exotic * 10 + shortages.size;
+}
+
+function pickBetterFailure(previous: PlanFailure | null, next: PlanFailure): PlanFailure {
   if (!previous) return next;
-  const merged = new Map(previous.shortages);
-  mergeShortages(merged, next.shortages);
-  return { ok: false, reason: previous.reason, shortages: merged };
+  if (previous.shortages.size === 0) return next;
+  if (next.shortages.size === 0) return previous;
+  return shortagePenalty(next.shortages) < shortagePenalty(previous.shortages) ? next : previous;
 }
 
 function shortageList(shortages: Map<string, number>): CraftIngredient[] {
@@ -454,11 +479,9 @@ function planItem(
     }
 
     if (variantShortages.size > 0) {
-      bestFailure = mergeFailure(bestFailure, {
+      bestFailure = pickBetterFailure(bestFailure, {
         ok: false,
-        reason: shortageTotal(bestFailure?.shortages ?? new Map()) <= shortageTotal(variantShortages)
-          ? bestFailure?.reason ?? `missing_materials:${item}`
-          : `missing_materials:${item}`,
+        reason: `missing_materials:${item}`,
         shortages: variantShortages,
       });
       continue;

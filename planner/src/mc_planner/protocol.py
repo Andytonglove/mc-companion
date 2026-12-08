@@ -987,6 +987,69 @@ SKILL_CATALOG: dict[str, SkillSpec] = {
             ParamRule("distance", "int", minimum=4, maximum=16, note="默认8"),
         ),
     ),
+    "place_torch": SkillSpec(
+        skill_id="place_torch",
+        title="插火把",
+        description="在自己或主人附近的实体地面上插一根火把照明",
+        params=(
+            ParamRule("near", "enum", enum=("bot", "host"), note="默认bot"),
+            ParamRule("radius", "int", minimum=1, maximum=5, note="默认2"),
+            ParamRule("skipIfLit", "bool", note="已有光源或亮度足够时跳过，默认false"),
+        ),
+    ),
+    "sleep": SkillSpec(
+        skill_id="sleep",
+        title="睡觉过夜",
+        description="黄昏或夜晚时走到附近床上睡觉跳过夜晚（白天拒绝）",
+        params=(
+            ParamRule("maxDistance", "int", minimum=4, maximum=24, note="默认12"),
+        ),
+    ),
+    "chest": SkillSpec(
+        skill_id="chest",
+        title="使用箱子",
+        description="查看/存入/取出附近箱子或木桶，并返回最新箱子快照",
+        params=(
+            ParamRule("action", "enum", enum=("inspect", "deposit", "withdraw"), note="默认inspect"),
+            ParamRule("item", "item"),
+            ParamRule("count", "int", minimum=1, maximum=64, note="默认1"),
+            ParamRule("maxDistance", "int", minimum=4, maximum=24, note="默认12"),
+        ),
+    ),
+    "smelt": SkillSpec(
+        skill_id="smelt",
+        title="熔炼物品",
+        description="往附近熔炉放入燃料和原料并等待取出成品",
+        params=(
+            ParamRule("input", "item", required=True),
+            ParamRule("count", "int", minimum=1, maximum=64, note="默认1"),
+            ParamRule("fuel", "item"),
+            ParamRule("maxDistance", "int", minimum=4, maximum=24, note="默认12"),
+            ParamRule("waitMs", "int", minimum=500, maximum=120000, note="默认30000"),
+        ),
+    ),
+    "share_supply": SkillSpec(
+        skill_id="share_supply",
+        title="分享补给",
+        description="走到主人身边递给食物、火把或常用材料",
+        params=(
+            ParamRule("category", "enum", enum=("food", "torch", "material", "auto"), note="默认auto"),
+            ParamRule("item", "item"),
+            ParamRule("count", "int", minimum=1, maximum=64, note="默认1"),
+        ),
+    ),
+    "travel": SkillSpec(
+        skill_id="travel",
+        title="前往坐标",
+        description="导航前往指定坐标（回家/已知箱子/POI/主人视线落点）",
+        params=(
+            ParamRule("x", "number", required=True),
+            ParamRule("y", "number", required=True),
+            ParamRule("z", "number", required=True),
+            ParamRule("range", "int", minimum=1, maximum=6, note="默认2"),
+            ParamRule("label", "string"),
+        ),
+    ),
 }
 
 SKILL_IDS: tuple[str, ...] = tuple(SKILL_CATALOG)
@@ -1058,6 +1121,17 @@ def validate_skill_params(skill_id: str, params: Any) -> list[str]:
                 errors.append(f"{where} must be >= {rule.minimum}")
             if rule.maximum is not None and value > rule.maximum:
                 errors.append(f"{where} must be <= {rule.maximum}")
+        elif rule.kind == "number":
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                errors.append(f"{where} must be a finite number")
+                continue
+            if rule.minimum is not None and float(value) < rule.minimum:
+                errors.append(f"{where} must be >= {rule.minimum}")
+            if rule.maximum is not None and float(value) > rule.maximum:
+                errors.append(f"{where} must be <= {rule.maximum}")
+        elif rule.kind == "string":
+            if not isinstance(value, str) or not value.strip() or len(value) > 128:
+                errors.append(f"{where} must be a non-empty string (<=128 chars)")
         elif rule.kind == "bool":
             if not isinstance(value, bool):
                 errors.append(f"{where} must be a boolean")

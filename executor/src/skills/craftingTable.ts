@@ -53,6 +53,34 @@ export interface EnsureTableResult extends PlaceTableResult {
 
 const TABLE = 'crafting_table';
 const CANDIDATE_LIMIT = 16;
+export const TABLE_REUSE_RADIUS = 14;
+
+export interface OwnedCraftingTable {
+  x: number;
+  y: number;
+  z: number;
+  placedAt: number;
+}
+
+const ownedTables = new WeakMap<object, OwnedCraftingTable>();
+
+/** Remembers the most recent crafting table placed by this bot so it can be packed up when idle. */
+export function noteOwnedCraftingTable(bot: Bot, position: Vec3Like, now = Date.now()): void {
+  ownedTables.set(bot as unknown as object, {
+    x: Math.floor(position.x),
+    y: Math.floor(position.y),
+    z: Math.floor(position.z),
+    placedAt: now,
+  });
+}
+
+export function getOwnedCraftingTable(bot: Bot): OwnedCraftingTable | null {
+  return ownedTables.get(bot as unknown as object) ?? null;
+}
+
+export function clearOwnedCraftingTable(bot: Bot): void {
+  ownedTables.delete(bot as unknown as object);
+}
 
 function blockAt(bot: Bot, position: Vec3Like): any {
   try {
@@ -466,7 +494,7 @@ export async function ensureCraftingTable(
   bot: Bot = ctx.bot,
 ): Promise<EnsureTableResult> {
   ensureNotAborted(signal);
-  const existing = nearestCraftingTable(bot, 6);
+  const existing = nearestCraftingTable(bot, TABLE_REUSE_RADIUS);
   if (existing) {
     return { ok: true, created: false, crafted: false, position: existing.position, effectState: 'known' };
   }
@@ -493,5 +521,8 @@ export async function ensureCraftingTable(
     };
   }
   const placed = await placeTableAt(ctx, signal, target, bot);
+  if (placed.ok && placed.created && placed.position) {
+    noteOwnedCraftingTable(bot, placed.position);
+  }
   return { ...placed, crafted: material.crafted };
 }

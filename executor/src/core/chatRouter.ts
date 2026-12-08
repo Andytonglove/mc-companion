@@ -106,8 +106,13 @@ const STOP_WORDS = new Set(['停', '停下', '停一下', '停一停', '停止',
 
 const COME_PATTERNS = [
   /^过来$/,
+  /^过来吧$/,
   /^过来一下$/,
+  /^来一下$/,
   /^快点过来$/,
+  /^回来$/,
+  /^快回来$/,
+  /^回来吧$/,
   /^到这来$/,
   /^到这边来$/,
   /^到这里来$/,
@@ -122,6 +127,13 @@ const COME_PATTERNS = [
   /^come$/,
   /^come here$/,
   /^come to me$/,
+];
+
+const COOP_ACK_PATTERNS = [
+  /^(ok|okay|yes|sure|nope|nah|no)$/,
+  /^(行|行啊|行吧|好|好啊|好的|好呀|好嘞|可以|可以啊|没问题|嗯|嗯嗯|走|走吧|走起|去吧|干吧|来吧)$/,
+  /^(算了|算了吧|不用|不用了|先不用|先不用了|不需要|先别|先别去|别去|不了|不用管|我自己来)$/,
+  /^(先?安静点|安静一下|先?别说话|少说点|少说话|闭嘴|别吵|听令模式|活泼点|恢复活泼|可以说话了|搭子模式|朋友模式)$/,
 ];
 
 const FOLLOW_PATTERNS = [
@@ -329,6 +341,7 @@ export function looksLikeReadOnlyQuery(message: unknown): boolean {
   const lowered = sentence.toLowerCase();
   return (
     GREETING_PATTERNS.some((re) => re.test(lowered)) ||
+    COOP_ACK_PATTERNS.some((re) => re.test(lowered)) ||
     STATUS_QUERY_PATTERN.test(sentence) ||
     INVENTORY_QUERY_PATTERN.test(sentence)
   );
@@ -436,8 +449,12 @@ export class ChatRouter {
       return this.routeQuery(text, from, 'question');
     }
     const isGreeting = GREETING_PATTERNS.some((re) => re.test(lowered));
+    const isCoopAck = COOP_ACK_PATTERNS.some((re) => re.test(lowered));
     const isStatusQuery = STATUS_QUERY_PATTERN.test(sentence);
     const isInventoryQuery = INVENTORY_QUERY_PATTERN.test(sentence);
+    if (isCoopAck) {
+      return this.routeQuery(text, from, 'coop_ack');
+    }
     if (!hasAction && (isGreeting || isStatusQuery || isInventoryQuery)) {
       return this.routeQuery(text, from, isGreeting ? 'greeting' : isStatusQuery ? 'status' : 'inventory');
     }
@@ -560,9 +577,7 @@ export class ChatRouter {
     rule: string,
   ): ChatRouteResult {
     const revision = this.deps.scheduler.beginIntent(`host-${skillId}`, 'command');
-    if (skillId !== 'follow') {
-      this.cancelActiveFollow(`host-${skillId}-preempts-follow`);
-    }
+    this.cancelActiveFollow(`host-${skillId}-preempts-follow`);
     const sessionId = this.safeSessionId();
     const taskId = `chat-${skillId}-${this.now()}-${++this.taskSeq}`;
     const submission: TaskSubmission = {

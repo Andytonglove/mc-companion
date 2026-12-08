@@ -124,8 +124,8 @@ interface TerminalArgs {
   retrySafe?: boolean;
 }
 
-const PRIORITY_VALUES: readonly number[] = [0, 1, 2, 3];
-const ORIGINS: readonly TaskOrigin[] = ['player', 'plan', 'arbiter', 'reflex', 'rl'];
+const PRIORITY_VALUES: readonly number[] = [0, 1, 2, 3, 4];
+const ORIGINS: readonly TaskOrigin[] = ['player', 'plan', 'arbiter', 'reflex', 'rl', 'proactive'];
 
 function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -187,6 +187,10 @@ function enforcedPriority(
   if (origin === 'rl') {
     if (priority === PRIORITY.Plan) return { ok: true, priority: PRIORITY.Plan };
     return { ok: false, reason: `rl origin must use priority 3 (got ${priority})` };
+  }
+  if (origin === 'proactive') {
+    if (priority === PRIORITY.Proactive) return { ok: true, priority: PRIORITY.Proactive };
+    return { ok: false, reason: `proactive origin must use priority 4 (got ${priority})` };
   }
   return { ok: false, reason: `unsupported origin ${String(origin)}` };
 }
@@ -420,7 +424,7 @@ export class TaskScheduler implements SchedulerPort {
     return this.session;
   }
 
-  /** Bumps the intent revision; `stop` also cancels running and queued work. */
+  /** Bumps the intent revision; `stop` cancels all work, `command` preempts proactive work. */
   beginIntent(reason: string, kind: 'command' | 'stop'): number {
     this.intentRev += 1;
     if (kind === 'stop') {
@@ -431,6 +435,17 @@ export class TaskScheduler implements SchedulerPort {
       }
       this.drainQueue('cancelled', label, reason);
       this.refreshIdle();
+    } else if (kind === 'command') {
+      // A fresh player command immediately clears any background proactive task
+      // so the bot never lingers on self-initiated work while waiting for a plan.
+      const rt = this.current;
+      if (rt && !rt.finished && !rt.stopStarted && rt.priority === PRIORITY.Proactive) {
+        void this.stopTask(rt, {
+          statusOnSuccess: 'preempted',
+          reason: `preempted by host command: ${reason}`,
+          cancelReason: 'host-command',
+        });
+      }
     }
     return this.intentRev;
   }
@@ -656,6 +671,15 @@ export class TaskScheduler implements SchedulerPort {
     const priorityResult = enforcedPriority(submission, allowPlanPriority);
     if (!priorityResult.ok) return this.reject('unavailable', priorityResult.reason);
     const priority = priorityResult.priority;
+
+    // Proactive tasks (Priority 4) are strictly idle-only: they never preempt
+    // and never queue behind active or pending work.
+    if (
+      priority === PRIORITY.Proactive &&
+      (this.current !== null || this.queue.length > 0 || this.stateName !== 'idle')
+    ) {
+      return this.reject('unavailable', 'proactive tasks only run when scheduler is idle');
+    }
 
     let params: Record<string, unknown>;
     if (skill.paramsSchema) {

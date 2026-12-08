@@ -20,6 +20,7 @@ import type {
   CancelOutcome,
   CommandPage,
   CommandRecord,
+  CompanionSignal,
   EventPage,
   FaultInfo,
   Observation,
@@ -148,6 +149,8 @@ export interface BridgeDeps {
   skillContext?: () => SkillContext;
   /** Fallback `hostPlayer` when no `skillContext` factory is supplied. */
   hostPlayer?: string;
+  /** Optional HostTracker signal stream for `GET /signals`. */
+  signals?: (after: number, limit?: number) => { signals: CompanionSignal[]; nextCursor: number };
   log?: (message: string, extra?: Record<string, unknown>) => void;
 }
 
@@ -346,6 +349,8 @@ class HttpPlannerBridge implements PlannerBridge {
             return this.handleCommands(url);
           case 'events':
             return this.handleEvents(url);
+          case 'signals':
+            return this.handleSignals(url);
           case 'craft-check':
             return this.handleCraftCheck(url);
           default:
@@ -358,6 +363,8 @@ class HttpPlannerBridge implements PlannerBridge {
             return this.handlePlanSubmit(req);
           case 'task':
             return this.handleTaskSubmit(req);
+          case 'proactive':
+            return this.handleProactiveSubmit(req);
           case 'cancel':
             return this.handleCancel(req);
           case 'say':
@@ -926,6 +933,89 @@ class HttpPlannerBridge implements PlannerBridge {
       nextCursor: page.nextCursor,
       gap: page.gap,
     });
+  }
+
+  // -- companion signals & proactive submission ---------------------------
+
+  private handleSignals(url: URL): Reply {
+    const afterRaw = url.searchParams.get('after');
+    let after = 0;
+    if (afterRaw != null) {
+      const parsed = parseNonNegativeInt(afterRaw);
+      if (parsed == null) {
+        return {
+          status: 400,
+          body: errorBody('invalid', ['after must be a safe non-negative integer']),
+        };
+      }
+      after = parsed;
+    }
+    let limit = 50;
+    const limitRaw = url.searchParams.get('limit');
+    if (limitRaw != null) {
+      const parsed = parseNonNegativeInt(limitRaw);
+      if (parsed == null || parsed < 1 || parsed > 200) {
+        return {
+          status: 400,
+          body: errorBody('invalid', ['limit must be an integer 1..200']),
+        };
+      }
+      limit = parsed;
+    }
+    const page = this.deps.signals
+      ? this.deps.signals(after, limit)
+      : { signals: [] as CompanionSignal[], nextCursor: after };
+    return ok(200, {
+      signals: page.signals,
+      nextCursor: page.nextCursor,
+      sessionId: this.liveSessionId(),
+      intentRevision: this.deps.scheduler.intentRevision(),
+    });
+  }
+
+  private async handleProactiveSubmit(req: IncomingMessage): Promise<Reply> {
+    const body = await readJsonBody(req, MAX_BODY_BYTES);
+    const parsed = validateTaskRequest(body);
+    if (!parsed.ok) return { status: 400, body: errorBody('invalid', parsed.reasons) };
+
+    const skill = this.deps.skills().find((entry) => entry.id === parsed.value.skillId);
+    if (!skill) {
+      return {
+        status: 400,
+        body: errorBody('unknown_skill', [`unknown skill: ${parsed.value.skillId}`]),
+      };
+    }
+    const bound = compileParams(skill.paramsSchema ?? (SAFE_OBJECT as Record<string, unknown>))(
+      parsed.value.params ?? {},
+    );
+    if (!bound.ok) return { status: 400, body: errorBody('invalid_params', bound.reasons) };
+
+    const submission: TaskSubmission = {
+      taskId: parsed.value.taskId,
+      skillId: parsed.value.skillId,
+      params: bound.value,
+      priority: PRIORITY.Proactive,
+      origin: 'proactive',
+      sessionId: this.liveSessionId(),
+      intentRevision: this.deps.scheduler.intentRevision(),
+    };
+    if (parsed.value.timeoutMs != null) submission.timeoutMs = parsed.value.timeoutMs;
+    const outcome = this.deps.scheduler.submit(submission);
+    if (!outcome.accepted) {
+      return {
+        status: 409,
+        body: { ...errorBody(outcome.status, outcome.reasons), error: outcome.status },
+      };
+    }
+    this.knownTasks.add(parsed.value.taskId);
+    return {
+      status: 202,
+      body: {
+        schemaVersion: SCHEMA_VERSION,
+        taskId: parsed.value.taskId,
+        enforced: { priority: PRIORITY.Proactive, origin: 'proactive' },
+      },
+    };
   }
 
   // -- cancel / fault / say ----------------------------------------------

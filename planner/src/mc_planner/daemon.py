@@ -40,8 +40,16 @@ from .arbiter.runner import PlanningRunner
 from .arbiter.service import Coordinator, CoordinatorConfig, CoordinatorError
 from .bridge.client import BridgeClient, BridgeError, BridgeUnavailable
 from .dialogue import Dialogue
+from .jev_client import DEFAULT_JEV_ENDPOINT, DEFAULT_JEV_MODEL, TypedJudgeClient
 from .model_client import ModelClient
 from .planner import LlmPlanner
+from .system1_gate import (
+    DEFAULT_SYSTEM1_MIN_CONFIDENCE,
+    DEFAULT_SYSTEM1_SILENT_MIN_CONFIDENCE,
+    DEFAULT_SYSTEM1_TIMEOUT_S,
+    System1Gate,
+    System1Mode,
+)
 from .protocol import (
     DEFAULT_BRIDGE_URL,
     DEFAULT_PLANNING_TIMEOUT_S,
@@ -129,6 +137,7 @@ class Runtime:
     judge: JudgeService | None
     dialogue: Dialogue
     model_client: ModelClient | None
+    system1_gate: System1Gate | None = None
     warnings: list[str] = field(default_factory=list)
 
 
@@ -292,6 +301,66 @@ def build_runtime(
         warnings.append("--quick-actions needs --judge; the quick lane stays disabled")
         quick_actions = False
 
+    proactive_env = _env(env, "MC_PROACTIVE", "").strip().lower()
+    if getattr(options, "no_proactive", False) or proactive_env in ("0", "false", "no", "off"):
+        proactive_enabled = False
+    elif getattr(options, "proactive", False) or proactive_env in ("1", "true", "yes", "on"):
+        proactive_enabled = True
+    else:
+        # Enable proactively by default in real online mode (off in stub/offline/replay tests)
+        proactive_enabled = mode == "online" and not bool(options.once)
+    autonomy = _env(env, "MC_AUTONOMY", "lively").strip().lower() or "lively"
+    if autonomy not in ("obedient", "partner", "lively"):
+        autonomy = "lively"
+    world_db_path = (
+        str(Path(checkpoint.path).with_name("world.db"))
+        if proactive_enabled
+        else None
+    )
+
+    system1_gate: System1Gate | None = None
+    jev_base = _env(env, "JEV_BASE_URL").strip()
+    sys1_mode_raw = _env(env, "MC_SYSTEM1_MODE", "").strip().lower()
+    if proactive_enabled and jev_base and mode == "online":
+        sys1_mode: System1Mode = (
+            sys1_mode_raw  # type: ignore[assignment]
+            if sys1_mode_raw in ("off", "shadow", "active")
+            else "active"
+        )
+        if sys1_mode != "off":
+            jev_model = _env(env, "JEV_MODEL", DEFAULT_JEV_MODEL).strip() or DEFAULT_JEV_MODEL
+            jev_endpoint = _env(env, "JEV_ENDPOINT", DEFAULT_JEV_ENDPOINT).strip() or DEFAULT_JEV_ENDPOINT
+            jev_key = _env(env, "JEV_API_KEY").strip() or None
+            sys1_min_conf = _parse_float(
+                _env(env, "MC_SYSTEM1_MIN_CONFIDENCE", str(DEFAULT_SYSTEM1_MIN_CONFIDENCE)),
+                name="MC_SYSTEM1_MIN_CONFIDENCE",
+                default=DEFAULT_SYSTEM1_MIN_CONFIDENCE,
+            )
+            sys1_silent_conf = _parse_float(
+                _env(env, "MC_SYSTEM1_SILENT_CONFIDENCE", str(DEFAULT_SYSTEM1_SILENT_MIN_CONFIDENCE)),
+                name="MC_SYSTEM1_SILENT_CONFIDENCE",
+                default=DEFAULT_SYSTEM1_SILENT_MIN_CONFIDENCE,
+            )
+            sys1_client = TypedJudgeClient(
+                base_url=jev_base,
+                endpoint=jev_endpoint,
+                api_key=jev_key,
+                model=jev_model,
+                timeout_s=DEFAULT_SYSTEM1_TIMEOUT_S,
+                transport=transport,
+            )
+            system1_gate = System1Gate(
+                client=sys1_client,
+                mode=sys1_mode,
+                min_confidence=sys1_min_conf,
+                silent_min_confidence=sys1_silent_conf,
+                log=logger,
+            )
+            logger(
+                f"system1 jev gate enabled: mode={sys1_mode} url={sys1_client.endpoint_url()} "
+                f"model={jev_model} min_conf={sys1_min_conf:.2f}"
+            )
+
     coordinator_config = CoordinatorConfig(
         planning_timeout=planning_timeout,
         poll_ms=poll_ms,
@@ -307,6 +376,9 @@ def build_runtime(
         quick_actions=quick_actions,
         quick_judge=quick_judge,
         quick_min_score=quick_min_score,
+        proactive_enabled=proactive_enabled,
+        autonomy=autonomy,
+        world_db_path=world_db_path,
     )
     return Runtime(
         options=options,
@@ -321,6 +393,7 @@ def build_runtime(
         judge=judge,
         dialogue=dialogue,
         model_client=model_client,
+        system1_gate=system1_gate,
         warnings=warnings,
     )
 
@@ -360,6 +433,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--plans-file", default=None, help="replay plans JSON")
     parser.add_argument("--stub", action="store_true", help="use the deterministic stub planner")
     parser.add_argument("--no-feedback", action="store_true", help="do not POST /say")
+    parser.add_argument("--proactive", action="store_true", help="enable proactive companion brain")
+    parser.add_argument("--no-proactive", action="store_true", help="disable proactive companion brain")
     parser.add_argument("--out", default=None, help="write a JSON run report here")
     parser.add_argument(
         "--once-timeout",
@@ -379,8 +454,14 @@ async def _run(runtime: Runtime, options: argparse.Namespace) -> dict[str, Any]:
         budget=runtime.budget,
         judge=runtime.judge,
         dialogue=runtime.dialogue,
+        system1_gate=runtime.system1_gate,
+        log=_print_diagnostics,
     )
-    return await coordinator.run(once=bool(options.once), duration=options.duration)
+    try:
+        return await coordinator.run(once=bool(options.once), duration=options.duration)
+    finally:
+        if runtime.system1_gate is not None:
+            runtime.system1_gate.client.close()
 
 
 def _print_diagnostics(message: str) -> None:
@@ -415,7 +496,7 @@ def main(
         return 2
     effective_env = dict(os.environ if env is None else env)
     try:
-        runtime = build_runtime(options, effective_env, transport=transport)
+        runtime = build_runtime(options, effective_env, transport=transport, log=_print_diagnostics)
     except ConfigError as exc:
         _print_diagnostics(f"configuration error: {exc}")
         return 2

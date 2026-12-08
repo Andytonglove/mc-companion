@@ -32,6 +32,7 @@ import {
   type CraftGroup,
 } from './craftingSupport.js';
 import {
+  TABLE_REUSE_RADIUS,
   ensureCraftingTable,
   findCraftingTables,
   isAirBlock,
@@ -198,7 +199,7 @@ export async function craftItemInternal(
   }
 
   const initialCount = countItem(bot, target);
-  const tables = findCraftingTables(bot, 6);
+  const tables = findCraftingTables(bot, TABLE_REUSE_RADIUS);
   const hasNearbyTable = tables.length > 0;
   const recipes = createRecipeProvider(bot);
   const plan = planCrafting({
@@ -243,7 +244,7 @@ export async function craftItemInternal(
       tableBlock = null;
     }
     if (!options.allowTablePlacement) {
-      const existing = findCraftingTables(bot, 6)[0];
+      const existing = findCraftingTables(bot, TABLE_REUSE_RADIUS)[0];
       if (!existing) return { ok: false, reason: 'crafting_table_unavailable', effectState: 'known' };
       tablePosition = existing.position;
       tableUsed = existing.position;

@@ -7,10 +7,12 @@ import assert from 'node:assert/strict';
 import { createFakeBot } from '../helpers/fakeBot.js';
 import {
   MAX_SURFACE_CANDIDATES,
+  applyCollectBlockMovements,
   applyRestrictedMovements,
   blockAtPosition,
   checkSurfaceCandidate,
   createRestrictedMovements,
+  createTerrainEscapeMovements,
   expectsDrop,
   expectedDropNames,
   harvestableWith,
@@ -19,7 +21,10 @@ import {
   requiresSurfaceSafety,
   requiresTool,
   scanSurfaceCandidates,
+  tryPlaceStepDownBlock,
+  unequipMismatchedHand,
 } from '../../src/skills/miningSupport.js';
+import { equipBestMeleeWeaponIfAvailable } from '../../src/rl/nvnPolicyCombat.js';
 
 const ORIGIN = { x: 0, y: 64, z: 0 };
 
@@ -278,4 +283,97 @@ test('scanSurfaceCandidates prioritizes exposed surface blocks over buried under
     found.map((p) => p.x),
     [10],
   );
+});
+
+test('miningSupport forbids vertical downward shaft digging and prefers same-level blocks over floor', () => {
+  const harness = createFakeBot({ position: { x: 0, y: 64, z: 0 } });
+  harness.setBlock('stone', { x: 1, y: 62, z: 0 });
+  const deepCheck = checkSurfaceCandidate(harness.bot, {
+    position: { x: 1, y: 62, z: 0 },
+    blockName: 'stone',
+    origin: { x: 0, y: 64, z: 0 },
+    radius: 16,
+  });
+  assert.equal(deepCheck.ok, false);
+  assert.equal(deepCheck.gate, 'vertical_downward');
+
+  // Floor block (y=63) vs wall block (y=64) at same/near distance -> wall block sorted FIRST
+  harness.setBlock('stone', { x: 1, y: 63, z: 0 });
+  harness.setBlock('stone', { x: 2, y: 64, z: 0 });
+  const found = scanSurfaceCandidates(harness.bot, { blockName: 'stone', radius: 16 });
+  assert.equal(found[0]?.y, 64, 'wall/same-level block must be mined before floor block');
+});
+
+test('unequipMismatchedHand clears non-tool items like torch/dirt to bare hand', async () => {
+  const harness = createFakeBot({ inventory: [{ name: 'torch', count: 4 }] });
+  const anyBot = harness.bot as any;
+  anyBot.heldItem = { name: 'torch', count: 4 };
+  anyBot.unequip = async (dest: string) => {
+    if (dest === 'hand') anyBot.heldItem = null;
+  };
+  await unequipMismatchedHand({} as any, harness.bot);
+  assert.equal(anyBot.heldItem, null);
+});
+
+test('equipBestMeleeWeaponIfAvailable switches to bare hand when holding torch and no weapon exists', async () => {
+  const harness = createFakeBot({ inventory: [{ name: 'torch', count: 4 }, { name: 'stone_pickaxe', count: 1 }] });
+  const anyBot = harness.bot as any;
+  anyBot.heldItem = { name: 'torch', count: 4 };
+  anyBot.unequip = async (dest: string) => {
+    if (dest === 'hand') anyBot.heldItem = null;
+  };
+  const hasWeapon = await equipBestMeleeWeaponIfAvailable(harness.bot);
+  assert.equal(hasWeapon, false);
+  assert.equal(anyBot.heldItem, null);
+});
+
+test('applyCollectBlockMovements disables 1x1 towering and scaffolding while keeping safeToBreak', () => {
+  const harness = createFakeBot();
+  const anyBot = harness.bot as any;
+  anyBot.collectBlock = { movements: null };
+  const mov = applyCollectBlockMovements(harness.bot);
+  assert.ok(mov);
+  assert.equal(mov.allow1by1towers, false);
+  assert.deepEqual(mov.scafoldingBlocks, []);
+  assert.equal(mov.maxDropDown, 3);
+  assert.equal(anyBot.collectBlock.movements, mov);
+});
+
+test('createTerrainEscapeMovements enables safe scaffolding and 0-damage drop without digging', () => {
+  const harness = createFakeBot();
+  const mov = createTerrainEscapeMovements(harness.bot);
+  assert.ok(mov);
+  assert.equal(mov.canDig, false);
+  assert.equal(mov.maxDropDown, 3);
+  assert.equal(mov.allowParkour, true);
+});
+
+test('tryPlaceStepDownBlock places a step block on cliff face when >=4 blocks above target', async () => {
+  const harness = createFakeBot({
+    position: { x: 0, y: 70, z: 0 },
+    inventory: [{ name: 'cobblestone', count: 8 }],
+  });
+  harness.setBlock('stone', { x: 0, y: 69, z: 0 });
+  harness.setBlock('stone', { x: 0, y: 68, z: 0 });
+  const anyBot = harness.bot as any;
+  let placedFace: any = null;
+  anyBot.placeBlock = async (_ref: any, face: any) => {
+    placedFace = face;
+  };
+  const ok = await tryPlaceStepDownBlock({} as any, harness.bot, { x: 4, y: 64, z: 0 });
+  assert.equal(ok, true);
+  assert.equal(placedFace?.x, 1);
+  assert.equal(placedFace?.y, 0);
+});
+
+test('exposed ores on cave slopes below feet are allowed while stone downward shafts stay blocked', () => {
+  const harness = createFakeBot({ position: { x: 0, y: 64, z: 0 } });
+  harness.setBlock('iron_ore', { x: 2, y: 62, z: 0 });
+  const oreCheck = checkSurfaceCandidate(harness.bot, {
+    position: { x: 2, y: 62, z: 0 },
+    blockName: 'iron_ore',
+    origin: { x: 0, y: 64, z: 0 },
+    radius: 16,
+  });
+  assert.equal(oreCheck.ok, true);
 });

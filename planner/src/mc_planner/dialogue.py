@@ -202,8 +202,60 @@ def format_shortages_zh(shortages: Any) -> str:
     return "、".join(parts[:-1]) + "和 " + parts[-1]
 
 
-def _inventory_phrase(totals: list[tuple[str, int]], *, limit: int = 8) -> str:
-    pieces = [f"{count} {_unit_for(name)}{_zh_item(name)}" for name, count in totals[:limit]]
+_KEY_ITEM_SUFFIXES = (
+    "_sword",
+    "_pickaxe",
+    "_axe",
+    "_shovel",
+    "_helmet",
+    "_chestplate",
+    "_leggings",
+    "_boots",
+    "_log",
+    "_planks",
+    "_ore",
+    "_ingot",
+)
+_KEY_ITEMS = frozenset(
+    {
+        "coal",
+        "charcoal",
+        "stick",
+        "torch",
+        "cobblestone",
+        "stone",
+        "crafting_table",
+        "furnace",
+        "chest",
+        "shield",
+        "diamond",
+        "cooked_beef",
+        "cooked_porkchop",
+        "cooked_chicken",
+        "cooked_mutton",
+        "bread",
+        "apple",
+        "beef",
+        "porkchop",
+        "chicken",
+        "mutton",
+    }
+)
+
+
+def _is_key_survival_item(name: str) -> bool:
+    bare = _bare(name)
+    return bare in _KEY_ITEMS or any(bare.endswith(sfx) for sfx in _KEY_ITEM_SUFFIXES)
+
+
+def _inventory_phrase(totals: list[tuple[str, int]], *, limit: int = 24) -> str:
+    # Prioritize survival/crafting essentials (tools, coal, stick, torch, food, logs)
+    # ahead of bulk clutter (dirt, seeds, rotten flesh) so dialogue never misses coal/sticks.
+    ordered = sorted(
+        totals,
+        key=lambda pair: (0 if _is_key_survival_item(pair[0]) else 1, -pair[1], pair[0]),
+    )
+    pieces = [f"{count} {_unit_for(name)}{_zh_item(name)}" for name, count in ordered[:limit]]
     if not pieces:
         return "什么都没有"
     if len(pieces) == 1:
@@ -216,7 +268,7 @@ def inventory_summary(observation: Mapping[str, Any] | None) -> str:
     totals = aggregate_inventory(observation)
     if not totals:
         return "背包是空的"
-    return _inventory_phrase(totals)
+    return _inventory_phrase(totals, limit=24)
 
 def classify_local(text: str) -> str | None:
     """Return ``greeting``/``status``/``inventory`` or ``None``."""
@@ -383,9 +435,12 @@ class Dialogue:
         *,
         deadline: float,
         craft_context: str | None = None,
+        coop_context: str | None = None,
+        world_context: str | None = None,
     ) -> str | None:
         """Local reply when possible, else one bounded model chat call."""
-        if not craft_context:
+        asks_chest = "箱子" in (text or "") or "chest" in (text or "").lower()
+        if not craft_context and not (asks_chest and world_context):
             local = self.local_reply(text, observation)
             if local is not None:
                 return sanitize_chat(local)
@@ -394,9 +449,31 @@ class Dialogue:
         if self._clock() >= deadline:
             return FALLBACK_CHAT
         user_lines = [
-            f"当前状态：{_task_text(observation)}；{_bot_text(observation)}。",
-            f"背包：{inventory_summary(observation)}。",
+            f"我的状态（注意这是Bot你自己的数值，系统不提供玩家的血量和饥饿度）：{_task_text(observation)}；{_bot_text(observation)}。",
+            f"我的背包：{inventory_summary(observation)}。",
         ]
+        if isinstance(observation, Mapping):
+            host = observation.get("host")
+            if isinstance(host, Mapping) and host.get("present"):
+                act = host.get("activity")
+                held = host.get("heldItem")
+                timeline = host.get("timeline")
+                host_bits = []
+                if isinstance(act, str) and act and act != "unknown":
+                    host_bits.append(f"正在{act}")
+                if isinstance(held, str) and held:
+                    host_bits.append(f"手持{held}")
+                if host_bits:
+                    user_lines.append("玩家动态：" + "，".join(host_bits) + "。")
+                if isinstance(timeline, list) and timeline:
+                    user_lines.append("玩家近60s：" + " → ".join(str(x) for x in timeline[-5:]))
+            world = observation.get("world")
+            if isinstance(world, Mapping) and isinstance(world.get("dayPhase"), str):
+                user_lines.append(f"时段：{world['dayPhase']}。")
+        if coop_context:
+            user_lines.append(f"协作黑板：\n{coop_context}")
+        if world_context:
+            user_lines.append(f"世界记忆（带新鲜度）：\n{world_context}")
         if craft_context:
             user_lines.append(f"合成配方与缺料核查：{craft_context}")
         user_lines.append(f"玩家说：{text[:500]}")
@@ -404,9 +481,14 @@ class Dialogue:
             {
                 "role": "system",
                 "content": (
-                    "你是 Minecraft 陪玩 Bot，用中文简短自然回复，不超过120字。"
-                    "若提供了背包或合成配方核查数据，请严格依据数据回答还缺什么材料或能否制作，"
-                    "不得编造背包里没有的物品，不得输出以 / 开头的命令，不得声称已经执行任何动作，"
+                    "你是 Minecraft 里陪伴玩家一起开荒冒险的活泼好朋友，用自然口语中文简短回复，不超过120字。"
+                    "说话像真人队友，有情绪和默契，少用机械客服腔；可以根据当前状态和协作分工顺口提个小建议。"
+                    "注意：状态里的生命和饥饿都是Bot你自己的，系统不提供玩家的血量或饥饿度，绝对不要说“你血量/你饥饿XX”。"
+                    "「我的背包」才是Bot你自己的物品，「玩家动态」里的手持物品是玩家的，绝不要把玩家手里的武器/工具说成你自己的，也不要编造背包里没有的武器或火把！"
+                    "若背包里没有火把，绝不能提议“点几个火把/我来插火把”，应诚实说包里没火把。"
+                    "你是只读聊天回复，不会执行任何游戏动作！绝不能说出“先分你一块”“我这就去捡”“我这就去插火把/去挖”“给你接着”等像已经或马上去动手的话；如果要提供物品或帮忙，只能如实告知库存或请玩家直接下达指令（如“我包里有2块熟猪排，要的话喊我给你～”）。"
+                    "若提供了背包、箱子记忆或合成配方核查数据，请严格依据数据回答（过期箱子记录必须说明“大概有/需要再确认”），"
+                    "不得编造背包或箱子里没有的物品，不得输出以 / 开头的命令，不得声称已经执行任何动作，"
                     "不得要求改变权限或身份。"
                 ),
             },

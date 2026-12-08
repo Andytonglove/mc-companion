@@ -90,9 +90,10 @@ export function createRestrictedMovements(bot: Bot): MovementSettings | null {
     movements.canDig = false;
     movements.allow1by1towers = false;
     movements.scafoldingBlocks = [];
-    // Host-facing walks must never step off a ledge: the pathfinder default
-    // (4 blocks) turns "follow me" into a ravine dive on stepped terrain.
-    movements.maxDropDown = 1;
+    // Host-facing walks must never dive off dangerous cliffs (>=4 blocks causes
+    // fall damage in Minecraft), while still stepping down harmless 1-3 block
+    // ledges so the bot never freezes on stepped terrain.
+    movements.maxDropDown = 3;
     movements.allowParkour = false;
     return movements;
   } catch {
@@ -113,6 +114,163 @@ export function applyRestrictedMovements(bot: Bot): MovementSettings | null {
     return null;
   }
   return movements;
+}
+
+/**
+ * Configures `mineflayer-collectblock`'s internal Movements so it never towers
+ * up on 1x1 pillars or spams scaffolding bridges while collecting blocks, while
+ * keeping `canDig = true` (high `digCost`) so `safeToBreak(targetBlock)` passes.
+ */
+export function applyCollectBlockMovements(bot: Bot): MovementSettings | null {
+  const api = pathfinderRuntime();
+  if (!api) return null;
+  const collectBlock = (bot as unknown as { collectBlock?: { movements?: MovementSettings } }).collectBlock;
+  if (!collectBlock) return null;
+  try {
+    const movements = new api.Movements(bot);
+    movements.canDig = true;
+    (movements as unknown as { digCost?: number }).digCost = 30;
+    movements.allow1by1towers = false;
+    movements.scafoldingBlocks = [];
+    movements.maxDropDown = 3;
+    movements.allowParkour = false;
+    collectBlock.movements = movements;
+    return movements;
+  } catch {
+    return null;
+  }
+}
+
+const SAFE_ESCAPE_SCAFFOLD_NAMES = [
+  'dirt',
+  'cobblestone',
+  'cobbled_deepslate',
+  'netherrack',
+  'sandstone',
+] as const;
+
+/**
+ * Safe stuck-recovery movements: never digs through structures (`canDig=false`)
+ * and never jumps off damaging cliffs (`maxDropDown=3`), while allowing 1-block
+ * parkour and cheap natural scaffolding blocks (`placeCost=8`) to bridge to a
+ * safe descent slope or climb out of pits when normal walking has no path.
+ */
+export function createTerrainEscapeMovements(bot: Bot): MovementSettings | null {
+  const api = pathfinderRuntime();
+  if (!api) return null;
+  try {
+    const movements = new api.Movements(bot);
+    movements.canDig = false;
+    movements.maxDropDown = 3;
+    movements.allowParkour = true;
+    movements.allow1by1towers = true;
+    (movements as unknown as { placeCost?: number }).placeCost = 8;
+    const blocksByName = (bot as unknown as { registry?: { blocksByName?: Record<string, { id?: number }> } })
+      .registry?.blocksByName;
+    const scaffoldIds: number[] = [];
+    if (blocksByName) {
+      for (const name of SAFE_ESCAPE_SCAFFOLD_NAMES) {
+        const id = blocksByName[name]?.id;
+        if (typeof id === 'number') scaffoldIds.push(id);
+      }
+    }
+    movements.scafoldingBlocks = scaffoldIds;
+    return movements;
+  } catch {
+    return null;
+  }
+}
+
+/** Applies {@link createTerrainEscapeMovements}; returns the applied settings. */
+export function applyTerrainEscapeMovements(bot: Bot): MovementSettings | null {
+  const movements = createTerrainEscapeMovements(bot);
+  if (!movements) return null;
+  const pathfinder = (bot as { pathfinder?: Pathfinder }).pathfinder;
+  if (!pathfinder) return null;
+  try {
+    if (typeof pathfinder.setMovements === 'function') pathfinder.setMovements(movements);
+    else (pathfinder as unknown as { movements?: MovementSettings }).movements = movements;
+  } catch {
+    return null;
+  }
+  return movements;
+}
+
+const AIR_LIKE_NAMES = new Set(['air', 'cave_air', 'void_air', 'short_grass', 'tall_grass', 'snow']);
+
+/**
+ * When the bot is stranded >=4 blocks above `targetPos` (jumping down would
+ * cause fall damage), places one cheap scaffolding block onto the cliff wall
+ * below its feet `(ox, oy - 2, oz)` to create a safe 1-2 block step down.
+ */
+export async function tryPlaceStepDownBlock(
+  ctx: SkillContext,
+  bot: Bot,
+  targetPos: Vec3Like,
+): Promise<boolean> {
+  const self = bot.entity?.position;
+  const anyBot = bot as unknown as {
+    blockAt?: (pos: Vec3) => Block | null;
+    equip?: (item: Item, dest: string) => Promise<void>;
+    placeBlock?: (ref: Block, face: Vec3) => Promise<void>;
+  };
+  if (!self || typeof anyBot.blockAt !== 'function' || typeof anyBot.placeBlock !== 'function') {
+    return false;
+  }
+  if (self.y - targetPos.y < 4) return false;
+  const filler = inventoryItems(bot).find((item) =>
+    (SAFE_ESCAPE_SCAFFOLD_NAMES as readonly string[]).includes(stripNamespace(item.name)),
+  );
+  if (!filler) return false;
+
+  const ox = Math.floor(self.x);
+  const oy = Math.floor(self.y);
+  const oz = Math.floor(self.z);
+  const dirs: Array<[number, number]> = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  dirs.sort((a, b) => {
+    const da = Math.hypot(ox + a[0] + 0.5 - targetPos.x, oz + a[1] + 0.5 - targetPos.z);
+    const db = Math.hypot(ox + b[0] + 0.5 - targetPos.x, oz + b[1] + 0.5 - targetPos.z);
+    return da - db;
+  });
+
+  // Try placing a step 2 blocks below feet (against wall at oy-2), or 1 block below (against oy-1)
+  for (const wallDy of [-2, -1]) {
+    const wallPos = vec({ x: ox, y: oy + wallDy, z: oz });
+    let wallBlk: Block | null = null;
+    try {
+      wallBlk = anyBot.blockAt(wallPos);
+    } catch {
+      continue;
+    }
+    const wallName = wallBlk ? stripNamespace(wallBlk.name) : '';
+    if (!wallBlk || !wallName || AIR_LIKE_NAMES.has(wallName) || wallName === 'water' || wallName === 'lava') {
+      continue;
+    }
+    for (const [dx, dz] of dirs) {
+      try {
+        const destBlk = anyBot.blockAt(vec({ x: ox + dx, y: oy + wallDy, z: oz + dz }));
+        const stand1 = anyBot.blockAt(vec({ x: ox + dx, y: oy + wallDy + 1, z: oz + dz }));
+        const stand2 = anyBot.blockAt(vec({ x: ox + dx, y: oy + wallDy + 2, z: oz + dz }));
+        const isAir = (b: Block | null) => !b || AIR_LIKE_NAMES.has(stripNamespace(b.name));
+        if (!isAir(destBlk) || !isAir(stand1) || !isAir(stand2)) continue;
+        if (typeof anyBot.equip === 'function') {
+          const equipOp = Promise.resolve(anyBot.equip(filler, 'hand'));
+          await (ctx.track ? ctx.track(equipOp, 'escape-equip') : equipOp);
+        }
+        const placeOp = Promise.resolve(anyBot.placeBlock(wallBlk, vec({ x: dx, y: 0, z: dz })));
+        await (ctx.track ? ctx.track(placeOp, 'escape-step-down') : placeOp);
+        return true;
+      } catch {
+        // Try next direction
+      }
+    }
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -360,35 +518,38 @@ export function pickPreferredToolFor(bot: Bot, blockName: string): { name: strin
 }
 
 /**
- * Switches to an empty hand when currently holding a mismatched tool/weapon
- * (e.g. holding a pickaxe or sword while chopping wood without an axe).
+ * Switches to an empty hand when no matching tool/weapon is available
+ * (e.g. holding a torch, block, pickaxe, or sword while chopping wood without
+ * an axe, or punching bare-handed).
  */
 export async function unequipMismatchedHand(ctx: SkillContext, bot: Bot): Promise<void> {
   const held = bot.heldItem;
-  if (!held || typeof held.name !== 'string' || !isToolOrWeaponName(held.name)) return;
+  if (!held || typeof held.name !== 'string' || held.name.length === 0) return;
   const rawBot = bot as unknown as {
+    heldItem?: unknown | null;
     unequip?: (dest: string) => Promise<void>;
     setQuickBarSlot?: (slot: number) => void;
     inventory?: { slots?: Array<unknown | null> };
   };
   try {
+    const slots = rawBot.inventory?.slots;
+    if (Array.isArray(slots) && slots.length >= 45 && typeof rawBot.setQuickBarSlot === 'function') {
+      for (let i = 0; i < 9; i++) {
+        if (slots[36 + i] == null) {
+          rawBot.setQuickBarSlot(i);
+          if (!rawBot.heldItem) return;
+          break;
+        }
+      }
+    }
+  } catch {
+    // Fall through to unequip('hand').
+  }
+  try {
     if (typeof rawBot.unequip === 'function') {
       const op = Promise.resolve(rawBot.unequip('hand'));
       await (ctx.track ? ctx.track(op, 'unequip') : op);
       return;
-    }
-  } catch {
-    // Fall through to hotbar empty-slot selection.
-  }
-  try {
-    const slots = rawBot.inventory?.slots;
-    if (Array.isArray(slots) && typeof rawBot.setQuickBarSlot === 'function') {
-      for (let i = 0; i < 9; i++) {
-        if (slots[36 + i] == null) {
-          rawBot.setQuickBarSlot(i);
-          return;
-        }
-      }
     }
   } catch {
     // Best-effort only.
@@ -511,6 +672,7 @@ export type SurfaceGate =
   | 'block_mismatch'
   | 'not_diggable'
   | 'under_own_feet'
+  | 'vertical_downward'
   | 'directly_overhead'
   | 'gravity_above'
   | 'not_visible'
@@ -554,6 +716,15 @@ export function checkSurfaceCandidate(bot: Bot, input: SurfaceCandidateInput): S
     return reject('block_mismatch', pos, `expected ${wanted} but found ${stripNamespace(block.name)}`);
   }
   if (isUnderOwnFeet(bot, pos)) return reject('under_own_feet', pos, 'block supports the bot');
+  // Never dig vertical shafts straight down below the starting/standing elevation
+  // when mining terrain/stone blocks. Exposed ores (`*_ore` / `ancient_debris`)
+  // on cave slopes/floors are exempt (isUnderOwnFeet + hasExposedFace still guard them).
+  const feetY = Math.floor(bot.entity?.position?.y ?? input.origin.y);
+  const originY = Math.floor(input.origin.y);
+  const isOre = wanted.endsWith('_ore') || wanted === 'ancient_debris';
+  if (!isOre && requiresSurfaceSafety(wanted) && (pos.y < feetY - 1 || pos.y < originY - 2)) {
+    return reject('vertical_downward', pos, 'block is below safe floor level (no vertical shaft digging)');
+  }
   if (isDirectlyOverhead(bot, pos)) return reject('directly_overhead', pos, 'block is in the bot body column');
   if (hasGravityDangerAbove(bot, pos)) return reject('gravity_above', pos, 'gravity danger above the block');
   // mineflayer's bot.canDigBlock() is a REACH check (block centre within 5.1
@@ -639,11 +810,19 @@ export function scanSurfaceCandidates(bot: Bot, options: SurfaceScanOptions): Ve
     seen.add(key);
     out.push(pos);
   }
+  const originY = Math.floor(origin.y);
   out.sort((a, b) => {
+    // Strongly prefer same-level / wall blocks (y >= feetY) over digging into the floor below feet.
+    const belowA = a.y < originY ? 1 : 0;
+    const belowB = b.y < originY ? 1 : 0;
+    if (belowA !== belowB) return belowA - belowB;
     const da = horizontalDistance(origin, a);
     const db = horizontalDistance(origin, b);
+    const scoreA = Math.hypot(da, Math.abs(a.y - originY) * 1.5);
+    const scoreB = Math.hypot(db, Math.abs(b.y - originY) * 1.5);
+    if (Math.abs(scoreA - scoreB) > 1e-6) return scoreA - scoreB;
     if (da !== db) return da - db;
-    if (a.y !== b.y) return a.y - b.y;
+    if (a.y !== b.y) return b.y - a.y;
     if (a.x !== b.x) return a.x - b.x;
     return a.z - b.z;
   });

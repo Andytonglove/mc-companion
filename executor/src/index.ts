@@ -34,8 +34,11 @@ import { TaskScheduler } from './core/scheduler.js';
 import { TaskResumeController } from './core/taskResume.js';
 import { SelfFlags } from './core/selfFlags.js';
 import { Telemetry } from './core/telemetry.js';
+import { DecisionTrace, compactObservationForTrace, outcomeFromTaskResult } from './core/decisionTrace.js';
+import { HostTracker } from './core/hostTracker.js';
 import type { CurrentTaskSnapshot, SkillContext, SkillDefinition } from './core/types.js';
 import { hasNearbyHostile, REFLEX_SKILLS_BY_ID, ReflexEngine } from './reflex/modes.js';
+import { CompanionPresence, PRESENCE_SKILLS_BY_ID } from './reflex/companionPresence.js';
 import { createPlannerBridge } from './bridge/plannerBridge.js';
 import { NvnPolicyClient } from './rl/nvnPolicyCombat.js';
 import { getSkill, SKILLS } from './skills/registry.js';
@@ -56,6 +59,29 @@ function makeLogger(level: LogLevel): { log: LogFn; debug: LogFn; warn: LogFn } 
     debug: (message, extra) => emit('debug', message, extra),
     warn: (message, extra) => emit('warn', message, extra),
   };
+}
+
+function friendlyFastTaskFailureZh(skillId: string, reason?: string): string {
+  const low = (reason ?? '').toLowerCase();
+  if (low.includes('path was stopped') || low.includes('goto_failed') || low.includes('path_unreachable') || low.includes('took to long') || low.includes('took too long')) {
+    return '哎呀刚才路有点卡没过去，你等我一下或者喊声「跟我来」~';
+  }
+  if (low.includes('not_arrived')) {
+    return '你走得有点快我没追上，等我一下或者喊声「跟我来」~';
+  }
+  if (low.includes('no_visible_block')) {
+    return '附近视野里没找到那种方块，咱们换个位置再试吧！';
+  }
+  if (low.includes('inventory_full')) {
+    return '我背包满啦，得先清一下或者存进箱子！';
+  }
+  if (low.includes('partial')) {
+    return '附近能采的差不多都采光啦，还差一点没凑齐。';
+  }
+  if (low.includes('host_unavailable') || low.includes('host_lost')) {
+    return '我这边暂时看不到你的位置，等靠近点再喊我~';
+  }
+  return `刚才 ${skillId} 没顺利完成，咱们换个位置再试试？`;
 }
 
 /** True only when every plugin that can own the body reports itself idle. */
@@ -149,6 +175,33 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
   const selfFlags = new SelfFlags();
   const metrics = new Metrics();
   let scheduler!: TaskScheduler;
+  let companionPresence: CompanionPresence | null = null;
+
+  const traceDisabled = process.env.MC_TRACE_DISABLE === '1';
+  const traceDir = traceDisabled
+    ? null
+    : (process.env.MC_TRACE_DIR?.trim() || resolve(fileURLToPath(new URL('../../../var/traces', import.meta.url))));
+  const decisionTrace = new DecisionTrace({
+    dir: traceDir,
+    enabled: !traceDisabled,
+    log: (message, extra) => debug(message, extra),
+  });
+
+  const hostTracker = new HostTracker({
+    bot,
+    hostPlayer: config.hostPlayer,
+    onSignal: (signal) => {
+      companionPresence?.onSignal(signal);
+      decisionTrace.record({
+        kind: 'host_signal',
+        sessionId: scheduler ? scheduler.sessionId() : 'booting',
+        intentRevision: scheduler ? scheduler.intentRevision() : 0,
+        trigger: `${signal.kind}:${signal.code}`,
+        extra: { summary: signal.summary, ...(signal.data ?? {}) },
+      });
+    },
+    log: (message, extra) => debug(message, extra),
+  });
 
   const telemetry = new Telemetry({
     runId: `executor-${process.pid}-${randomUUID()}`,
@@ -165,6 +218,7 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
   const observation = () =>
     buildObservation(bot, {
       hostPlayer: config.hostPlayer,
+      entityRadius: 24,
       sessionId: () => {
         try {
           return scheduler ? scheduler.sessionId() : 'booting';
@@ -173,6 +227,7 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
         }
       },
       chat: chatHistory,
+      hostTracker,
       currentTask: (): CurrentTaskSnapshot | null => {
         try {
           const current = scheduler.state().current;
@@ -225,7 +280,8 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
       chaseGuard: config.nvnPolicy.chaseGuard,
     });
   }
-  const skillLookup = (id: string): SkillDefinition<any> | undefined => getSkill(id) ?? REFLEX_SKILLS_BY_ID.get(id);
+  const skillLookup = (id: string): SkillDefinition<any> | undefined =>
+    getSkill(id) ?? REFLEX_SKILLS_BY_ID.get(id) ?? PRESENCE_SKILLS_BY_ID.get(id);
   scheduler = new TaskScheduler({
     bot,
     hostPlayer: config.hostPlayer,
@@ -281,8 +337,14 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     telemetry,
     log: (message, extra) => log(message, extra),
     chatHistory,
-    onFastTaskSubmitted: (info) => taskResume.notePlayerTask(info),
-    onHostIntentChanged: (reason) => taskResume.clear(reason),
+    onFastTaskSubmitted: (info) => {
+      companionPresence?.setStayPut(false);
+      taskResume.notePlayerTask(info);
+    },
+    onHostIntentChanged: (reason) => {
+      companionPresence?.setStayPut(reason === 'host-stop');
+      taskResume.clear(reason);
+    },
   });
 
   // Event markers must be observed before the reflex engine evaluates them.
@@ -312,6 +374,16 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     log: (message, extra) => log(message, extra),
     movementAllowed: () => selfFlags.get('movementAllowed') !== false,
     combatDurationMs: 12_000,
+  });
+
+  const presenceDisabled = process.env.MC_COMPANION_PRESENCE === '0' || process.env.MC_DISABLE_REFLEX === '1';
+  companionPresence = new CompanionPresence({
+    bot,
+    scheduler,
+    hostTracker,
+    hostPlayer: config.hostPlayer,
+    enabled: !presenceDisabled,
+    log: (message, extra) => debug(message, extra),
   });
 
   // New owner sessions on death/respawn/disconnect: old writes must be rejected
@@ -345,6 +417,24 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
   // that bypass the planner (e.g. "砍4个木头", "过来"), so the player always knows
   // when a JEV/rule fast-path action finished or failed.
   scheduler.onTaskEnd((result) => {
+    decisionTrace.record({
+      kind: 'task_end',
+      sessionId: scheduler.sessionId(),
+      intentRevision: scheduler.intentRevision(),
+      decision: {
+        taskId: result.taskId,
+        skillId: result.skillId,
+        ...(result.planId ? { planId: result.planId } : {}),
+      },
+      outcome: outcomeFromTaskResult(result),
+    });
+    if (result.planId && result.status === 'success') {
+      hostTracker.noteCoopMilestone(
+        `task_${result.status}`,
+        `${result.skillId} ${result.status}`,
+        { taskId: result.taskId, skillId: result.skillId, status: result.status },
+      );
+    }
     if (!result.taskId.startsWith('chat-') && !result.taskId.startsWith('resume-')) return;
     if (result.skillId === 'follow') return; // continuous until stopped
     try {
@@ -352,13 +442,12 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
         if (result.skillId === 'collect_blocks') {
           const collected = Number(result.metrics?.collected ?? result.data?.collected ?? 0);
           const block = typeof result.data?.block === 'string' ? result.data.block : '方块';
-          bot.chat(`完成了：采集 ${block} x${collected}`);
+          bot.chat(`搞定啦：采集 ${block} x${collected}！`);
         } else if (result.skillId === 'go_to_host') {
-          bot.chat('我过来了。');
+          bot.chat('我过来啦！');
         }
       } else if (result.status === 'failed' || result.status === 'timeout') {
-        const detail = result.reason ? `（${result.reason}）` : '';
-        bot.chat(`执行未完成：${result.skillId}${detail}`);
+        bot.chat(friendlyFastTaskFailureZh(result.skillId, result.reason));
       }
     } catch {
       // ignore chat errors on shutdown/disconnect
@@ -375,6 +464,11 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
       return;
     }
     const self = username === bot.username;
+    if (!self && username === config.hostPlayer) {
+      hostTracker.recordAction('chat', message.slice(0, 40));
+      // 0ms body-first acknowledgment while idle so the bot looks attentively at the player.
+      companionPresence?.onHostChat();
+    }
     const route = (verdictRoute: IntentRoute | null): void => {
       try {
         // When the trusted host gives a fresh command while the scheduler is
@@ -385,6 +479,22 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
           log('host chat fault recovery attempt', { ok: cleared.ok, reasons: cleared.reasons });
         }
         const routed = chatRouter.handle(username, message, { self, route: verdictRoute });
+        if (!self && username === config.hostPlayer) {
+          decisionTrace.record({
+            kind: 'chat_route',
+            sessionId: scheduler.sessionId(),
+            intentRevision: scheduler.intentRevision(),
+            text: message,
+            router: verdictRoute ? 'jev' : routed.rule ?? 'planner',
+            state: compactObservationForTrace(observation()),
+            decision: {
+              kind: routed.kind ?? null,
+              rule: routed.rule ?? null,
+              taskId: routed.taskId ?? null,
+              commandId: routed.commandId ?? null,
+            },
+          });
+        }
         if (
           !self &&
           username === config.hostPlayer &&
@@ -452,10 +562,15 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     faults: () => scheduler.state().faults,
     skillContext,
     hostPlayer: config.hostPlayer,
+    signals: (after, limit) => hostTracker.signalsAfter(after, limit),
     log: (message, extra) => log(message, extra),
   });
 
   const bound = await bridge.listen();
+  hostTracker.start();
+  if (!presenceDisabled) {
+    companionPresence.start();
+  }
   // Test-only seam for isolated skill acceptance: reflexes legitimately preempt
   // close-range hostile combat at priority 0, which would make a deterministic
   // attack_mob plan report `preempted`. Production runs never set this.
@@ -470,6 +585,7 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     sessionId: scheduler.sessionId(),
     skills: SKILLS.length,
     reflex: !reflexDisabled,
+    presence: !presenceDisabled,
   });
 
   // Safe background fault recovery: once a STOP_TIMEOUT's late native run has
@@ -491,6 +607,8 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     clearInterval(faultRecoveryTimer);
     log('executor shutting down', { signal });
     taskResume.stop();
+    companionPresence?.stop();
+    hostTracker.stop();
     reflex.stop();
     try {
       await bridge.close();

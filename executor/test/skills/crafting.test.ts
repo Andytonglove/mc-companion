@@ -165,6 +165,26 @@ test('craftingSupport: planner fails on shortage without consuming the virtual s
   assert.equal(stock.get('oak_log'), 1);
 });
 
+test('craftingSupport: OR recipe alternatives pick best single shortage (cobblestone, not blackstone+deepslate)', () => {
+  const harness = createFakeBot({
+    inventory: [
+      { name: 'cobblestone', count: 1 },
+      { name: 'stick', count: 2 },
+    ],
+  });
+  const plan = planCrafting({
+    item: 'stone_sword',
+    count: 1,
+    stock: countMap(harness.bot),
+    recipes: createRecipeProvider(harness.bot),
+    hasNearbyTable: true,
+  });
+  assert.equal(plan.ok, false);
+  if (!plan.ok) {
+    assert.deepEqual(plan.shortages, [{ name: 'cobblestone', count: 1 }]);
+  }
+});
+
 test('craftingSupport: existing stock of the target does not cancel new output', () => {
   // craft_item counts NEW items (the executor verifies the inventory delta), so a
   // bot already holding 20 planks must still craft 16 when asked for 16.
@@ -239,4 +259,16 @@ test('craft_item: never auto-converts unrelated ingredients (iron_block is not s
   assert.ok(shortages.some((entry) => entry.name === 'iron_ingot'));
   assert.equal(harness.calls.craft.length, 0);
   assert.equal(harness.countItem('iron_block'), 1);
+});
+
+test('craft_item: reuses an existing crafting table up to 14 blocks away without crafting a duplicate', async () => {
+  const harness = createFakeBot({ inventory: [{ name: 'oak_log', count: 3 }] });
+  harness.fill('stone', { x: -2, y: 63, z: -2 }, { x: 12, y: 63, z: 2 });
+  harness.fill('air', { x: -2, y: 64, z: -2 }, { x: 12, y: 66, z: 2 });
+  harness.setBlock('crafting_table', { x: 10, y: 64, z: 0 });
+  const result = await craft(harness, { item: 'wooden_sword' });
+  assert.equal(result.ok, true);
+  assert.deepEqual((result.data as any).table, { x: 10, y: 64, z: 0 });
+  assert.equal(harness.calls.place.length, 0);
+  assert.ok(!harness.calls.craft.some((entry) => entry.name === 'crafting_table'));
 });

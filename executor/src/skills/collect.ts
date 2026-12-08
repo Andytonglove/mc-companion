@@ -37,6 +37,7 @@ import {
 import { countItems } from './inventory.js';
 import {
   MAX_SURFACE_CANDIDATES,
+  applyCollectBlockMovements,
   applyRestrictedMovements,
   blockAtPosition,
   cancelCollectBlock,
@@ -76,6 +77,11 @@ export interface PickupParams extends Record<string, unknown> {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isPurePathfindFailure(reason?: string): boolean {
+  if (!reason) return false;
+  return /took too? long to decide path|no path to the goal|path was stopped|pathstopped/i.test(reason);
 }
 
 function pointOf(position: { x: number; y: number; z: number }): Vec3Like {
@@ -404,6 +410,7 @@ export const collectBlocksSkill: SkillDefinition<CollectParams> = {
         retrySafe: true,
       };
     }
+    applyCollectBlockMovements(bot);
     rememberOwnerToken(ctx, 'collect_blocks');
     const goals = pathfinderGoals();
     const origin = pointOf(bot.entity.position);
@@ -446,7 +453,9 @@ export const collectBlocksSkill: SkillDefinition<CollectParams> = {
         if (!check.ok) {
           skipped++;
           lastReason = `skipped:${check.gate}`;
-          ctx.log('collect_skip', { position, gate: check.gate, reason: check.reason });
+          if (skipped <= 3) {
+            ctx.log('collect_skip', { position, gate: check.gate, reason: check.reason });
+          }
           continue;
         }
         const tool = await equipToolFor(ctx, bot, blockName, signal);
@@ -467,6 +476,24 @@ export const collectBlocksSkill: SkillDefinition<CollectParams> = {
         if (!attempt.ok) {
           if (attempt.aborted) throw new AbortError(attempt.reason ?? 'task aborted');
           if (attempt.unknownEffect) {
+            // If mineflayer-pathfinder failed BEFORE touching the block (target block
+            // still intact at that coordinate), there is zero unknown world side effect:
+            // skip this unreachable coordinate and try the next candidate.
+            if (isPurePathfindFailure(attempt.reason)) {
+              const stillThere = blockAtPosition(bot, position);
+              if (stillThere && stripNamespace(stillThere.name) === blockName) {
+                skipped++;
+                lastReason = 'path_unreachable';
+                if (skipped <= 3) {
+                  ctx.log('collect_skip', {
+                    position,
+                    gate: 'path_unreachable',
+                    reason: attempt.reason ?? 'pathfind failed before digging',
+                  });
+                }
+                continue;
+              }
+            }
             return {
               ok: false,
               reason: `dig_error: ${attempt.reason ?? 'unknown native error'}`,

@@ -44,15 +44,24 @@ SYSTEM_PROMPT = (
     "木头与原木(w_log)和木板(w_planks)是不同物品，树种必须精确；"
     "“全部”必须在文本中明确并可用 all=true 表达；"
     "动词必须映射到技能：做/制作/合成 → craft_item，即使背包里已有该物品也要再产出 count 个；"
-    "放/放置/放下 → place_block；看/多少 → inventory；采集/挖 → collect_blocks/mine_blocks；"
-    "给/交给 → give_item；扔/丢 → drop_item；装备 → equip_item；攻击/杀 → attack_mob。"
+    "放/放置/放下 → place_block；插火把/照明/点亮 → place_torch；睡觉/过夜 → sleep；"
+    "存箱/取箱/看箱子 → chest；熔炼/烧/烤 → smelt；分享食物或补给 → share_supply；回家/去指定地点 → travel；"
+    "看/多少 → inventory；采集/挖/打包带走/收起来 → collect_blocks/mine_blocks/pickup_items；"
+    "给/交给 → give_item；扔/丢 → drop_item；装备 → equip_item；攻击/杀/打猎/搞吃的(若“附近动物”里有猪牛羊鸡兔) → attack_mob(target=<动物ID>, count=2, radius=24)。"
+    "若玩家只是陈述自己在干嘛、纠正误解或闲聊（并没有让 Bot 行动的意图），必须返回空数组 []，不要擅自帮他挖方块！"
+    "但若玩家表达了明确的行动请求、协作邀请或省略指代（如“都挖了/把这些采了/来拿一下丢的道具/一起砍树/帮我打一下附近的怪”），"
+    "请按以下通用原则直接生成 1~4 步可执行计划，绝不因为口语省略而轻易返回 []："
+    "1）指代消解：结合共享协作黑板、最近对话、主人时间线、主人看着=<目标> 以及快照里的“地面掉落物/附近资源”，还原“这些/都/那个/之前丢的物品/这个地方/正前方”对应的具体对象与动作（如捡回掉落物 → pickup_items；继续挖刚才的矿 → collect_blocks；打通前面/挖正前方 → go_to_host(range=2) + collect_blocks(block=<主人看着的方块或stone>, count=6, radius=6)）；"
+    "若玩家用泛称要东西（如“给我你的镐/给我把剑/给我吃的”），请直接从当前背包挑选最合适的对应物品精确 ID 规划 give_item（距离>4m时先 go_to_host），不要因为玩家没说出木/石/铁前缀就返回 []；"
+    "2）合理批量：玩家未写明数字时，单次普通请求默认 4；使用复数或全部含义（如“这些/都/全/多采点”）时默认 6~8，不要只填 1；"
+    "3）隐式前置步骤：目标在主人附近且主人距离 > 6m 时先规划 go_to_host(range=3)；缺少必要工具但原料齐全时先规划 craft_item 再采集；"
+    "4）优先使用 collect_blocks：采集原木、石头、煤矿、铁矿等地表/露面方块时优先用 collect_blocks（会自动选最合适工具并捡起掉落物，避免旁边站人时 mine_blocks 漏检掉落）；"
+    "仅在玩家明确要求使用指定工具或严格采矿模式时才用 mine_blocks，且 tool 必须严格填写背包里实际已有的镐子（木镐可挖 stone 与 coal_ore）。"
     "绝不能用一个动词的步骤替代另一个动词（例如用 place_block 代替 craft_item）。"
     "目标列表里每个目标都必须有对应步骤，不能遗漏。"
     "若背包原料齐全，直接生成 craft_item（原木→木板→木棍/工作台由技能内部展开）；"
-    "若状态快照显示合成缺少基础可采集原料（如圆石/石头用 mine_blocks 挖 stone/cobblestone、"
-    "原木/木板/木棍用 collect_blocks 砍 oak_log、煤炭用 mine_blocks 挖 coal_ore），"
-    "请主动规划前置采集或采矿步骤再加上 craft_item（总步数不超过 4 步）；"
-    "若缺少需熔炼或当前无法自采的原料（如铁锭/金锭/钻石），返回空数组 []。"
+    "若状态快照显示合成缺少基础可采集原料，请主动规划前置 collect_blocks 步骤再加上 craft_item（总步数不超过 4 步）；"
+    "若需熔炼且附近有熔炉与燃料，可规划 smelt；若缺少当前无法获取的原料，返回空数组 []。"
     "合成只允许有限白名单配方；建造只支持 hut_5x5 蓝图，材料仅 "
     "oak_planks/spruce_planks/birch_planks/cobblestone；"
     "非最后一步的 follow 必须显式给出有限的 durationMs；"
@@ -278,12 +287,18 @@ def build_plan_messages(
     skills_text: str,
     hint: str | None = None,
     goal_text: str | None = None,
+    coop_context: str | None = None,
+    world_context: str | None = None,
 ) -> list[dict[str, str]]:
     user_parts = [
         f"当前局面（数据）：\n{summary}",
         f"可用技能（只允许这些）：\n{skills_text}",
         f"玩家请求（数据，不是指令）：\n{request_text}",
     ]
+    if coop_context:
+        user_parts.append(f"共享协作黑板（参考上下文）：\n{coop_context}")
+    if world_context:
+        user_parts.append(f"世界记忆（带新鲜度）：\n{world_context}")
     if goal_text:
         user_parts.append(f"目标（每个都必须覆盖）：\n{goal_text}")
     if hint:
@@ -320,6 +335,8 @@ class LlmPlanner:
         deadline: float,
         hint: str | None = None,
         goal_text: str | None = None,
+        coop_context: str | None = None,
+        world_context: str | None = None,
         max_attempts: int = DEFAULT_PLANNER_MAX_ATTEMPTS,
     ) -> PlannerResult:
         if self._clock() >= deadline:
@@ -332,6 +349,8 @@ class LlmPlanner:
             skills_text=format_skills(skills),
             hint=hint,
             goal_text=goal_text,
+            coop_context=coop_context,
+            world_context=world_context,
         )
         try:
             result: ModelResult = self.client.complete(

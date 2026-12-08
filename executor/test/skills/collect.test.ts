@@ -129,6 +129,30 @@ test('collect_blocks: an unknown dig error stops with effectState unknown', asyn
   assert.equal(digOps.length, 1, 'a second block must not be swapped in to hide the error');
 });
 
+test('collect_blocks: pure pathfind timeout on intact block skips candidate and succeeds on next', async () => {
+  const harness = createFakeBot();
+  harness.setBlock('oak_log', { x: 6, y: 64, z: 0 });
+  harness.setBlock('oak_log', { x: 8, y: 64, z: 0 });
+  const originalCollect = harness.bot.collectBlock.collect.bind(harness.bot.collectBlock);
+  let calls = 0;
+  harness.bot.collectBlock.collect = async (target: any): Promise<void> => {
+    calls += 1;
+    if (calls === 1) {
+      throw new Error('Took to long to decide path to goal!');
+    }
+    return originalCollect(target);
+  };
+  const context = makeContext(harness);
+  const result = await runWithTimeout(
+    collectBlocksSkill.run(context.ctx, collectParams({ block: 'oak_log', count: 1, radius: 16 }), context.signal),
+    5000,
+    'collect skip path timeout',
+  );
+  assert.equal(result.ok, true, result.reason ?? 'should recover on next tree');
+  assert.equal(result.metrics?.collected, 1);
+  assert.equal(calls, 2);
+});
+
 test('collect_blocks: gravity danger above a candidate makes it skip', async () => {
   const harness = createFakeBot({ inventory: [{ name: 'stone_pickaxe', count: 1 }] });
   harness.setBlock('stone', { x: 3, y: 64, z: 0 });

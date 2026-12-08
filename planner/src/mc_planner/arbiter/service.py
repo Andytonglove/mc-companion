@@ -47,7 +47,15 @@ from ..dialogue import (
     sanitize_chat,
     zh_item,
 )
+from ..coop_state import (
+    CoopState,
+    classify_autonomy_toggle,
+    classify_proposal_reply,
+)
 from ..goals import _ITEM_PHRASES, goal_for_prompt, parse_goal, verify_goal
+from ..proactive import ProactiveBrain
+from ..system1_gate import System1Gate
+from ..world_memory import WorldMemory
 from ..protocol import (
     CRAFTABLE_ITEMS,
     Ack,
@@ -178,6 +186,10 @@ class CoordinatorConfig:
     quick_actions: bool = False
     quick_judge: bool = False
     quick_min_score: float = 0.6
+    proactive_enabled: bool = False
+    proactive_poll_s: float = 2.0
+    autonomy: str = "lively"
+    world_db_path: str | None = None
 
 
 class Coordinator:
@@ -193,6 +205,10 @@ class Coordinator:
         budget: BudgetLedger,
         judge: JudgeService | None = None,
         dialogue: Dialogue | None = None,
+        coop: CoopState | None = None,
+        world_memory: WorldMemory | None = None,
+        system1_gate: System1Gate | None = None,
+        proactive: ProactiveBrain | None = None,
         clock=time.monotonic,
         wall_clock=time.time,
         log=None,
@@ -209,6 +225,28 @@ class Coordinator:
         self._wall_clock = wall_clock
         self._log = log or (lambda message: None)
         self._sleep = sleep
+
+        autonomy = config.autonomy if config.autonomy in ("obedient", "partner", "lively") else "lively"
+        self.coop = coop or CoopState(autonomy=autonomy, clock=wall_clock)  # type: ignore[arg-type]
+        self._owns_world_memory = world_memory is None and bool(config.world_db_path)
+        self.world_memory: WorldMemory | None = (
+            world_memory
+            if world_memory is not None
+            else (WorldMemory(config.world_db_path, clock=wall_clock) if config.world_db_path else None)
+        )
+        self.system1_gate: System1Gate | None = system1_gate
+        chat_client = getattr(self.dialogue, "chat_client", None)
+        self.proactive: ProactiveBrain = proactive or ProactiveBrain(
+            model_client=chat_client,
+            coop=self.coop,
+            world_memory=self.world_memory,
+            system1_gate=self.system1_gate,
+            clock=clock,
+            wall_clock=wall_clock,
+            log=log,
+        )
+        self._last_signal_poll_mono: float = 0.0
+        self._proactive_seq: int = 0
 
         self.state: dict[str, Any] = {}
         self.errors: list[str] = []
@@ -264,6 +302,7 @@ class Coordinator:
     def _load(self) -> None:
         self.state = self.checkpoint.load()
         self.budget.restore_state(self.state.get("budget"))
+        self.coop.restore_state(self.state.get("coop"))
         self._log(
             "checkpoint loaded: session=%s revision=%s cursor=%s commands=%s outbox=%s"
             % (
@@ -277,6 +316,7 @@ class Coordinator:
 
     def _save(self) -> None:
         self.state["budget"] = self.budget.export_state()
+        self.state["coop"] = self.coop.export_state()
         self.checkpoint.save(self.state)
 
     def _save_if_locked(self) -> None:
@@ -310,6 +350,8 @@ class Coordinator:
                     page = await self._fetch_page()
                     await self._handle_page(page)
                     await self._reap_tasks()
+                    if self.config.proactive_enabled and not once:
+                        await self._poll_proactive()
                 except BridgeUnavailable as exc:
                     self.error(f"bridge unavailable during loop: {exc}")
                     if once:
@@ -369,6 +411,8 @@ class Coordinator:
                 pass
         if self._connected:
             self._save_if_locked()
+        if self._owns_world_memory and self.world_memory is not None:
+            self.world_memory.close()
         try:
             self.bridge.close()
         except Exception:
@@ -447,6 +491,7 @@ class Coordinator:
         self.state["intentRevision"] = revision
         self.state["cursor"] = 0
         self._skills_cache = None
+        self.coop.reset_for_session()
 
     def _on_revision_change(self, new_revision: int, *, source: str) -> None:
         old_revision = self.state.get("intentRevision", 0)
@@ -961,11 +1006,32 @@ class Coordinator:
             if remaining_wall <= 0:
                 await self._deadline_outcome(record, identity)
                 return
+            request_text = record.get("text") or command.text
+            if self.config.proactive_enabled:
+                shortcut_reply = await self._try_handle_coop_shortcut(request_text)
+                if shortcut_reply is not None:
+                    self.coop.add_turn("host", request_text, now=self._wall_clock())
+                    self.coop.add_turn("bot", shortcut_reply, now=self._wall_clock())
+                    record["phase"] = PHASE_DONE
+                    put_record(self.state, record)
+                    self._save()
+                    self._enqueue_feedback(record, "coop-shortcut", shortcut_reply)
+                    await self._ack(record, "done", "coop shortcut")
+                    self._save()
+                    return
             deadline_mono = self._clock() + remaining_wall
             observation, skills = await self._fetch_context(deadline_mono)
             if token.is_set():
                 return
             summary = summarize_observation(observation)
+            if self.config.proactive_enabled:
+                coop_ctx = self.coop.format_context_zh(now=self._wall_clock())
+                if coop_ctx:
+                    summary = f"{summary}\n协作黑板：{coop_ctx}"
+            if self.world_memory is not None:
+                world_ctx = self.world_memory.summarize_for_prompt(now=self._wall_clock())
+                if world_ctx:
+                    summary = f"{summary}\n世界记忆：{world_ctx}"
             candidates: CandidateSet | None = None
             # The quick lane already asked the judge; a second arbitration would
             # spend the remaining admission the L3 fallback still needs.
@@ -1107,6 +1173,71 @@ class Coordinator:
             item_zh = zh_item(str(craft_check.get("item") or ""))
             if shortages_zh and item_zh:
                 feedback = sanitize_chat(f"暂时做不了{item_zh}，背包还缺少：{shortages_zh}。")
+        elif (
+            self.config.proactive_enabled
+            and outcome.kind == "no_plan"
+            and not str(outcome.reason or "").startswith("unsupported")
+        ):
+            host_text = str(record.get("text") or "").strip()
+            if host_text:
+                self.coop.add_turn("host", host_text, now=self._wall_clock())
+                try:
+                    obs = await asyncio.to_thread(self.bridge.observation)
+                except BridgeError:
+                    obs = None
+                decision = await asyncio.to_thread(
+                    self.proactive.evaluate,
+                    [
+                        {
+                            "kind": "social_cue",
+                            "code": "host_coop_request",
+                            "summary": f"玩家提出开放式协作想法：{host_text}",
+                        }
+                    ],
+                    obs,
+                    timeout_s=min(3.5, float(self.config.model_timeout_s)),
+                )
+                if decision.action is not None:
+                    submit_fn = getattr(self.bridge, "submit_proactive", None)
+                    if callable(submit_fn):
+                        self._proactive_seq += 1
+                        tid = f"pro-req-{decision.action.skill_id}-{self._proactive_seq}-{int(self._wall_clock())}"
+                        action_timeout_ms = 15000 if decision.action.skill_id == "go_to_host" else None
+                        try:
+                            await asyncio.to_thread(
+                                submit_fn,
+                                task_id=tid,
+                                skill_id=decision.action.skill_id,
+                                params=decision.action.params,
+                                timeout_ms=action_timeout_ms,
+                            )
+                        except BridgeError:
+                            pass
+                if decision.say:
+                    feedback = decision.say
+                elif decision.action is not None:
+                    feedback = None
+                elif self.dialogue is not None:
+                    try:
+                        coop_ctx = self.coop.render_context(now=self._wall_clock())
+                        world_ctx = self.world_memory.render_context(obs) if self.world_memory else ""
+                        reply_text = await asyncio.to_thread(
+                            self.dialogue.reply,
+                            host_text,
+                            obs,
+                            coop_context=coop_ctx,
+                            world_context=world_ctx,
+                        )
+                    except Exception:
+                        reply_text = None
+                    cleaned_reply = sanitize_chat(reply_text) if reply_text else None
+                    if cleaned_reply:
+                        self.coop.add_turn("bot", cleaned_reply, now=self._wall_clock())
+                        feedback = cleaned_reply
+                    else:
+                        feedback = None
+                else:
+                    feedback = None
         if feedback:
             suffix = "no-plan" if outcome.kind == "no_plan" else "failed"
             self._enqueue_feedback(record, suffix, feedback)
@@ -1279,6 +1410,10 @@ class Coordinator:
             goal, status, observation=observation, prior=record.get("priorEvidence")
         )
         record["verificationComplete"] = verification.complete
+        self._record_world_memory_from_status(status, observation)
+        for step in getattr(status, "steps", ()) or ():
+            if getattr(getattr(step, "result", None), "status", None) == "success":
+                self.coop.note_skill_completed(str(getattr(step, "skill_id", "")), now=self._wall_clock())
         record["verification"] = [
             {
                 "target": finding.target.describe(),
@@ -1295,6 +1430,26 @@ class Coordinator:
                 f"command {record['commandId']}: plan done but intent/session changed; "
                 "feedback suppressed"
             )
+            return
+        steps_list = list(getattr(status, "steps", ()) or ())
+        all_steps_ok = bool(steps_list) and all(
+            getattr(getattr(s, "result", None), "status", None) == "success" for s in steps_list
+        )
+        if self.config.proactive_enabled and all_steps_ok and not verification.complete and not goal.targets:
+            # Natural-language host request (e.g. "我好饿") whose planned steps
+            # actually succeeded — don't emit robotic "未识别子句未执行".
+            first_skill = str(getattr(steps_list[0], "skill_id", ""))
+            friendly = {
+                "share_supply": "给你的东西丢在脚边啦，快捡一下！",
+                "place_torch": "火把插好啦，亮堂多了！",
+                "sleep": "晚安～",
+                "chest": "箱子搞定啦！",
+                "smelt": "烧好啦，成品都拿出来了！",
+                "travel": "我到地方啦！",
+            }.get(first_skill, "搞定啦！")
+            self._enqueue_feedback(record, "done", friendly)
+            self.coop.add_turn("bot", friendly, now=self._wall_clock())
+            self._save()
             return
         suffix = "done" if verification.complete else "unverified"
         self._enqueue_feedback(record, suffix, verification.announcement())
@@ -1320,6 +1475,7 @@ class Coordinator:
         record["recoveryAttempted"] = True
         record["recoveryOf"] = plan.root_failure_id
         record["priorEvidence"] = dict(plan.prior_evidence)
+        record["deadlineS"] = self._wall_clock() + float(self.config.planning_timeout)
         record["phase"] = PHASE_SUBMITTING
         put_record(self.state, record)
         self._save()
@@ -1382,11 +1538,15 @@ class Coordinator:
             message = "已扔出，但没确认你拾取；走过来捡一下就好。"
         elif craft_shortage_msg:
             message = craft_shortage_msg
+        elif self.config.proactive_enabled and status.status == "failed":
+            message = self._friendly_failure_zh(detail)
         else:
             message = f"计划{('失败' if status.status == 'failed' else '被取消')}"
             if detail:
                 message += f"：{detail}"
         self._enqueue_feedback(record, status.status, message)
+        if self.config.proactive_enabled and message:
+            self.coop.add_turn("bot", message, now=self._wall_clock())
         self._save()
 
     async def _query_plan(self, plan_id: str):
@@ -1395,6 +1555,108 @@ class Coordinator:
         except BridgeError as exc:
             self.note(f"plan query failed for {plan_id}: {exc}")
             return None
+
+    async def _try_handle_coop_shortcut(self, text: str) -> str | None:
+        """0ms deterministic handler for autonomy toggles and active proposal confirmations.
+
+        Shared by both `_chat_task` and `_planning_task` so words like "ok", "行"
+        or "安静点" always fire instantly even if Node routed them as `control`.
+        """
+        toggled = classify_autonomy_toggle(text)
+        if toggled is not None:
+            self.coop.set_autonomy(toggled, now=self._wall_clock())
+            if self.world_memory is not None:
+                self.world_memory.set_preference("autonomy", toggled, now=self._wall_clock())
+            return (
+                "收到，我先安静待着，有需要直接喊我。"
+                if toggled == "obedient"
+                else "好嘞！我恢复搭子模式啦，有事随时叫我一起干！"
+            )
+        if self.coop.active_proposal(now=self._wall_clock()) is None:
+            return None
+        prop_decision = classify_proposal_reply(text)
+        if prop_decision is None:
+            return None
+        resolved = self.coop.resolve_proposal(prop_decision, now=self._wall_clock())
+        if prop_decision == "reject":
+            return "好嘞，那我先不动，等你安排~"
+        if resolved is not None and resolved.skill_id:
+            submit_fn = getattr(self.bridge, "submit_proactive", None)
+            submitted = False
+            reject_reason = ""
+            if callable(submit_fn):
+                self._proactive_seq += 1
+                tid = f"pro-ok-{self._proactive_seq}-{int(self._wall_clock())}"
+                try:
+                    res = await asyncio.to_thread(
+                        submit_fn,
+                        task_id=tid,
+                        skill_id=resolved.skill_id,
+                        params=resolved.params,
+                    )
+                    submitted = int(res.get("_status", 0)) in (200, 202)
+                    if not submitted:
+                        reasons = res.get("reasons") or []
+                        reject_reason = str(reasons[0]) if reasons else ""
+                except BridgeError:
+                    submitted = False
+            if submitted:
+                return f"收到，我这就去：{resolved.summary}！"
+            if "no torch" in reject_reason:
+                return "哎呀翻了下包里没火把啦，有木棍和煤的话我先做几根？"
+            if reject_reason:
+                return f"我刚想动手但条件不够（{self._friendly_failure_zh(reject_reason)}）"
+            return f"好嘞！记下分工啦：{resolved.summary}，我这边一空闲就动手。"
+        return (
+            f"好嘞！那就按咱们商量的来：{resolved.summary}！"
+            if resolved is not None
+            else "好嘞！"
+        )
+
+    @staticmethod
+    def _friendly_failure_zh(detail: str) -> str:
+        low = (detail or "").lower()
+        if "no_exposed_face" in low:
+            return "附近的石头都埋在里面没露出来，我挖不到，换个露面多的地方喊我！"
+        if "no_target" in low:
+            return "我这边转了一圈没看到目标，可能跑远了或者已经清完啦！离近一点再喊我~"
+        if (
+            "dig_error" in low
+            or "took to long" in low
+            or "took too long" in low
+            or "path_unreachable" in low
+            or "block_budget_exceeded" in low
+        ):
+            return "那棵树/方块位置太刁钻寻路卡住了，咱们换旁边好走的地方再试！"
+        if "not_arrived" in low:
+            return "你走得有点快我没追上，等我一下或者喊声「跟我来」~"
+        if "goto_failed" in low or "path was stopped" in low:
+            return "哎呀刚才地形有点卡路没走过去，你等我一下或者喊声「跟我来」！"
+        if "no_visible_block" in low:
+            return "附近视野里没找到那种方块呢，咱们换个地方找找？"
+        if "low_health" in low:
+            return "我血量有点低先保命啦，回点血再帮你打！"
+        if "no_usable_weapon" in low or "weapon_missing" in low:
+            return "我手头缺趁手的武器，给我把剑或者咱们先砍点木头做把木剑吧！"
+        if "missing_tool" in low or "tool_unavailable" in low or "pickaxe" in low:
+            return "我包里还没有趁手的镐子，先做把木镐再去挖！"
+        if "inventory_full" in low:
+            return "我背包塞满啦，得先清一下或者存点东西进箱子！"
+        if "no torch" in low:
+            return "我背包里现在没火把啦，有木棍和煤炭的话可以做点！"
+        if "daytime_cannot_sleep" in low:
+            return "现在还是大白天睡不了觉呢，等天黑咱们再睡~"
+        if "no bed" in low:
+            return "附近没找到床呢，咱们得先放张床！"
+        if "no fuel" in low:
+            return "熔炉缺燃料啦，给我点煤炭或者木板就能烧！"
+        if "partial_kills" in low:
+            return "刚才打了几只，附近的猎物散开或者清得差不多啦！"
+        if "partial" in low:
+            return "附近能采的差不多都采光啦，还差一点没凑齐。"
+        if "timeout" in low or "exceeded its" in low:
+            return "刚才半路地形有点卡没走过去，咱们换个顺路的位置喊我~"
+        return "刚才那个动作没顺利执行成功，咱们换个位置或者换种方式试试？"
 
     # -- chat ---------------------------------------------------------------
 
@@ -1411,25 +1673,69 @@ class Coordinator:
             remaining = max(0.05, min(self.config.model_timeout_s, deadline_s - self._wall_clock()))
             deadline_mono = self._clock() + remaining
             text = record.get("text") or command.text
-            craft_context: str | None = None
-            craft_target = _mentioned_craft_target(text)
-            if craft_target is not None:
-                craft_check = await self._fetch_craft_check(craft_target[0], craft_target[1])
-                if craft_check is not None:
-                    craft_context = _format_craft_check_context(craft_check)
-            reply = None if craft_context else self.dialogue.local_reply(text, observation)
+            self.coop.add_turn("host", text, now=self._wall_clock())
+
+            reply = await self._try_handle_coop_shortcut(text)
             if reply is None:
-                reply = await asyncio.to_thread(
-                    lambda: self.dialogue.reply(
-                        text,
-                        observation,
-                        deadline=deadline_mono,
-                        craft_context=craft_context,
-                    )
+                craft_context: str | None = None
+                craft_target = _mentioned_craft_target(text)
+                if craft_target is not None:
+                    craft_check = await self._fetch_craft_check(craft_target[0], craft_target[1])
+                    if craft_check is not None:
+                        craft_context = _format_craft_check_context(craft_check)
+                        if self.world_memory is not None and craft_check.get("canCraftNow") is False:
+                            shortages = craft_check.get("shortages")
+                            if isinstance(shortages, list):
+                                chest_notes = [
+                                    note
+                                    for entry in shortages
+                                    if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
+                                    for note in [
+                                        self.world_memory.format_chest_item_zh(
+                                            entry["name"], now=self._wall_clock()
+                                        )
+                                    ]
+                                    if note
+                                ]
+                                if chest_notes:
+                                    craft_context += " 另外：" + "；".join(chest_notes) + "。"
+                coop_context = (
+                    self.coop.format_context_zh(now=self._wall_clock())
+                    if self.config.proactive_enabled
+                    else None
                 )
+                world_context = (
+                    self.world_memory.summarize_for_prompt(now=self._wall_clock())
+                    if self.world_memory is not None
+                    else None
+                )
+                asks_chest = "箱子" in text or "chest" in text.lower()
+                reply = (
+                    None
+                    if (craft_context or (asks_chest and world_context))
+                    else self.dialogue.local_reply(text, observation)
+                )
+                if reply is None:
+                    reply_kwargs: dict[str, Any] = {
+                        "deadline": deadline_mono,
+                        "craft_context": craft_context,
+                    }
+                    if coop_context:
+                        reply_kwargs["coop_context"] = coop_context
+                    if world_context:
+                        reply_kwargs["world_context"] = world_context
+                    reply = await asyncio.to_thread(
+                        lambda: self.dialogue.reply(
+                            text,
+                            observation,
+                            **reply_kwargs,
+                        )
+                    )
             reply = sanitize_chat(reply) if reply is not None else None
             if token.is_set():
                 return
+            if reply:
+                self.coop.add_turn("bot", reply, now=self._wall_clock())
             record["phase"] = PHASE_DONE
             put_record(self.state, record)
             self._save()
@@ -1451,6 +1757,126 @@ class Coordinator:
             raise
         except Exception as exc:
             self._fail_record(record, "chat_error", f"{exc.__class__.__name__}: {exc}")
+
+    # -- proactive companion polling & world memory -------------------------
+    async def _poll_proactive(self) -> None:
+        now_mono = self._clock()
+        if now_mono - self._last_signal_poll_mono < max(0.2, float(self.config.proactive_poll_s)):
+            return
+        self._last_signal_poll_mono = now_mono
+        signals_fn = getattr(self.bridge, "signals", None)
+        if not callable(signals_fn):
+            return
+        try:
+            page = await asyncio.to_thread(signals_fn, self.coop.signal_cursor, limit=20)
+        except BridgeError:
+            return
+        if not isinstance(page, Mapping):
+            return
+        raw_signals = page.get("signals")
+        next_cursor = page.get("nextCursor")
+        if isinstance(next_cursor, int) and next_cursor >= self.coop.signal_cursor:
+            self.coop.signal_cursor = next_cursor
+        if not isinstance(raw_signals, list) or not raw_signals:
+            return
+        signals = [
+            s
+            for s in raw_signals
+            if isinstance(s, Mapping)
+            and not (s.get("kind") == "coop_milestone" and s.get("code") == "task_failed")
+        ]
+        if not signals:
+            return
+        session_before = self.session_id
+        rev_before = self.intent_revision
+        try:
+            observation = await asyncio.to_thread(self.bridge.observation)
+        except BridgeError:
+            observation = None
+        decision = await asyncio.to_thread(
+            self.proactive.evaluate,
+            signals,
+            observation,
+            timeout_s=min(3.5, float(self.config.model_timeout_s)),
+        )
+        # Drop stale proactive decisions if session or host intent changed mid-thought.
+        if self.session_id != session_before or self.intent_revision != rev_before:
+            return
+        if decision.say:
+            self._enqueue_proactive_say(decision.say)
+        if decision.action is not None:
+            submit_fn = getattr(self.bridge, "submit_proactive", None)
+            if callable(submit_fn):
+                self._proactive_seq += 1
+                tid = f"pro-{decision.action.skill_id}-{self._proactive_seq}-{int(self._wall_clock())}"
+                action_timeout_ms = 15000 if decision.action.skill_id == "go_to_host" else None
+                try:
+                    self.coop.note_skill_completed(decision.action.skill_id, now=self._wall_clock())
+                    await asyncio.to_thread(
+                        submit_fn,
+                        task_id=tid,
+                        skill_id=decision.action.skill_id,
+                        params=decision.action.params,
+                        timeout_ms=action_timeout_ms,
+                    )
+                except BridgeError:
+                    pass
+        if decision.mode != "silent":
+            self._save_if_locked()
+
+    def _enqueue_proactive_say(self, text: str) -> None:
+        if not text or not self.config.feedback_enabled:
+            return
+        cleaned = sanitize_chat(text)
+        if not cleaned:
+            return
+        self._proactive_seq += 1
+        message_id = f"pro-say-{self.session_id}-{self.intent_revision}-{self._proactive_seq}"
+        outbox = self.state.setdefault("outbox", [])
+        outbox.append(
+            OutboxEntry(
+                message_id=message_id,
+                text=cleaned[:MAX_FEEDBACK_CHARS],
+                session_id=str(self.session_id or ""),
+                intent_revision=int(self.intent_revision),
+                command_id=None,
+            ).to_state()
+        )
+        if len(outbox) > MAX_OUTBOX_ENTRIES:
+            self._prune_outbox()
+
+    def _record_world_memory_from_status(
+        self, status: Any, observation: Mapping[str, Any] | None
+    ) -> None:
+        if self.world_memory is None:
+            return
+        now = self._wall_clock()
+        dimension = "overworld"
+        if isinstance(observation, Mapping):
+            bot = observation.get("bot")
+            if isinstance(bot, Mapping) and isinstance(bot.get("dimension"), str):
+                dimension = bot["dimension"]
+        for step in getattr(status, "steps", ()) or ():
+            data = getattr(step, "data", None)
+            if not isinstance(data, Mapping):
+                continue
+            skill_id = getattr(step, "skill_id", "")
+            pos = data.get("position")
+            if not isinstance(pos, Mapping):
+                continue
+            x, y, z = pos.get("x"), pos.get("y"), pos.get("z")
+            if not all(isinstance(v, (int, float)) for v in (x, y, z)):
+                continue
+            if skill_id == "chest" and isinstance(data.get("snapshot"), list):
+                self.world_memory.record_chest_snapshot(
+                    int(x), int(y), int(z), data["snapshot"], dimension=dimension, now=now
+                )
+            elif skill_id == "sleep":
+                self.world_memory.record_poi("bed", "床", float(x), float(y), float(z), dimension=dimension, now=now)
+                if self.world_memory.get_home() is None:
+                    self.world_memory.set_home(float(x), float(y), float(z), dimension=dimension, label="落脚点", now=now)
+            elif skill_id == "build_shelter":
+                self.world_memory.set_home(float(x), float(y), float(z), dimension=dimension, label="小屋", now=now)
 
     # -- outbox & acks ------------------------------------------------------
     def _enqueue_feedback(

@@ -21,9 +21,17 @@ import { attackMobSkill } from './combat.js';
 import { equipItemSkill } from './equipment.js';
 import { mineBlocksSkill } from './mining.js';
 import { buildShelterSkill } from './building.js';
+import {
+  chestSkill,
+  placeTorchSkill,
+  shareSupplySkill,
+  sleepSkill,
+  smeltSkill,
+  travelSkill,
+} from './survival.js';
 import { rlCombatEpisodeSkill } from '../rl/episodeSkill.js';
 
-/** The thirteen deterministic, host-facing skills in catalogue order. */
+/** The deterministic, host-facing skills in catalogue order. */
 export const SKILLS: readonly SkillDefinition<any>[] = [
   followSkill,
   goToHostSkill,
@@ -38,6 +46,12 @@ export const SKILLS: readonly SkillDefinition<any>[] = [
   equipItemSkill,
   mineBlocksSkill,
   buildShelterSkill,
+  placeTorchSkill,
+  sleepSkill,
+  chestSkill,
+  smeltSkill,
+  shareSupplySkill,
+  travelSkill,
 ];
 
 /** Internal skills are callable but never advertised to the planner. */
@@ -57,6 +71,12 @@ export const PUBLIC_SKILL_IDS = [
   'equip_item',
   'mine_blocks',
   'build_shelter',
+  'place_torch',
+  'sleep',
+  'chest',
+  'smelt',
+  'share_supply',
+  'travel',
 ] as const;
 
 export type PublicSkillId = (typeof PUBLIC_SKILL_IDS)[number];

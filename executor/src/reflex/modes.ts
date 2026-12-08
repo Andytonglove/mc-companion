@@ -143,6 +143,422 @@ function isPassiveEntity(bot: Bot, entity: any): boolean {
   return false;
 }
 
+const RANGED_HOSTILE_SET = new Set<string>([
+  'skeleton',
+  'stray',
+  'bogged',
+  'pillager',
+  'witch',
+  'phantom',
+  'blaze',
+  'ghast',
+]);
+
+const SELF_DEFENSE_MELEE_RADIUS = 8;
+const SELF_DEFENSE_RANGED_RADIUS = 16;
+const SELF_HURT_RETALIATE_MS = 4000;
+const PATH_EVAL_CACHE_TTL_MS = 1500;
+
+const TRANSPARENT_LOS_BLOCKS = new Set<string>([
+  'air',
+  'cave_air',
+  'void_air',
+  'water',
+  'bubble_column',
+  'torch',
+  'wall_torch',
+  'soul_torch',
+  'soul_wall_torch',
+  'redstone_torch',
+  'redstone_wall_torch',
+  'grass',
+  'short_grass',
+  'tall_grass',
+  'fern',
+  'large_fern',
+  'dead_bush',
+  'dandelion',
+  'poppy',
+  'blue_orchid',
+  'allium',
+  'azure_bluet',
+  'oxeye_daisy',
+  'cornflower',
+  'lily_of_the_valley',
+  'sunflower',
+  'vine',
+  'snow',
+  'sugar_cane',
+  'seagrass',
+  'tall_seagrass',
+  'kelp',
+  'kelp_plant',
+  'wheat',
+  'carrots',
+  'potatoes',
+  'beetroots',
+  'sweet_berry_bush',
+  'rail',
+  'powered_rail',
+  'detector_rail',
+  'activator_rail',
+]);
+
+const MELEE_WEAPON_SUFFIXES = ['_sword', '_axe'];
+
+function bareBlockName(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.startsWith('minecraft:') ? raw.slice('minecraft:'.length) : raw;
+}
+
+export interface WaterState {
+  inWater: boolean;
+  feetInWater: boolean;
+  headInWater: boolean;
+}
+
+/**
+ * Reliable water detection across Mineflayer 1.21.6: checks both entity flags
+ * and actual blocks at feet / eye height so submerged bots always surface.
+ */
+export function readWaterState(bot: Bot): WaterState {
+  const anyBot: any = bot;
+  const entity = anyBot?.entity;
+  const flagInWater = entity?.isInWater === true || anyBot?.inWater === true;
+  let feetInWater = false;
+  let headInWater = false;
+  try {
+    const pos = entity?.position;
+    if (pos && typeof anyBot?.blockAt === 'function') {
+      const feetBlk = anyBot.blockAt(new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)));
+      const headBlk = anyBot.blockAt(new Vec3(Math.floor(pos.x), Math.floor(pos.y + 1.5), Math.floor(pos.z)));
+      const feetName = bareBlockName(feetBlk?.name);
+      const headName = bareBlockName(headBlk?.name);
+      feetInWater = feetName === 'water' || feetName === 'bubble_column';
+      headInWater = headName === 'water' || headName === 'bubble_column';
+    }
+  } catch {
+    // ignore
+  }
+  return {
+    inWater: flagInWater || feetInWater || headInWater,
+    feetInWater,
+    headInWater,
+  };
+}
+
+function isWaterBlockName(name: string): boolean {
+  return name === 'water' || name === 'bubble_column';
+}
+
+function isPassableForLos(block: any): boolean {
+  if (!block || typeof block.name !== 'string') return true;
+  const name = bareBlockName(block.name);
+  if (TRANSPARENT_LOS_BLOCKS.has(name)) return true;
+  if (block.boundingBox === 'empty') return true;
+  return false;
+}
+
+/**
+ * Lightweight 3D voxel raycast between bot eyes and target eyes.
+ * Returns true if unobstructed (or when blockAt is unavailable in minimal mocks).
+ */
+export function hasLineOfSight(
+  bot: Bot,
+  fromPos: { x: number; y: number; z: number },
+  toPos: { x: number; y: number; z: number },
+): boolean {
+  const blockAt = (bot as any)?.blockAt;
+  if (typeof blockAt !== 'function') return true;
+  const sx = fromPos.x;
+  const sy = fromPos.y + 1.5;
+  const sz = fromPos.z;
+  const ex = toPos.x;
+  const ey = toPos.y + 1.2;
+  const ez = toPos.z;
+  const dx = ex - sx;
+  const dy = ey - sy;
+  const dz = ez - sz;
+  const total = Math.hypot(dx, dy, dz);
+  if (!Number.isFinite(total) || total <= 1.0) return true;
+  const maxDist = Math.min(total, 20);
+  const steps = Math.max(2, Math.ceil(maxDist / 0.5));
+  let lastKey = '';
+  for (let i = 1; i < steps; i += 1) {
+    const t = i / steps;
+    const bx = Math.floor(sx + dx * t);
+    const by = Math.floor(sy + dy * t);
+    const bz = Math.floor(sz + dz * t);
+    const key = `${bx},${by},${bz}`;
+    if (key === lastKey) continue;
+    lastKey = key;
+    try {
+      const blk = blockAt.call(bot, new Vec3(bx, by, bz));
+      if (blk && !isPassableForLos(blk)) return false;
+    } catch {
+      return true;
+    }
+  }
+  return true;
+}
+
+function hasMeleeWeapon(bot: Bot): boolean {
+  try {
+    const items: any[] = (bot as any)?.inventory?.items?.() ?? [];
+    for (const item of items) {
+      const name = bareBlockName(item?.name);
+      if (MELEE_WEAPON_SUFFIXES.some((suffix) => name.endsWith(suffix))) return true;
+    }
+    const held = bareBlockName((bot as any)?.heldItem?.name);
+    if (MELEE_WEAPON_SUFFIXES.some((suffix) => held.endsWith(suffix))) return true;
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+interface PathEvalEntry {
+  at: number;
+  key: string;
+  reachable: boolean;
+  pathLength: number | null;
+}
+
+const pathEvalCache = new WeakMap<object, Map<number, PathEvalEntry>>();
+
+function estimatePathToEntity(
+  bot: Bot,
+  entity: any,
+  nowMs: number,
+): { reachable: boolean; pathLength: number | null } | null {
+  const pathfinder = (bot as any)?.pathfinder;
+  const selfPos = (bot as any)?.entity?.position;
+  const targetPos = entity?.position;
+  if (!pathfinder || typeof pathfinder.getPathTo !== 'function' || !selfPos || !targetPos) return null;
+  const goals = loadGoals();
+  if (!goals?.GoalNear) return null;
+  const movements = pathfinder.movements;
+  if (!movements) return null;
+
+  const entityId = typeof entity.id === 'number' ? entity.id : -1;
+  const key = `${Math.round(selfPos.x)},${Math.round(selfPos.y)},${Math.round(selfPos.z)}->${Math.round(targetPos.x)},${Math.round(targetPos.y)},${Math.round(targetPos.z)}`;
+  let cache = pathEvalCache.get(bot as unknown as object);
+  if (!cache) {
+    cache = new Map();
+    pathEvalCache.set(bot as unknown as object, cache);
+  }
+  const cached = cache.get(entityId);
+  if (cached && cached.key === key && nowMs - cached.at < PATH_EVAL_CACHE_TTL_MS) {
+    return { reachable: cached.reachable, pathLength: cached.pathLength };
+  }
+  try {
+    const goal = new goals.GoalNear(targetPos.x, targetPos.y, targetPos.z, 2);
+    const res = pathfinder.getPathTo(movements, goal, 35);
+    if (!res || typeof res.status !== 'string') return null;
+    const reachable = res.status === 'success' || res.status === 'partial';
+    const pathLength = Array.isArray(res.path) ? res.path.length : null;
+    cache.set(entityId, { at: nowMs, key, reachable, pathLength });
+    if (cache.size > 32) {
+      for (const [k, v] of cache) {
+        if (nowMs - v.at > PATH_EVAL_CACHE_TTL_MS * 2) cache.delete(k);
+      }
+    }
+    return { reachable, pathLength };
+  } catch {
+    return null;
+  }
+}
+
+export interface CombatEngagementOptions {
+  hostPlayer?: string;
+  recentlyHurtBy?: boolean;
+  recentlyHurtAny?: boolean;
+  meleeRadius?: number;
+  rangedRadius?: number;
+  nowMs?: number;
+}
+
+export interface CombatEngagementAssessment {
+  engage: boolean;
+  reason: string;
+  score: number;
+  distance: number;
+  dy: number;
+  losBlocked: boolean;
+  pathLength?: number;
+}
+
+/**
+ * Evaluates whether a hostile mob is actually worth engaging based on:
+ *  - Line-of-sight / wall occlusion (skip mobs sealed behind walls/ceilings)
+ *  - Vertical level difference (skip mobs on other floors/cave layers)
+ *  - Pathfinding reachability & detour cost (skip unreachable / huge-detour mobs)
+ *  - Threat urgency (recently hit us/host, ranged with LOS, proximity to host, creeper risk)
+ *  - Bot readiness (health, in-water state, melee weapon availability)
+ */
+export function assessCombatEngagement(
+  bot: Bot,
+  entity: any,
+  opts: CombatEngagementOptions = {},
+): CombatEngagementAssessment {
+  const selfPos = (bot as any)?.entity?.position;
+  const targetPos = entity?.position;
+  if (!selfPos || !targetPos) {
+    return { engage: false, reason: 'missing_position', score: 0, distance: Infinity, dy: Infinity, losBlocked: true };
+  }
+  const dist = distance(selfPos, targetPos);
+  const dy = Math.abs(targetPos.y - selfPos.y);
+  const ranged = isRangedHostile(entity);
+  const name = bareBlockName(entity?.name);
+  const recentlyHurtBy = opts.recentlyHurtBy === true;
+  const meleeRadius = opts.meleeRadius ?? SELF_DEFENSE_MELEE_RADIUS;
+  const rangedRadius = opts.rangedRadius ?? SELF_DEFENSE_RANGED_RADIUS;
+  const maxDist = recentlyHurtBy ? Math.max(20, rangedRadius) : ranged ? rangedRadius : meleeRadius;
+
+  if (!Number.isFinite(dist) || dist > maxDist) {
+    return { engage: false, reason: 'out_of_range', score: 0, distance: dist, dy, losBlocked: false };
+  }
+
+  const los = hasLineOfSight(bot, selfPos, targetPos);
+  const losBlocked = !los;
+
+  // 1. Vertical floor/cave separation: ignore mobs on other levels unless they have clear LOS to shoot us.
+  if (dy >= 3.0) {
+    if (!ranged) {
+      if (!(recentlyHurtBy && !losBlocked && dy <= 4.5)) {
+        return { engage: false, reason: 'vertical_gap', score: 0, distance: dist, dy, losBlocked };
+      }
+    } else {
+      if (losBlocked || (dy > 6.5 && !recentlyHurtBy)) {
+        return { engage: false, reason: losBlocked ? 'wall_blocked' : 'vertical_gap', score: 0, distance: dist, dy, losBlocked };
+      }
+    }
+  }
+
+  // 2. Wall occlusion: do not charge mobs sealed behind walls/doors.
+  if (losBlocked) {
+    if (ranged) {
+      // Ranged mobs cannot shoot through solid walls.
+      if (!(recentlyHurtBy && dist <= 8)) {
+        return { engage: false, reason: 'wall_blocked', score: 0, distance: dist, dy, losBlocked };
+      }
+    } else {
+      // Melee mobs behind walls are ignored unless literally right around an adjacent corner or actively hitting us.
+      if (!(dist <= 3.2 && dy <= 1.5) && !(recentlyHurtBy && dist <= 6)) {
+        return { engage: false, reason: 'wall_blocked', score: 0, distance: dist, dy, losBlocked };
+      }
+    }
+  }
+
+  // 3. Water safety: don't proactively swim into fights while submerged; get out of water first.
+  const water = readWaterState(bot);
+  if (water.inWater && !recentlyHurtBy && dist > 4.5) {
+    return { engage: false, reason: 'in_water', score: 0, distance: dist, dy, losBlocked };
+  }
+
+  // 4. Host proximity check: prioritize mobs threatening the host on the same floor.
+  let nearHost = false;
+  if (opts.hostPlayer) {
+    const host = hostEntity(bot, opts.hostPlayer);
+    if (host?.position) {
+      const dHost = distance(host.position, targetPos);
+      const dyHost = Math.abs(host.position.y - targetPos.y);
+      if (dHost <= 6 && dyHost < 3 && hasLineOfSight(bot, host.position, targetPos)) {
+        nearHost = true;
+      }
+    }
+  }
+
+  // 5. Creeper avoidance: don't needlessly sprint into distant creepers that aren't threatening the host.
+  if (name === 'creeper' && !recentlyHurtBy && !nearHost && dist > 4.5) {
+    return { engage: false, reason: 'creeper_avoid', score: 0, distance: dist, dy, losBlocked };
+  }
+
+  // 6. Pathfinding reachability & detour distance cost (when pathfinder is available).
+  let pathLength: number | undefined;
+  const pathEval = estimatePathToEntity(bot, entity, opts.nowMs ?? Date.now());
+  if (pathEval) {
+    if (!pathEval.reachable) {
+      return { engage: false, reason: 'no_path', score: 0, distance: dist, dy, losBlocked };
+    }
+    if (typeof pathEval.pathLength === 'number') {
+      pathLength = pathEval.pathLength;
+      const maxPath = recentlyHurtBy ? 24 : ranged ? 20 : 13;
+      if (pathLength > maxPath) {
+        return { engage: false, reason: 'path_too_far', score: 0, distance: dist, dy, losBlocked, pathLength };
+      }
+      if (!recentlyHurtBy && !nearHost && pathLength > dist * 2.2 + 4) {
+        return { engage: false, reason: 'path_detour', score: 0, distance: dist, dy, losBlocked, pathLength };
+      }
+    }
+  }
+
+  // 7. Composite threat-vs-readiness score.
+  let score = 0;
+  if (recentlyHurtBy) score += 50;
+  else if (opts.recentlyHurtAny) score += 25;
+  if (nearHost) score += 35;
+  if (ranged && !losBlocked) score += 35;
+  else if (!ranged && dist <= 5.5 && dy <= 2.2) score += 35;
+  else if (!ranged && dist <= meleeRadius && dy <= 2.0) score += 18;
+
+  const health = numberOr((bot as any).health, 20);
+  if (health <= 10 && !recentlyHurtBy) score -= 15;
+  if (!hasMeleeWeapon(bot) && !recentlyHurtBy && !opts.recentlyHurtAny && !nearHost && dist > 5) score -= 12;
+  if (dy >= 2.0 && !recentlyHurtBy) score -= 10;
+  if (pathLength != null && pathLength > dist + 4 && !recentlyHurtBy) {
+    score -= Math.min(20, pathLength - dist);
+  }
+
+  const engage = score >= 15;
+  return {
+    engage,
+    reason: engage ? 'engage' : 'low_threat',
+    score,
+    distance: dist,
+    dy,
+    losBlocked,
+    ...(pathLength != null ? { pathLength } : {}),
+  };
+}
+
+function isRangedHostile(entity: any): boolean {
+  const rawName = typeof entity?.name === 'string' ? entity.name : '';
+  const name = rawName.startsWith('minecraft:') ? rawName.slice('minecraft:'.length) : rawName;
+  return RANGED_HOSTILE_SET.has(name);
+}
+
+function nearestCombatThreat(
+  bot: Bot,
+  meleeRadius: number,
+  rangedRadius: number,
+  opts: { hostPlayer?: string; recentlyHurtSourceId?: number; recentlyHurtAny?: boolean; nowMs?: number } = {},
+): any | null {
+  const self = (bot as any).entity;
+  if (!self?.position) return null;
+  let best: any = null;
+  let bestRank = -Infinity;
+  for (const entity of Object.values((bot as any).entities ?? {}) as any[]) {
+    if (!entity || entity.id === self.id) continue;
+    if (!isHostileEntity(bot, entity)) continue;
+    const assessment = assessCombatEngagement(bot, entity, {
+      hostPlayer: opts.hostPlayer,
+      recentlyHurtBy: opts.recentlyHurtSourceId != null && entity.id === opts.recentlyHurtSourceId,
+      recentlyHurtAny: opts.recentlyHurtAny === true,
+      meleeRadius,
+      rangedRadius,
+      nowMs: opts.nowMs,
+    });
+    if (!assessment.engage) continue;
+    const rank = assessment.score - assessment.distance * 1.5;
+    if (rank > bestRank) {
+      bestRank = rank;
+      best = entity;
+    }
+  }
+  return best;
+}
+
 function nearestHostile(bot: Bot, radius: number): any | null {
   const self = (bot as any).entity;
   if (!self?.position) return null;
@@ -231,12 +647,12 @@ export function readBurningFlag(bot: Bot): boolean | null {
   return null;
 }
 
-/** Best-effort non-force body look; returns false when the packet failed. */
-export async function applyBodyLook(bot: Bot, yaw: number, pitch: number): Promise<boolean> {
+/** Best-effort body look; force=true sends an instant packet to avoid preemption STOP_TIMEOUT. */
+export async function applyBodyLook(bot: Bot, yaw: number, pitch: number, force = false): Promise<boolean> {
   const anyBot = bot as any;
   if (typeof anyBot.look === 'function' && anyBot.look !== anyBot.lookAt) {
     try {
-      await anyBot.look(yaw, pitch, false);
+      await anyBot.look(yaw, pitch, force);
       return true;
     } catch {
       // Never write entity.yaw locally instead: that would hide a failed look.
@@ -299,22 +715,124 @@ const REFLEX_PARAMS_SCHEMA = {
   additionalProperties: false,
 } as const;
 
+function isSafeFleeStep(bot: Bot, self: { x: number; y: number; z: number }, yaw: number): boolean {
+  const blockAt = (bot as any)?.blockAt;
+  if (typeof blockAt !== 'function') return true;
+  // Mineflayer yaw: forward vector is (-sin(yaw), -cos(yaw)).
+  const fx = -Math.sin(yaw);
+  const fz = -Math.cos(yaw);
+  const baseY = Math.floor(self.y);
+  for (const dist of [1.2, 2.2]) {
+    const tx = Math.floor(self.x + fx * dist);
+    const tz = Math.floor(self.z + fz * dist);
+    try {
+      const feet = bareBlockName(blockAt.call(bot, new Vec3(tx, baseY, tz))?.name);
+      const head = bareBlockName(blockAt.call(bot, new Vec3(tx, baseY + 1, tz))?.name);
+      if (isWaterBlockName(feet) || feet === 'lava' || isWaterBlockName(head) || head === 'lava') {
+        return false;
+      }
+      // Avoid running straight off a drop (> 2 blocks down) or into deep water below.
+      let solidBelow = false;
+      for (let dy = 1; dy <= 2; dy += 1) {
+        const below = blockAt.call(bot, new Vec3(tx, baseY - dy, tz));
+        const belowName = bareBlockName(below?.name);
+        if (isWaterBlockName(belowName) || belowName === 'lava') return false;
+        if (below && belowName && belowName !== 'air' && belowName !== 'cave_air' && belowName !== 'void_air') {
+          solidBelow = true;
+          break;
+        }
+      }
+      if (!solidBelow) return false;
+    } catch {
+      return true;
+    }
+  }
+  return true;
+}
+
+function chooseSafeFleeYaw(bot: Bot, self: { x: number; y: number; z: number }, awayYaw: number): number {
+  const offsets = [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2];
+  for (const offset of offsets) {
+    const candidate = awayYaw + offset;
+    if (isSafeFleeStep(bot, self, candidate)) return candidate;
+  }
+  return awayYaw;
+}
+
+function findNearestDryShore(bot: Bot, radius = 6): { x: number; y: number; z: number } | null {
+  const anyBot: any = bot;
+  const self = anyBot?.entity?.position;
+  if (!self || typeof anyBot?.blockAt !== 'function') return null;
+  const sx = Math.floor(self.x);
+  const sy = Math.floor(self.y);
+  const sz = Math.floor(self.z);
+  let best: { x: number; y: number; z: number } | null = null;
+  let bestDist = Infinity;
+  for (let dx = -radius; dx <= radius; dx += 1) {
+    for (let dz = -radius; dz <= radius; dz += 1) {
+      if (dx === 0 && dz === 0) continue;
+      for (let dy = 0; dy <= 2; dy += 1) {
+        const tx = sx + dx;
+        const ty = sy + dy;
+        const tz = sz + dz;
+        try {
+          const feet = anyBot.blockAt(new Vec3(tx, ty, tz));
+          const head = anyBot.blockAt(new Vec3(tx, ty + 1, tz));
+          const floor = anyBot.blockAt(new Vec3(tx, ty - 1, tz));
+          const feetName = bareBlockName(feet?.name);
+          const headName = bareBlockName(head?.name);
+          const floorName = bareBlockName(floor?.name);
+          const airFeet = feetName === 'air' || feetName === 'cave_air' || feetName === 'void_air';
+          const airHead = headName === 'air' || headName === 'cave_air' || headName === 'void_air';
+          const solidFloor =
+            floor &&
+            floorName &&
+            floorName !== 'air' &&
+            floorName !== 'cave_air' &&
+            floorName !== 'void_air' &&
+            !isWaterBlockName(floorName) &&
+            floorName !== 'lava';
+          if (airFeet && airHead && solidFloor) {
+            const d = Math.hypot(dx, dy, dz);
+            if (d < bestDist) {
+              bestDist = d;
+              best = { x: tx + 0.5, y: ty, z: tz + 0.5 };
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+  return best;
+}
+
 async function fleeAwayFrom(ctx: SkillContext, signal: AbortSignal, targetPos: any, durationMs: number): Promise<void> {
   const bot: any = ctx.bot;
   const self = bot.entity?.position;
   if (!self || !targetPos) return;
-  // Face directly away from the threat and run for the bounded duration.
+  // Face away from the threat, steering around water/lava/cliffs when possible.
   const dx = self.x - targetPos.x;
   const dz = self.z - targetPos.z;
-  const yaw = Math.atan2(-dx, -dz);
-  await applyBodyLook(ctx.bot, yaw, 0);
+  const awayYaw = Math.atan2(-dx, -dz);
+  const yaw = chooseSafeFleeYaw(ctx.bot, self, awayYaw);
+  await applyBodyLook(ctx.bot, yaw, 0, true);
   bot.setControlState?.('forward', true);
   bot.setControlState?.('sprint', true);
+  const deadline = Date.now() + durationMs;
   try {
-    await sleepAbortable(durationMs, signal);
+    while (Date.now() < deadline && !signal.aborted) {
+      // Never sink underwater while fleeing.
+      const water = readWaterState(ctx.bot);
+      bot.setControlState?.('jump', water.inWater);
+      const waitMs = Math.min(100, Math.max(0, deadline - Date.now()));
+      if (waitMs > 0) await sleepAbortable(waitMs, signal);
+    }
   } finally {
     bot.setControlState?.('forward', false);
     bot.setControlState?.('sprint', false);
+    bot.setControlState?.('jump', false);
   }
 }
 
@@ -354,14 +872,33 @@ const selfPreservationSkill: SkillDefinition<{ mode?: string; targetId?: number;
       }
       if (mode === 'oxygen') {
         bot.setControlState?.('jump', true);
+        let steeringShore = false;
         try {
+          const shore = findNearestDryShore(ctx.bot, 6);
+          const host = hostEntity(ctx.bot, ctx.hostPlayer);
+          const self = bot.entity?.position;
+          const escapeTarget =
+            shore ??
+            (host?.position && self && distance(self, host.position) <= 18 && !isWaterBlockName(bareBlockName(bot.blockAt?.(new Vec3(Math.floor(host.position.x), Math.floor(host.position.y), Math.floor(host.position.z)))?.name))
+              ? host.position
+              : null);
+          if (escapeTarget && self) {
+            const yaw = Math.atan2(-(escapeTarget.x - self.x), -(escapeTarget.z - self.z));
+            await applyBodyLook(ctx.bot, yaw, 0, true);
+            bot.setControlState?.('forward', true);
+            steeringShore = true;
+          }
           for (let i = 0; i < 40; i++) {
+            const water = readWaterState(ctx.bot);
             const oxygen = typeof bot.oxygenLevel === 'number' ? bot.oxygenLevel : 20;
-            if (oxygen > 12) break;
+            // Exit once we've climbed onto dry land, or surfaced with comfortable oxygen.
+            if (!water.inWater) break;
+            if (!water.headInWater && oxygen >= 18 && !steeringShore) break;
             await sleepAbortable(100, signal);
           }
         } finally {
           bot.setControlState?.('jump', false);
+          if (steeringShore) bot.setControlState?.('forward', false);
         }
         return { ok: true, data: { action: 'surface', oxygen: typeof bot.oxygenLevel === 'number' ? bot.oxygenLevel : 20 } };
       }
@@ -370,6 +907,7 @@ const selfPreservationSkill: SkillDefinition<{ mode?: string; targetId?: number;
       return { ok: true, data: { action: 'flee' } };
     } finally {
       bot.setControlState?.('jump', false);
+      bot.setControlState?.('forward', false);
     }
   },
   cancel(ctx): void {
@@ -421,9 +959,10 @@ async function runBoundedReflexCombat(
             durationMs > 2000 &&
             liveTarget?.position &&
             bot.entity?.position &&
-            distance(bot.entity.position, liveTarget.position) > 14;
+            distance(bot.entity.position, liveTarget.position) > 18;
           if (!liveTarget || targetOutOfRange) {
-            const nextThreat = durationMs > 2000 ? nearestHostile(ctx.bot, 7) : null;
+            const nextThreat =
+              durationMs > 2000 ? nearestCombatThreat(ctx.bot, 10, 16) : null;
             if (nextThreat) {
               currentTarget = nextThreat;
               clearSince = null;
@@ -455,11 +994,15 @@ async function runBoundedReflexCombat(
           }
           usedNvn = true;
           await applyNvnCombatAction(bot, res.action, built, nvnState);
+          if (readWaterState(ctx.bot).inWater) {
+            bot.setControlState?.('jump', true);
+          }
           const stepMs = Math.min(100, Math.max(0, deadline - Date.now()));
           if (stepMs > 0) await sleepAbortable(stepMs, signal);
         }
       } finally {
         clearNvnCombatControls(bot, nvnState);
+        bot.setControlState?.('jump', false);
       }
       if (ok) return { usedNvn };
     }
@@ -482,8 +1025,11 @@ async function runBoundedReflexCombat(
     const pollStep = durationMs > 2000 ? 150 : remainingMs;
     while (Date.now() < deadline && !signal.aborted) {
       if (durationMs > 2000 && numberOr(bot.health, 20) <= 6) break;
+      if (readWaterState(ctx.bot).inWater) {
+        bot.setControlState?.('jump', true);
+      }
       if (!bot.entities?.[activeTarget.id]) {
-        const nextThreat = durationMs > 2000 ? nearestHostile(ctx.bot, 7) : null;
+        const nextThreat = durationMs > 2000 ? nearestCombatThreat(ctx.bot, 7, 14, { hostPlayer: ctx.hostPlayer }) : null;
         if (!nextThreat) break;
         activeTarget = nextThreat;
         if (pvp) {
@@ -497,6 +1043,7 @@ async function runBoundedReflexCombat(
     }
   } finally {
     stopPvp(ctx.bot);
+    bot.setControlState?.('jump', false);
   }
   return { usedNvn };
 }
@@ -571,8 +1118,10 @@ const selfDefenseSkill: SkillDefinition<{ targetId?: number; durationMs?: number
   preconditions: (): PreconditionResult => ({ ok: true, reasons: [] }),
   async run(ctx, params, signal): Promise<SkillRunResult> {
     const bot: any = ctx.bot;
-    // The action re-selects within 6 blocks; the trigger only required 4.
-    const target = nearestHostile(ctx.bot, 6) ?? (params?.targetId != null ? bot.entities?.[params.targetId] : null);
+    // Re-select within 16 blocks so ranged attackers (skeleton/phantom) stay locked.
+    const target =
+      (params?.targetId != null ? bot.entities?.[params.targetId] : null) ??
+      nearestCombatThreat(ctx.bot, 10, 16, { hostPlayer: ctx.hostPlayer });
     if (!target) return { ok: false, reason: 'no_hostile' };
     const durationMs = params?.durationMs ?? 1200;
     const { usedNvn } = await runBoundedReflexCombat(ctx, target, durationMs, signal);
@@ -723,6 +1272,15 @@ interface Candidate {
   bypassCooldown?: boolean;
 }
 
+const REFLEX_SKILL_PRIORITY = new Map<string, number>([
+  [REFLEX_SKILL_IDS.selfPreservation, REFLEX_PRIORITIES[SELF_PRESERVATION]],
+  [REFLEX_SKILL_IDS.guardHost, REFLEX_PRIORITIES[GUARD_HOST]],
+  [REFLEX_SKILL_IDS.unstuck, REFLEX_PRIORITIES[UNSTUCK]],
+  [REFLEX_SKILL_IDS.selfDefense, REFLEX_PRIORITIES[SELF_DEFENSE]],
+  [REFLEX_SKILL_IDS.cowardice, REFLEX_PRIORITIES[COWARDICE]],
+  [REFLEX_SKILL_IDS.regroup, REFLEX_PRIORITIES[REGROUP]],
+]);
+
 export class ReflexEngine {
   private readonly deps: ReflexDeps;
   private readonly now: () => number;
@@ -730,8 +1288,10 @@ export class ReflexEngine {
   private unsubscribeTaskEnd: (() => void) | null = null;
   private started = false;
   private active: ActiveReflex | null = null;
+  private pendingReflex: { taskId: string; name: ReflexName; priority: number } | null = null;
   private readonly cooldowns = new Map<ReflexName, number>();
   private readonly hurtMemory = new Map<number, { id: number; name: string; at: number }>();
+  private selfHurtMemory: { at: number; sourceId?: number } | null = null;
   private lastEvent: { name: string; at: number } | null = null;
   private lastEventAt = 0;
   private lastProgressAt = 0;
@@ -807,6 +1367,7 @@ export class ReflexEngine {
       this.unsubscribeTaskEnd = null;
     }
     this.active = null;
+    this.pendingReflex = null;
   }
 
   /**
@@ -816,6 +1377,17 @@ export class ReflexEngine {
   private handleTaskEnd(result: TaskResult): void {
     const active = this.active;
     if (active && active.taskId === result.taskId) this.active = null;
+    if (this.pendingReflex && this.pendingReflex.taskId === result.taskId) {
+      this.pendingReflex = null;
+    }
+    if (result.skillId === REFLEX_SKILL_IDS.selfPreservation) {
+      // Enforce post-completion breathing room so fleeing in water/low HP does
+      // not re-enter every 50ms immediately after a 1.5s cycle ends.
+      const now = this.now();
+      const prev = this.cooldowns.get(SELF_PRESERVATION) ?? 0;
+      this.cooldowns.set(SELF_PRESERVATION, Math.max(prev, now + REFLEX_COOLDOWNS_MS[SELF_PRESERVATION]));
+      return;
+    }
     if (result.skillId !== REFLEX_SKILL_IDS.regroup) return;
     if (result.status === 'success') {
       this.regroupBackoffIndex = 0;
@@ -831,7 +1403,19 @@ export class ReflexEngine {
     this.lastEvent = { name, at };
     if (name === 'entityHurt') {
       const parts = parseHurtPayload(payload);
-      if (parts.entity && parts.source) this.rememberHurt(parts.entity, parts.source, at);
+      if (parts.entity) {
+        if (parts.source) this.rememberHurt(parts.entity, parts.source, at);
+        const selfId = (this.bot as any).entity?.id;
+        if (selfId != null && parts.entity.id === selfId) {
+          const srcId = typeof parts.source?.id === 'number' && parts.source.id !== selfId ? parts.source.id : undefined;
+          this.selfHurtMemory = { at, ...(srcId != null ? { sourceId: srcId } : {}) };
+        }
+      }
+    } else if (name === 'death' || name === 'respawn') {
+      this.active = null;
+      this.pendingReflex = null;
+      this.selfHurtMemory = null;
+      if (name === 'death') this.cooldowns.set(SELF_PRESERVATION, at + 1500);
     } else if (name === 'physicsTick') {
       const now = at;
       if (now - this.lastTickAt >= 1000) this.lastTickAt = now;
@@ -844,7 +1428,17 @@ export class ReflexEngine {
     const eventAt = this.lastEventAt > 0 ? this.lastEventAt : now;
     const latencyMs = Math.max(0, now - eventAt);
 
-    if (this.active && now >= this.active.until) this.active = null;
+    if (this.active && now >= this.active.until) {
+      const current = this.safeCurrentTask();
+      const stillRunning = current?.taskId === this.active.taskId;
+      const stillQueued = this.pendingReflex?.taskId === this.active.taskId && this.safeQueueDepth() > 0;
+      if (!stillRunning && !stillQueued) {
+        this.active = null;
+      }
+    }
+    if (this.pendingReflex && this.safeQueueDepth() === 0 && this.safeCurrentTask()?.taskId !== this.pendingReflex.taskId) {
+      this.pendingReflex = null;
+    }
 
     // Ordered by internal priority with guardHost before unstuck (both 1).
     // At most one reflex may *start* per evaluation; candidates whose gates
@@ -883,6 +1477,16 @@ export class ReflexEngine {
       // Only a strictly smaller internal number may take over.
       if (active.name !== candidate.name && candidate.priority >= active.priority) return false;
     }
+    // Never pile equal/lower-priority reflexes into the scheduler queue behind
+    // a currently running or already-queued reflex task.
+    const current = this.safeCurrentTask();
+    if (current && current.origin === 'reflex') {
+      const currentPriority = REFLEX_SKILL_PRIORITY.get(current.skillId) ?? 0;
+      if (candidate.priority >= currentPriority) return false;
+    }
+    if (this.pendingReflex && this.safeQueueDepth() > 0 && candidate.priority >= this.pendingReflex.priority) {
+      return false;
+    }
     const cooldownUntil = this.cooldowns.get(candidate.name) ?? 0;
     if (now < cooldownUntil && !candidate.bypassCooldown) return false;
     if (!this.canInterruptCurrent(candidate)) {
@@ -895,24 +1499,30 @@ export class ReflexEngine {
   private triggerSelfPreservation(): Candidate | null {
     const bot: any = this.bot;
     const health = numberOr(bot.health, 20);
+    if (health <= 0) return null;
     const food = numberOr(bot.food, 20);
     const oxygen = numberOr(bot.oxygenLevel, 20);
-    // Oxygen only applies while submerged; mineflayer can report 0 (or nothing)
-    // on land, and treating that as "low oxygen" made selfPreservation loop
-    // forever with a surfacing action in mid-air.
-    const inWater = (bot.entity as any)?.isInWater === true || (bot as any).inWater === true;
+    const water = readWaterState(this.deps.bot);
     const burning = readBurningFlag(this.deps.bot);
     const lava = isInLava(this.deps.bot);
-    const threat = nearestHostile(this.deps.bot, 12);
+    // Only consider reachable/unobstructed hostiles as immediate threats for panic flee.
+    const rawThreat = nearestHostile(this.deps.bot, 12);
+    const threat =
+      rawThreat &&
+      hasLineOfSight(this.deps.bot, bot.entity?.position, rawThreat.position) &&
+      Math.abs((rawThreat.position?.y ?? 0) - (bot.entity?.position?.y ?? 0)) < 3.5
+        ? rawThreat
+        : null;
     const fed = hasFood(this.deps.bot);
+    // Mineflayer rejects bot.consume() with "Food is full" at food >= 19; never loop on eat when full.
+    const canEat = fed && food <= 18;
 
     let mode: string | null = null;
     if (lava) mode = 'lava';
-    else if (inWater && oxygen <= 6) mode = 'oxygen';
+    else if (water.headInWater || (water.inWater && oxygen <= 14)) mode = 'oxygen';
     else if (burning === true) mode = 'flee';
-    // Only genuinely hungry: food<20 fired at 19 and the eat skill refused with
-    // "Food is full", churning selfPreservation during follow work.
-    else if ((health <= 8 || food <= 16) && (fed || threat)) mode = fed ? 'eat' : 'flee';
+    else if (canEat && (health <= 8 || food <= 16)) mode = 'eat';
+    else if ((health <= 8 || food <= 10) && threat) mode = 'flee';
 
     // The hungry branch is attempted first and returns even if eating fails.
     if (!mode) return null;
@@ -976,6 +1586,13 @@ export class ReflexEngine {
       Boolean((this.bot as any).getControlState?.('forward')) ||
       Math.hypot(velocity?.x ?? 0, velocity?.z ?? 0) > 0.05;
 
+    if (!moving) {
+      // Reset progress baseline whenever stationary so starting a new walk
+      // never falsely trips unstuck 50ms later.
+      this.lastProgressPos = { x: position.x, y: position.y, z: position.z };
+      this.lastProgressAt = now;
+      return null;
+    }
     if (!this.lastProgressPos) {
       this.lastProgressPos = { x: position.x, y: position.y, z: position.z };
       this.lastProgressAt = now;
@@ -983,8 +1600,7 @@ export class ReflexEngine {
     }
     if (now - this.lastProgressAt < UNSTUCK_WINDOW_MS) return null;
     const progress = distance(this.lastProgressPos, position);
-    // Standing still is not stuck; require measured movement with no progress.
-    const stuck = moving && progress <= UNSTUCK_PROGRESS_BLOCKS;
+    const stuck = progress <= UNSTUCK_PROGRESS_BLOCKS;
     this.lastProgressPos = { x: position.x, y: position.y, z: position.z };
     this.lastProgressAt = now;
     if (!stuck) return null;
@@ -999,7 +1615,43 @@ export class ReflexEngine {
   }
 
   private triggerSelfDefense(): Candidate | null {
-    const target = nearestHostile(this.deps.bot, 4);
+    if (numberOr((this.bot as any).health, 20) <= 0) return null;
+    const now = this.now();
+    let target: any = null;
+    const recentHurt = this.selfHurtMemory && now - this.selfHurtMemory.at <= SELF_HURT_RETALIATE_MS
+      ? this.selfHurtMemory
+      : null;
+    // If the bot was recently hit (e.g., shot by a skeleton from 12-16 blocks away),
+    // immediately retaliate against the confirmed shooter if reachable.
+    if (recentHurt) {
+      if (recentHurt.sourceId != null) {
+        const src = (this.bot as any).entities?.[recentHurt.sourceId];
+        if (src && src.position && isHostileEntity(this.deps.bot, src)) {
+          const check = assessCombatEngagement(this.deps.bot, src, {
+            hostPlayer: this.deps.hostPlayer,
+            recentlyHurtBy: true,
+            meleeRadius: 12,
+            rangedRadius: 20,
+            nowMs: now,
+          });
+          if (check.engage) target = src;
+        }
+      }
+      if (!target) {
+        target = nearestCombatThreat(this.deps.bot, 12, SELF_DEFENSE_RANGED_RADIUS, {
+          hostPlayer: this.deps.hostPlayer,
+          recentlyHurtSourceId: recentHurt.sourceId,
+          recentlyHurtAny: true,
+          nowMs: now,
+        });
+      }
+    }
+    if (!target) {
+      target = nearestCombatThreat(this.deps.bot, SELF_DEFENSE_MELEE_RADIUS, SELF_DEFENSE_RANGED_RADIUS, {
+        hostPlayer: this.deps.hostPlayer,
+        nowMs: now,
+      });
+    }
     if (!target) return null;
     const durationMs = this.deps.combatDurationMs ?? REFLEX_DURATIONS_MS[SELF_DEFENSE];
     return {
@@ -1015,8 +1667,17 @@ export class ReflexEngine {
 
   private triggerCowardice(): Candidate | null {
     const health = numberOr((this.bot as any).health, 20);
-    if (health > 6) return null;
-    const threat = nearestHostile(this.deps.bot, 10);
+    if (health <= 0 || health > 6) return null;
+    const raw = nearestHostile(this.deps.bot, 10);
+    const selfPos = (this.bot as any).entity?.position;
+    const threat =
+      raw &&
+      selfPos &&
+      raw.position &&
+      Math.abs(raw.position.y - selfPos.y) < 3.5 &&
+      hasLineOfSight(this.deps.bot, selfPos, raw.position)
+        ? raw
+        : null;
     if (!threat) return null;
     return {
       name: COWARDICE,
@@ -1088,6 +1749,7 @@ export class ReflexEngine {
       until: now + candidate.durationMs,
       ...(candidate.targetId != null ? { targetId: candidate.targetId } : {}),
     };
+    this.pendingReflex = { taskId, name: candidate.name, priority: candidate.priority };
     this.cooldowns.set(candidate.name, now + REFLEX_COOLDOWNS_MS[candidate.name]);
     if (candidate.name === REGROUP) this.regroupBackoffIndex = 0;
     this.telemetry('reflex:start', {
@@ -1149,6 +1811,15 @@ export class ReflexEngine {
       return current ?? null;
     } catch {
       return null;
+    }
+  }
+
+  private safeQueueDepth(): number {
+    try {
+      const depth = this.deps.scheduler.state?.()?.queueDepth;
+      return typeof depth === 'number' && Number.isFinite(depth) ? depth : 0;
+    } catch {
+      return 0;
     }
   }
 

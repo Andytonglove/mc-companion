@@ -25,9 +25,11 @@ import {
 import { compileParams, intInRange, integerSchema, paramsSchema } from './params.js';
 import {
   applyRestrictedMovements,
+  applyTerrainEscapeMovements,
   pathfinderGoals,
   releaseNavigation,
   rememberOwnerToken,
+  tryPlaceStepDownBlock,
 } from './miningSupport.js';
 
 const FOLLOW_POLL_MS = 200;
@@ -166,6 +168,9 @@ export const followSkill: SkillDefinition<FollowParams> = {
     const startedAt = Date.now();
     let trackedHost: Entity = host;
     let goalPosition = pointOf(host.position);
+    let lastProgressAt = startedAt;
+    let lastProgressPos = pointOf(ctx.bot.entity.position);
+    let parkourEnabled = false;
     try {
       ctx.bot.pathfinder.setGoal(new goals.GoalFollow(trackedHost, distance));
     } catch (error) {
@@ -180,7 +185,8 @@ export const followSkill: SkillDefinition<FollowParams> = {
     try {
       for (;;) {
         ensureNotAborted(signal);
-        const remaining = durationMs - (Date.now() - startedAt);
+        const now = Date.now();
+        const remaining = durationMs - (now - startedAt);
         if (remaining <= 0) break;
         await sleepAbortable(Math.min(remaining, FOLLOW_POLL_MS), signal);
         ensureNotAborted(signal);
@@ -195,6 +201,40 @@ export const followSkill: SkillDefinition<FollowParams> = {
             metrics: { durationMs: Date.now() - startedAt, distance },
             data: { kind: 'follow_interrupted', distance, durationMs },
           };
+        }
+        const botNowPos = pointOf(ctx.bot.entity.position);
+        const movedSinceProgress = distance3(botNowPos, lastProgressPos);
+        const distToHost = horizontalDistance(botNowPos, live.position);
+        if (movedSinceProgress >= 0.4 || distToHost <= distance + 1.5) {
+          lastProgressAt = Date.now();
+          lastProgressPos = botNowPos;
+        } else if (Date.now() - lastProgressAt >= 4000) {
+          // Bot is far from host and has not moved for 4s (e.g. stranded on a high
+          // ledge/pillar or pit):
+          // 1st pass: switch to terrain-escape movements (parkour + cheap scaffolding
+          // blocks, maxDropDown=3 so 0 fall damage) to bridge/climb out cleanly.
+          // 2nd+ pass when >=4 blocks above host: place a safe step-down block on
+          // the cliff face so the bot can climb down without fall damage.
+          lastProgressAt = Date.now();
+          lastProgressPos = botNowPos;
+          if (!parkourEnabled) {
+            const escapeMov = applyTerrainEscapeMovements(ctx.bot);
+            if (!escapeMov) {
+              movements.allowParkour = true;
+              try {
+                ctx.bot.pathfinder.setMovements?.(movements);
+              } catch {
+                // ignore
+              }
+            }
+            parkourEnabled = true;
+          } else if (botNowPos.y - live.position.y >= 4) {
+            await tryPlaceStepDownBlock(ctx, ctx.bot, live.position);
+          }
+          trackedHost = live;
+          goalPosition = pointOf(live.position);
+          ctx.bot.pathfinder.setGoal(new goals.GoalFollow(trackedHost, distance));
+          continue;
         }
         if (live !== trackedHost || distance3(pointOf(live.position), goalPosition) > FOLLOW_GOAL_TOLERANCE) {
           trackedHost = live;
@@ -291,16 +331,50 @@ export const goToHostSkill: SkillDefinition<GoToHostParams> = {
     if (!goals) {
       return { ok: false, reason: 'pathfinder_unavailable', effectState: 'known', retrySafe: true };
     }
+    const movements = applyRestrictedMovements(ctx.bot);
     rememberOwnerToken(ctx, 'go_to_host');
-    const target = pointOf(host.position);
-    try {
+    const gotoTarget = async (pos: { x: number; y: number; z: number }): Promise<void> => {
+      try {
+        ctx.bot.pathfinder.setGoal?.(null);
+      } catch {
+        // ignore stale goal clear errors
+      }
       await tracked(
         ctx,
         'pathfinder.goto',
-        ctx.bot.pathfinder.goto(new goals.GoalNear(target.x, target.y, target.z, range)),
+        ctx.bot.pathfinder.goto(new goals.GoalNear(pos.x, pos.y, pos.z, range)),
       );
+    };
+    const target = pointOf(host.position);
+    let prevDistance = horizontalDistance(ctx.bot.entity.position, target);
+    try {
+      const startedAt = Date.now();
+      try {
+        await gotoTarget(target);
+      } catch (firstErr) {
+        const msg = messageOf(firstErr);
+        // Right after a preemption/fault clear, mineflayer-pathfinder can immediately
+        // reject the first goto with "Path was stopped" within <250ms. Settle briefly
+        // and retry once if this task was not aborted.
+        if (!signal.aborted && !isAbortError(firstErr) && /path was stopped|pathstopped/i.test(msg) && Date.now() - startedAt < 400) {
+          await sleepAbortable(120, signal);
+          const refreshed = hostEntity(ctx.bot, ctx.hostPlayer);
+          if (!refreshed) {
+            return {
+              ok: false,
+              reason: `host_lost: ${ctx.hostPlayer} is no longer present`,
+              effectState: 'known',
+              retrySafe: true,
+              data: { kind: 'not_arrived', range },
+            };
+          }
+          await gotoTarget(pointOf(refreshed.position));
+        } else {
+          throw firstErr;
+        }
+      }
       ensureNotAborted(signal);
-      const live = hostEntity(ctx.bot, ctx.hostPlayer);
+      let live = hostEntity(ctx.bot, ctx.hostPlayer);
       if (!live) {
         return {
           ok: false,
@@ -310,7 +384,56 @@ export const goToHostSkill: SkillDefinition<GoToHostParams> = {
           data: { kind: 'not_arrived', range },
         };
       }
-      const distance = horizontalDistance(ctx.bot.entity.position, live.position);
+      let distance = horizontalDistance(ctx.bot.entity.position, live.position);
+      // If the initial restricted goto resolved without making meaningful progress
+      // (e.g. gap, pit, or stranded on a high ledge >=4 blocks above host), retry
+      // with safe terrain-escape movements (0-damage maxDropDown=3 + cheap
+      // scaffolding blocks) and step-down block placement when high above host.
+      if (distance > range + ARRIVAL_TOLERANCE && prevDistance - distance < 1.0 && movements && !signal.aborted) {
+        const escapeMov = applyTerrainEscapeMovements(ctx.bot);
+        if (!escapeMov) {
+          movements.allowParkour = true;
+          try {
+            ctx.bot.pathfinder.setMovements?.(movements);
+          } catch {
+            // ignore
+          }
+        }
+        if (ctx.bot.entity.position.y - live.position.y >= 4) {
+          await tryPlaceStepDownBlock(ctx, ctx.bot, live.position);
+        }
+        try {
+          await gotoTarget(pointOf(live.position));
+          ensureNotAborted(signal);
+          const refreshed = hostEntity(ctx.bot, ctx.hostPlayer);
+          if (refreshed) {
+            live = refreshed;
+            distance = horizontalDistance(ctx.bot.entity.position, live.position);
+          }
+        } catch (retryErr) {
+          if (isAbortError(retryErr) || signal.aborted) throw retryErr;
+        }
+      }
+      // Continue up to 6 hops when the host keeps walking nearby (<=16m)
+      // or we are making real long-distance progress (>=8 blocks closer per leg).
+      for (let hop = 0; hop < 6 && distance > range + ARRIVAL_TOLERANCE && !signal.aborted; hop += 1) {
+        const madeLongProgress = prevDistance - distance >= 8;
+        if (distance > 16 && !madeLongProgress) break;
+        prevDistance = distance;
+        await gotoTarget(pointOf(live.position));
+        ensureNotAborted(signal);
+        live = hostEntity(ctx.bot, ctx.hostPlayer);
+        if (!live) {
+          return {
+            ok: false,
+            reason: `host_lost: ${ctx.hostPlayer} is no longer present`,
+            effectState: 'known',
+            retrySafe: true,
+            data: { kind: 'not_arrived', range },
+          };
+        }
+        distance = horizontalDistance(ctx.bot.entity.position, live.position);
+      }
       if (distance > range + ARRIVAL_TOLERANCE) {
         return {
           ok: false,
