@@ -33,6 +33,7 @@ import {
 import type { RlHealth, RlResetResponse, RlStepResponse } from './controller.js';
 import { RL_TRAINING_RCON, RL_TRAINING_SERVER, RlEpisodeController, RlRequestError } from './controller.js';
 import { defaultRconPort } from './rcon.js';
+import { DEFAULT_MC_VERSION } from '../skills/params.js';
 
 /** Repository root: dist/src/rl -> dist/src -> dist -> executor -> repo. */
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -367,7 +368,7 @@ export async function main(options: RlMainOptions = {}): Promise<void> {
   }
   const serverHost = env.MC_RL_SERVER_HOST?.trim() || RL_TRAINING_SERVER.host;
   const serverPort = Number(env.MC_RL_SERVER_PORT ?? RL_TRAINING_SERVER.port);
-  const version = env.MC_RL_VERSION?.trim() || '1.21.6';
+  const version = env.MC_RL_VERSION?.trim() || env.MC_VERSION?.trim() || DEFAULT_MC_VERSION;
   const username = env.MC_RL_USERNAME?.trim() || 'RLFighter';
   const rconSettings = resolveRconSettings(env);
   if (!rconSettings.password) {

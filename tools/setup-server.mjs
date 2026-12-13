@@ -36,9 +36,17 @@ import {
   resolveServerDir,
 } from './start-server.mjs';
 
-export const JAR_URL = 'https://piston-data.mojang.com/v1/objects/6e64dcabba3c01a7271b4fa6bd898483b794c59b/server.jar';
-export const JAR_SHA1 = '6e64dcabba3c01a7271b4fa6bd898483b794c59b';
-export const JAR_SIZE = 57554576;
+import {
+  DEFAULT_MC_VERSION,
+  PINNED_SERVER_RELEASES,
+  RECOMMENDED_MC_VERSIONS,
+  resolveServerRelease,
+} from './mc-versions.mjs';
+
+const DEFAULT_RELEASE = PINNED_SERVER_RELEASES[DEFAULT_MC_VERSION];
+export const JAR_URL = DEFAULT_RELEASE.url;
+export const JAR_SHA1 = DEFAULT_RELEASE.sha1;
+export const JAR_SIZE = DEFAULT_RELEASE.size;
 export const MANAGED_BY = 'tools/setup-server.mjs';
 export const MARKER_KIND = 'minecraft-server';
 export const MARKER_NAME = '.marker';
@@ -157,11 +165,12 @@ export function readMarker(serverDir) {
   }
 }
 
-export function writeMarker(serverDir, { createdAt } = {}) {
+export function writeMarker(serverDir, { createdAt, release = DEFAULT_RELEASE } = {}) {
   const marker = {
     managedBy: MANAGED_BY,
     kind: MARKER_KIND,
     version: 1,
+    mcVersion: release.version,
     createdAt: createdAt ?? new Date().toISOString(),
     server: {
       host: '127.0.0.1',
@@ -170,7 +179,7 @@ export function writeMarker(serverDir, { createdAt } = {}) {
       levelName: 'world-p0-baseline',
       levelSeed: 'mc-companion-p0-1',
     },
-    jar: { sha1: JAR_SHA1, size: JAR_SIZE },
+    jar: { sha1: release.sha1, size: release.size, javaMajor: release.javaMajor },
   };
   fs.writeFileSync(path.join(serverDir, MARKER_NAME), `${JSON.stringify(marker, null, 2)}\n`, { mode: 0o644 });
   return marker;
@@ -190,7 +199,7 @@ export function sha1File(filePath) {
   });
 }
 
-export async function verifyJar(filePath) {
+export async function verifyJar(filePath, { expectedSha1 = JAR_SHA1, expectedSize = JAR_SIZE } = {}) {
   try {
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) return { exists: false, ok: false };
@@ -199,9 +208,9 @@ export async function verifyJar(filePath) {
       exists: true,
       size: stat.size,
       sha1,
-      matchesSize: stat.size === JAR_SIZE,
-      matchesSha1: sha1 === JAR_SHA1,
-      ok: stat.size === JAR_SIZE && sha1 === JAR_SHA1,
+      matchesSize: stat.size === expectedSize,
+      matchesSha1: sha1 === expectedSha1,
+      ok: stat.size === expectedSize && sha1 === expectedSha1,
     };
   } catch (error) {
     if (error.code === 'ENOENT') return { exists: false, ok: false };
@@ -305,15 +314,25 @@ export function downloadFile(urlString, destinationPath, {
 // --check
 // ---------------------------------------------------------------------------
 
-export async function checkServer({ serverDir = resolveServerDir(), templateText, javaFinder = findJava } = {}) {
-  const lines = ['setup-server check'];
+export async function checkServer({
+  serverDir = resolveServerDir(),
+  templateText,
+  mcVersion,
+  release: explicitRelease,
+  javaFinder = findJava,
+} = {}) {
+  const marker = fs.existsSync(serverDir) ? readMarker(serverDir) : null;
+  const targetVersion =
+    mcVersion ?? explicitRelease?.version ?? marker?.mcVersion ?? process.env.MC_VERSION?.trim() ?? DEFAULT_MC_VERSION;
+  const release = explicitRelease ?? (await resolveServerRelease(targetVersion));
+
+  const lines = [`setup-server check (Minecraft ${release.version})`];
   const problems = [];
   lines.push(`  node: v${process.versions.node} (>=22 required: ok)`);
   lines.push(`  server dir: ${fs.existsSync(serverDir) ? serverDir : `${serverDir} (missing)`}`);
 
-  const marker = fs.existsSync(serverDir) ? readMarker(serverDir) : null;
   if (marker && marker.managedBy === MANAGED_BY && marker.kind === MARKER_KIND) {
-    lines.push('  marker: ok (managed by tools/setup-server.mjs)');
+    lines.push(`  marker: ok (managed by tools/setup-server.mjs, mc=${marker.mcVersion ?? DEFAULT_MC_VERSION})`);
   } else if (marker) {
     lines.push(`  marker: FOREIGN (managedBy=${marker.managedBy ?? 'unknown'}, kind=${marker.kind ?? 'unknown'})`);
     problems.push('marker');
@@ -323,14 +342,14 @@ export async function checkServer({ serverDir = resolveServerDir(), templateText
   }
 
   const jarPath = path.join(serverDir, 'server.jar');
-  const jar = await verifyJar(jarPath);
+  const jar = await verifyJar(jarPath, { expectedSha1: release.sha1, expectedSize: release.size });
   if (jar.ok) {
     lines.push(`  jar: ok sha1=${jar.sha1} size=${jar.size}`);
   } else if (jar.exists) {
-    lines.push(`  jar: MISMATCH sha1=${jar.sha1} size=${jar.size} (expected sha1=${JAR_SHA1} size=${JAR_SIZE})`);
+    lines.push(`  jar: MISMATCH sha1=${jar.sha1} size=${jar.size} (expected sha1=${release.sha1} size=${release.size})`);
     problems.push('jar');
   } else {
-    lines.push(`  jar: missing (expected sha1=${JAR_SHA1} size=${JAR_SIZE})`);
+    lines.push(`  jar: missing (expected sha1=${release.sha1} size=${release.size})`);
     problems.push('jar');
   }
 
@@ -367,8 +386,8 @@ export async function checkServer({ serverDir = resolveServerDir(), templateText
   }
 
   try {
-    const java = javaFinder();
-    lines.push(`  java: ok ${java.path} (Java ${java.version}, ${java.source})`);
+    const java = javaFinder({ minMajor: release.javaMajor, mcVersion: release.version });
+    lines.push(`  java: ok ${java.path} (Java ${java.version}, ${java.source}; >=${release.javaMajor} required)`);
   } catch (error) {
     lines.push(`  java: FAIL ${String(error.message).split('\n')[0]}`);
     problems.push('java');
@@ -397,8 +416,13 @@ export async function setupServer({
   acceptEula = false,
   force = false,
   templateText,
+  mcVersion,
+  release: explicitRelease,
 } = {}) {
   validateTemplate(templateText);
+  const targetVersion =
+    mcVersion ?? explicitRelease?.version ?? process.env.MC_VERSION?.trim() ?? DEFAULT_MC_VERSION;
+  const release = explicitRelease ?? (await resolveServerRelease(targetVersion));
 
   if (fs.existsSync(serverDir)) {
     const marker = readMarker(serverDir);
@@ -457,7 +481,7 @@ export async function setupServer({
   // download/copy can be retried instead of leaving a non-empty unmanaged dir.
   const previousMarker = fs.existsSync(serverDir) ? readMarker(serverDir) : null;
   fs.mkdirSync(serverDir, { recursive: true });
-  writeMarker(serverDir, { createdAt: previousMarker?.createdAt });
+  writeMarker(serverDir, { createdAt: previousMarker?.createdAt, release });
 
   const eulaPath = path.join(serverDir, 'eula.txt');
   if (!isEulaAccepted(serverDir)) {
@@ -469,17 +493,20 @@ export async function setupServer({
 
   const jarPath = path.join(serverDir, 'server.jar');
 
-  let jar = await verifyJar(jarPath);
+  let jar = await verifyJar(jarPath, { expectedSha1: release.sha1, expectedSize: release.size });
   if (jar.ok) {
-    log(`setup-server: existing server.jar verified (sha1 ${jar.sha1}, ${jar.size} bytes); download skipped`);
+    log(`setup-server: existing server.jar verified for Minecraft ${release.version} (sha1 ${jar.sha1}, ${jar.size} bytes); download skipped`);
   } else {
     if (jar.exists) {
-      log(`setup-server: existing server.jar does not match the official jar (sha1 ${jar.sha1}, ${jar.size} bytes); downloading a replacement`);
+      log(`setup-server: existing server.jar does not match official Minecraft ${release.version} jar (sha1 ${jar.sha1}, ${jar.size} bytes); downloading a replacement`);
     }
-    log(`setup-server: downloading ${JAR_URL}`);
+    log(`setup-server: downloading Minecraft ${release.version} from ${release.url}`);
     const temporaryPath = `${jarPath}.download`;
     try {
-      await downloadFile(JAR_URL, temporaryPath);
+      await downloadFile(release.url, temporaryPath, {
+        expectedSha1: release.sha1,
+        expectedSize: release.size,
+      });
       fs.renameSync(temporaryPath, jarPath);
     } catch (error) {
       try {
@@ -489,7 +516,7 @@ export async function setupServer({
       }
       throw error;
     }
-    jar = await verifyJar(jarPath);
+    jar = await verifyJar(jarPath, { expectedSha1: release.sha1, expectedSize: release.size });
     if (!jar.ok) {
       try {
         fs.unlinkSync(jarPath);
@@ -515,9 +542,9 @@ export async function setupServer({
   }
 
   console.log([
-    'setup-server: .server ready',
+    `setup-server: ${path.basename(serverDir)} ready (Minecraft ${release.version}, Java ${release.javaMajor}+)`,
     `  server dir: ${serverDir}`,
-    `  jar: ${jarPath} (sha1 ${JAR_SHA1}, ${JAR_SIZE} bytes)`,
+    `  jar: ${jarPath} (sha1 ${release.sha1}, ${release.size} bytes)`,
     `  eula: ${path.join(serverDir, 'eula.txt')}`,
     `  properties: ${propertiesPath}`,
     '  RCON password: stored in server.properties (value never printed)',
@@ -532,27 +559,40 @@ export async function setupServer({
 
 function usage() {
   return [
-    'Usage: node tools/setup-server.mjs [--check] [--accept-eula] [--force]',
+    'Usage: node tools/setup-server.mjs [--version <mc-version>] [--check] [--accept-eula] [--force]',
     '',
+    `  --version <v>  target Minecraft version (default: MC_VERSION or ${DEFAULT_MC_VERSION};`,
+    `                 recommended: ${RECOMMENDED_MC_VERSIONS.join(', ')})`,
     '  --check        verify jar/hash, eula, template drift, java; never mutates',
     '  --accept-eula  acknowledge the Minecraft EULA (https://aka.ms/MinecraftEULA)',
     '  --force        re-render server.properties from the template on drift',
     '                 (preserves the existing RCON password; never used normally)',
     '',
-    'Environment: MC_SERVER_DIR overrides .server (temp dirs/tests).',
-    'The RCON password is generated once, written only to .server/server.properties,',
+    'Environment: MC_SERVER_DIR overrides .server (e.g. .server-1.21.11 or .server-26.1);',
+    '             MC_VERSION selects the target Minecraft version when --version is omitted.',
+    'The RCON password is generated once, written only to server.properties,',
     'and never printed. The server remains loopback-only.',
   ].join('\n');
 }
 
 function parseArgs(argv) {
-  const options = { check: false, acceptEula: false, force: false, help: false };
-  for (const arg of argv) {
+  const options = { check: false, acceptEula: false, force: false, help: false, version: undefined };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
     if (arg === '--check') options.check = true;
     else if (arg === '--accept-eula') options.acceptEula = true;
     else if (arg === '--force') options.force = true;
     else if (arg === '--help' || arg === '-h') options.help = true;
-    else throw new Error(`unknown option ${arg} (see --help)`);
+    else if (arg === '--version') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) throw new Error('--version requires a Minecraft version (e.g. 1.21.11 or 26.1)');
+      options.version = next.trim();
+      i += 1;
+    } else if (arg.startsWith('--version=')) {
+      const val = arg.slice('--version='.length).trim();
+      if (!val) throw new Error('--version requires a non-empty Minecraft version');
+      options.version = val;
+    } else throw new Error(`unknown option ${arg} (see --help)`);
   }
   return options;
 }
@@ -571,13 +611,14 @@ export async function setupServerMain(argv = process.argv.slice(2)) {
   validateTemplate(templateText);
 
   if (options.check) {
-    return checkServer({ serverDir: resolveServerDir(), templateText });
+    return checkServer({ serverDir: resolveServerDir(), templateText, mcVersion: options.version });
   }
   return setupServer({
     serverDir: resolveServerDir(),
     acceptEula: options.acceptEula,
     force: options.force,
     templateText,
+    mcVersion: options.version,
   });
 }
 

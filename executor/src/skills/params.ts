@@ -13,8 +13,65 @@ import { Ajv2020 } from 'ajv/dist/2020.js';
 import type { ErrorObject, ValidateFunction } from 'ajv';
 import minecraftData from 'minecraft-data';
 
-export const MC_VERSION = '1.21.6';
-export const registry: any = minecraftData(MC_VERSION);
+export const DEFAULT_MC_VERSION = '1.21.6';
+export const SUPPORTED_MC_VERSIONS = ['1.21.6', '1.21.8', '1.21.9', '1.21.11', '26.1'] as const;
+
+export function resolveConfiguredMcVersion(raw?: string): string {
+  const candidate = typeof raw === 'string' ? raw.trim() : '';
+  if (!candidate) return DEFAULT_MC_VERSION;
+  const loaded = minecraftData(candidate);
+  if (!loaded) {
+    throw new Error(
+      `unsupported MC_VERSION ${JSON.stringify(candidate)} (examples: ${SUPPORTED_MC_VERSIONS.join(', ')})`,
+    );
+  }
+  return candidate;
+}
+
+let activeVersion: string = (() => {
+  const candidate = (process.env.MC_VERSION ?? '').trim();
+  if (candidate && minecraftData(candidate)) return candidate;
+  return DEFAULT_MC_VERSION;
+})();
+
+let activeRegistry: any = minecraftData(activeVersion) ?? minecraftData(DEFAULT_MC_VERSION);
+
+export let MC_VERSION: string = activeVersion;
+
+export function getActiveMcVersion(): string {
+  return activeVersion;
+}
+
+export function getActiveRegistry(): any {
+  return activeRegistry;
+}
+
+/**
+ * Live proxy over the currently active `minecraft-data` registry so callers
+ * importing `{ registry }` automatically reflect runtime version switches
+ * (via `MC_VERSION` or server-negotiated `bot.version` on spawn).
+ */
+export const registry: any = new Proxy(
+  {},
+  {
+    get(_target, prop) {
+      return activeRegistry?.[prop as any];
+    },
+    set(_target, prop, value) {
+      if (activeRegistry) activeRegistry[prop as any] = value;
+      return true;
+    },
+    has(_target, prop) {
+      return activeRegistry != null && prop in activeRegistry;
+    },
+    ownKeys() {
+      return activeRegistry ? Reflect.ownKeys(activeRegistry) : [];
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+      return activeRegistry ? Reflect.getOwnPropertyDescriptor(activeRegistry, prop) : undefined;
+    },
+  },
+);
 
 export const ITEM_SELECTOR = /^[a-z0-9_]{1,128}$/;
 
@@ -26,20 +83,20 @@ export function stripNamespace(name: string): string {
   return name.startsWith('minecraft:') ? name.slice('minecraft:'.length) : name;
 }
 
-/** Returns the bare block name when it exists in the 1.21.6 registry, else null. */
+/** Returns the bare block name when it exists in the active MC registry, else null. */
 export function canonicalBlockName(name: unknown): string | null {
   if (typeof name !== 'string') return null;
   const bare = stripNamespace(name.trim());
   if (!ITEM_SELECTOR.test(bare)) return null;
-  return registry.blocksByName[bare] ? bare : null;
+  return activeRegistry.blocksByName[bare] ? bare : null;
 }
 
-/** Returns the bare item name when it exists in the 1.21.6 registry, else null. */
+/** Returns the bare item name when it exists in the active MC registry, else null. */
 export function canonicalItemName(name: unknown): string | null {
   if (typeof name !== 'string') return null;
   const bare = stripNamespace(name.trim());
   if (!ITEM_SELECTOR.test(bare)) return null;
-  return registry.itemsByName[bare] ? bare : null;
+  return activeRegistry.itemsByName[bare] ? bare : null;
 }
 
 /** Wood types used by the finite recipe whitelist (spec 7.4). */
@@ -60,36 +117,68 @@ export const WOOD_TYPES = [
 
 export type WoodType = (typeof WOOD_TYPES)[number];
 
-const LOG_ITEMS: string[] = WOOD_TYPES.flatMap((w) => [`${w}_log`, `${w}_wood`]).filter(
-  (n) => registry.itemsByName[n] != null,
-);
-const PLANK_ITEMS: string[] = WOOD_TYPES.map((w) => `${w}_planks`).filter((n) => registry.itemsByName[n] != null);
-const MATERIALS = ['wooden', 'stone', 'iron', 'diamond'] as const;
-const ARMOR_MATERIALS = ['leather', 'golden', 'chainmail', 'iron', 'diamond', 'netherite'] as const;
+const MATERIALS = ['wooden', 'stone', 'copper', 'iron', 'diamond'] as const;
+const ARMOR_MATERIALS = ['leather', 'copper', 'golden', 'chainmail', 'iron', 'diamond', 'netherite'] as const;
 
-const toolGroup = (suffix: string): string[] =>
-  MATERIALS.map((m) => `${m}_${suffix}`).filter((n) => registry.itemsByName[n] != null);
+function buildItemGroups(reg: any): Record<string, string[]> {
+  const itemsByName = reg?.itemsByName ?? {};
+  const toolGroup = (suffix: string): string[] =>
+    MATERIALS.map((m) => `${m}_${suffix}`).filter((n) => itemsByName[n] != null);
+  const logItems = WOOD_TYPES.flatMap((w) => [`${w}_log`, `${w}_wood`]).filter((n) => itemsByName[n] != null);
+  const plankItems = WOOD_TYPES.map((w) => `${w}_planks`).filter((n) => itemsByName[n] != null);
+  return {
+    wood: logItems,
+    logs: logItems,
+    planks: plankItems,
+    swords: toolGroup('sword'),
+    pickaxes: toolGroup('pickaxe'),
+    axes: toolGroup('axe'),
+    shovels: toolGroup('shovel'),
+    hoes: toolGroup('hoe'),
+    armor: ARMOR_MATERIALS.flatMap((m) =>
+      ['helmet', 'chestplate', 'leggings', 'boots'].map((p) => `${m}_${p}`),
+    ).filter((n) => itemsByName[n] != null),
+    food: Object.keys(reg?.foodsByName ?? {}),
+  };
+}
 
 /**
  * Finite groups accepted by item selectors. `wood` and `logs` alias the log
  * group; planks are a separate group and never match a log request.
  */
-export const ITEM_GROUPS: Record<string, string[]> = {
-  wood: LOG_ITEMS,
-  logs: LOG_ITEMS,
-  planks: PLANK_ITEMS,
-  swords: toolGroup('sword'),
-  pickaxes: toolGroup('pickaxe'),
-  axes: toolGroup('axe'),
-  shovels: toolGroup('shovel'),
-  hoes: toolGroup('hoe'),
-  armor: ARMOR_MATERIALS.flatMap((m) =>
-    ['helmet', 'chestplate', 'leggings', 'boots'].map((p) => `${m}_${p}`),
-  ).filter((n) => registry.itemsByName[n] != null),
-  food: Object.keys(registry.foodsByName ?? {}),
-};
+export const ITEM_GROUPS: Record<string, string[]> = buildItemGroups(activeRegistry);
 
-export const GROUP_NAMES = Object.keys(ITEM_GROUPS);
+export const GROUP_NAMES: string[] = Object.keys(ITEM_GROUPS);
+
+/**
+ * Switches the active Minecraft version & registry (e.g. after Mineflayer
+ * negotiates `bot.version` on spawn) and refreshes `ITEM_GROUPS` in place.
+ */
+export function setActiveMcVersion(
+  version: string,
+  liveRegistry?: any,
+): { version: string; registry: any } {
+  const trimmed = typeof version === 'string' ? version.trim() : '';
+  const loaded = liveRegistry ?? (trimmed ? minecraftData(trimmed) : null);
+  if (!loaded) {
+    throw new Error(
+      `unsupported Minecraft version ${JSON.stringify(version)} (examples: ${SUPPORTED_MC_VERSIONS.join(', ')})`,
+    );
+  }
+  activeVersion = trimmed || DEFAULT_MC_VERSION;
+  MC_VERSION = activeVersion;
+  activeRegistry = loaded;
+  const refreshed = buildItemGroups(activeRegistry);
+  for (const key of Object.keys(ITEM_GROUPS)) {
+    if (!(key in refreshed)) delete ITEM_GROUPS[key];
+  }
+  for (const [key, list] of Object.entries(refreshed)) {
+    ITEM_GROUPS[key] = list;
+  }
+  GROUP_NAMES.length = 0;
+  GROUP_NAMES.push(...Object.keys(ITEM_GROUPS));
+  return { version: activeVersion, registry: activeRegistry };
+}
 
 /**
  * Expands a selector to concrete item names. Unknown names and unknown groups

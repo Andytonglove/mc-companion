@@ -312,3 +312,35 @@ test('canHandleByExactFastRule only short-circuits exact rules; fuzzy/craft/ques
   assert.equal(router.handle('Owner', '做石剑还缺什么材料').kind, 'query');
   assert.equal(router.handle('Owner', '做铁镐需要什么').kind, 'query');
 });
+
+test('fast-path host command ("过来") immediately cancels an active prior P1 plan without touching P0 reflex', () => {
+  const { router, scheduler } = setup();
+  // 1. Prior P1 plan task running -> "过来" cancels it by planId
+  (scheduler as any).running = {
+    startedAt: 1,
+    submission: {
+      taskId: 'plan-old-s0',
+      skillId: 'collect_blocks',
+      priority: 1,
+      origin: 'plan',
+      planId: 'plan-old',
+    },
+  };
+  const r1 = router.handle('Owner', '过来');
+  assert.equal(r1.rule, 'go_to_host');
+  assert.equal(scheduler.cancels.length, 1);
+  assert.equal(scheduler.cancels[0]?.planId, 'plan-old');
+
+  // 2. Active P0 reflex task -> "过来" must NOT cancel P0 reflex
+  (scheduler as any).running = {
+    startedAt: 2,
+    submission: {
+      taskId: 'reflex-1',
+      skillId: 'reflex_self_defense',
+      priority: 0,
+      origin: 'reflex',
+    },
+  };
+  router.handle('Owner', '过来');
+  assert.equal(scheduler.cancels.length, 1, 'P0 reflex must not be cancelled by fast-path command');
+});

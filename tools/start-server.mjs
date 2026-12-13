@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { DEFAULT_MC_VERSION, requiredJavaMajorForVersion } from './mc-versions.mjs';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const REQUIRED_JAVA_MAJOR = 21;
@@ -76,7 +77,12 @@ function javaHomeFromTool(spec) {
 }
 
 /** Ordered Java executable candidates for the current platform. */
-export function candidateJavaPaths({ platform = process.platform, env = process.env, repoRoot = REPO_ROOT } = {}) {
+export function candidateJavaPaths({
+  platform = process.platform,
+  env = process.env,
+  repoRoot = REPO_ROOT,
+  minMajor = REQUIRED_JAVA_MAJOR,
+} = {}) {
   const candidates = [];
   const push = (candidatePath, source) => {
     if (typeof candidatePath === 'string' && candidatePath.length > 0) {
@@ -84,17 +90,29 @@ export function candidateJavaPaths({ platform = process.platform, env = process.
     }
   };
 
-  // Project-pinned local toolchain (ignored by git): .tools/jdk21, either as a
-  // macOS JDK bundle or a plain POSIX JDK layout.
-  push(path.join(repoRoot, '.tools', 'jdk21', 'Contents', 'Home', 'bin', 'java'), 'project .tools/jdk21');
-  push(path.join(repoRoot, '.tools', 'jdk21', 'bin', 'java'), 'project .tools/jdk21');
+  // Project-pinned local toolchains (ignored by git): .tools/jdk25, .tools/jdk21.
+  const localJdks = minMajor >= 25 ? ['jdk25', 'jdk21'] : ['jdk21', 'jdk25'];
+  for (const jdkDir of localJdks) {
+    push(path.join(repoRoot, '.tools', jdkDir, 'Contents', 'Home', 'bin', 'java'), `project .tools/${jdkDir}`);
+    push(path.join(repoRoot, '.tools', jdkDir, 'bin', 'java'), `project .tools/${jdkDir}`);
+  }
 
   if (platform === 'darwin') {
-    push('/opt/homebrew/opt/openjdk@21/bin/java', 'homebrew openjdk@21');
-    push('/usr/local/opt/openjdk@21/bin/java', 'homebrew openjdk@21 (intel)');
-    push('/opt/homebrew/opt/openjdk/bin/java', 'homebrew openjdk');
-    push('/usr/local/opt/openjdk/bin/java', 'homebrew openjdk (intel)');
-    for (const spec of ['21', '21+', '22+', '23+']) {
+    if (minMajor >= 25) {
+      push('/opt/homebrew/opt/openjdk@25/bin/java', 'homebrew openjdk@25');
+      push('/usr/local/opt/openjdk@25/bin/java', 'homebrew openjdk@25 (intel)');
+      push('/opt/homebrew/opt/openjdk/bin/java', 'homebrew openjdk');
+      push('/usr/local/opt/openjdk/bin/java', 'homebrew openjdk (intel)');
+    } else {
+      push('/opt/homebrew/opt/openjdk@21/bin/java', 'homebrew openjdk@21');
+      push('/usr/local/opt/openjdk@21/bin/java', 'homebrew openjdk@21 (intel)');
+      push('/opt/homebrew/opt/openjdk/bin/java', 'homebrew openjdk');
+      push('/usr/local/opt/openjdk/bin/java', 'homebrew openjdk (intel)');
+      push('/opt/homebrew/opt/openjdk@25/bin/java', 'homebrew openjdk@25');
+      push('/usr/local/opt/openjdk@25/bin/java', 'homebrew openjdk@25 (intel)');
+    }
+    const specs = minMajor >= 25 ? ['25', '25+', '26+'] : ['21', '21+', '22+', '23+', '25+'];
+    for (const spec of specs) {
       const home = javaHomeFromTool(spec);
       if (home) push(path.join(home, 'bin', 'java'), `/usr/libexec/java_home -v ${spec}`);
     }
@@ -172,6 +190,7 @@ export function findJava({
   env = process.env,
   platform = process.platform,
   minMajor = REQUIRED_JAVA_MAJOR,
+  mcVersion = env.MC_VERSION?.trim() || DEFAULT_MC_VERSION,
   repoRoot = REPO_ROOT,
 } = {}) {
   if (env.MC_JAVA) {
@@ -182,7 +201,7 @@ export function findJava({
     if (!(info.major >= minMajor)) {
       throw new Error(
         `MC_JAVA is ${env.MC_JAVA} but reports Java ${info.major} (${info.version}); `
-        + `Minecraft 1.21.6 requires Java ${minMajor}+. Refusing to launch.`,
+        + `Minecraft ${mcVersion} requires Java ${minMajor}+. Refusing to launch.`,
       );
     }
     return { path: env.MC_JAVA, major: info.major, version: info.version, source: 'MC_JAVA' };
@@ -190,7 +209,7 @@ export function findJava({
 
   const seen = new Set();
   const rejected = [];
-  for (const candidate of candidateJavaPaths({ platform, env, repoRoot })) {
+  for (const candidate of candidateJavaPaths({ platform, env, repoRoot, minMajor })) {
     if (seen.has(candidate.path)) continue;
     seen.add(candidate.path);
     if (!fs.existsSync(candidate.path)) continue;
@@ -318,6 +337,14 @@ function parseArgs(argv) {
   return options;
 }
 
+function readServerMarker(serverDir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(serverDir, '.marker'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
 export async function startServerMain(argv = process.argv.slice(2)) {
   assertNodeVersion(22);
   const options = parseArgs(argv);
@@ -341,18 +368,25 @@ export async function startServerMain(argv = process.argv.slice(2)) {
     );
   }
 
-  const java = findJava();
+  const marker = readServerMarker(serverDir);
+  const mcVersion = marker?.mcVersion || process.env.MC_VERSION?.trim() || DEFAULT_MC_VERSION;
+  const minMajor =
+    Number.isInteger(marker?.jar?.javaMajor) && marker.jar.javaMajor > 0
+      ? marker.jar.javaMajor
+      : requiredJavaMajorForVersion(mcVersion);
+  const java = findJava({ minMajor, mcVersion });
   const command = [java.path, '-Xms1G', '-Xmx2G', '-jar', 'server.jar', 'nogui'];
 
   if (options.dryRun) {
     console.log('dry-run: no process started');
     console.log(`  cwd: ${serverDir}`);
+    console.log(`  mcVersion: ${mcVersion} (Java ${minMajor}+ required)`);
     console.log(`  java: ${java.path} (Java ${java.version}, ${java.source})`);
     console.log(`  command: ${formatCommand(command)}`);
     return 0;
   }
 
-  console.log(`start-server: cwd=${serverDir} java=${java.path} (Java ${java.version}, ${java.source})`);
+  console.log(`start-server: mc=${mcVersion} cwd=${serverDir} java=${java.path} (Java ${java.version}, ${java.source})`);
   return runChild(command, serverDir);
 }
 

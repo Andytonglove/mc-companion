@@ -9,8 +9,8 @@
  * In particular `onFire` stays `null` when the underlying entity flag cannot be
  * read; unknown must never be folded into `false` (1.21.6 limitation).
  */
-import minecraftData from 'minecraft-data';
 import type { Bot } from 'mineflayer';
+import { registry as FALLBACK_REGISTRY } from '../skills/params.js';
 import type { HostTracker } from './hostTracker.js';
 import { readWorldSnapshot } from './hostTracker.js';
 import type {
@@ -24,8 +24,6 @@ import type {
   ObservedEntity,
   Vec3Like,
 } from './types.js';
-
-const FALLBACK_REGISTRY: any = minecraftData('1.21.6');
 
 export interface BuildObservationOptions {
   hostPlayer: string;

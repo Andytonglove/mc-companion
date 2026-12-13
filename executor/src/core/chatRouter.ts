@@ -102,7 +102,28 @@ export interface ChatRouteResult {
 }
 
 /** Whole-sentence stop words (after punctuation normalization). */
-const STOP_WORDS = new Set(['停', '停下', '停一下', '停一停', '停止', '别跟了', '站住', '待命', '别乱跑', '不要乱跑', '别动', 'stop', 'stay']);
+const STOP_WORDS = new Set([
+  '停',
+  '停下',
+  '停一下',
+  '停一停',
+  '停止',
+  '别跟了',
+  '站住',
+  '待命',
+  '别乱跑',
+  '不要乱跑',
+  '别动',
+  'stop',
+  'stay',
+  'halt',
+  'wait',
+  'freeze',
+  'hold on',
+  'stop following',
+  'dont follow',
+  "don't follow",
+]);
 
 const COME_PATTERNS = [
   /^过来$/,
@@ -124,13 +145,17 @@ const COME_PATTERNS = [
   /^来我这边$/,
   /^来我这里$/,
   /^到我身边来?$/,
-  /^come$/,
-  /^come here$/,
-  /^come to me$/,
+  /^come$/i,
+  /^come here$/i,
+  /^come over$/i,
+  /^come back$/i,
+  /^come to me$/i,
+  /^over here$/i,
 ];
 
 const COOP_ACK_PATTERNS = [
-  /^(ok|okay|yes|sure|nope|nah|no)$/,
+  /^(ok|okay|yes|sure|nope|nah|no|yep|yeah|alright|sounds good|go ahead|do it|let'?s go|never mind|nevermind|no thanks|all good)$/i,
+  /^(quiet|be quiet|quiet mode|silent mode|lively mode|chatty mode|talk again)$/i,
   /^(行|行啊|行吧|好|好啊|好的|好呀|好嘞|可以|可以啊|没问题|嗯|嗯嗯|走|走吧|走起|去吧|干吧|来吧)$/,
   /^(算了|算了吧|不用|不用了|先不用|先不用了|不需要|先别|先别去|别去|不了|不用管|我自己来)$/,
   /^(先?安静点|安静一下|先?别说话|少说点|少说话|闭嘴|别吵|听令模式|活泼点|恢复活泼|可以说话了|搭子模式|朋友模式)$/,
@@ -144,12 +169,14 @@ const FOLLOW_PATTERNS = [
   /^跟我来$/,
   /^跟我走$/,
   /^跟上我?$/,
-  /^follow me$/,
-  /^follow$/,
+  /^follow me$/i,
+  /^follow$/i,
+  /^come with me$/i,
+  /^stay with me$/i,
 ];
 
 const GREETING_PATTERNS = [
-  /^(你好|您好|嗨|哈喽|早上好|早安|晚上好|晚安|在吗|在么|在不在|人呢|有人吗|hi|hello|hey)(呀|啊|哦|哈)?$/,
+  /^(你好|您好|嗨|哈喽|早上好|早安|晚上好|晚安|在吗|在么|在不在|人呢|有人吗|hi|hello|hey|good morning|good night|yo|sup)(呀|啊|哦|哈)?$/i,
 ];
 
 const STATUS_QUERY_PATTERN =
@@ -160,10 +187,10 @@ const INVENTORY_QUERY_PATTERN = /(背包|库存|物品|有什么|有多少|带�
 const ACTION_VERB_PATTERN =
   /(采集|采|挖掘|挖|收集|砍|撸|打掉|杀掉|攻击|战斗|合成|制作|放置|放下|给|扔|丢|装备|穿上|跟随|跟着|过来|停止|停下|建造|盖|保护|吃|喝|种|收|collect|mine|gather|chop|dig|craft|place|give|drop|equip|follow|come|stop|build|eat|attack|kill)/gi;
 
-/** Host questions are answered, not executed ("这些够做个工作台吗？", "做石剑还缺什么材料"). */
+/** Host questions are answered, not executed ("这些够做个工作台吗？", "do you have iron?"). */
 const QUESTION_PATTERN =
-  /(吗|呢|？|\?|什么|多少|哪[里儿个些]|够不够|够吗|能不能|可不可以|要不要|怎么|如何|建议|先做|该做|做什么好)/;
-const IMPERATIVE_PREFIX = /^(帮我|帮忙|请|麻烦|给我|去|把|能不能帮我|可以帮我|能帮我|可不可以帮我)/;
+  /(吗|呢|？|\?|什么|多少|哪[里儿个些]|够不够|够吗|能不能|可不可以|要不要|怎么|如何|建议|先做|该做|做什么好|^(?:what|where|how|why|who|when|which|do you|did you|have you|is there|are there)\b)/i;
+const IMPERATIVE_PREFIX = /^(帮我|帮忙|请|麻烦|给我|去|把|能不能帮我|可以帮我|能帮我|可不可以帮我|please\s+|can you\s+|could you\s+)/i;
 
 const COMPOUND_CONNECTOR_PATTERN = /(然后|接着|之后|并且|顺便|同时|再去|再帮|再给|然后再|and then|\bthen\b|\band\b)/i;
 
@@ -225,6 +252,30 @@ const BLOCK_SYNONYMS: Record<string, string> = {
   南瓜: 'pumpkin',
   西瓜: 'melon',
   黑曜石: 'obsidian',
+  // English natural aliases for collect fast path
+  wood: 'oak_log',
+  log: 'oak_log',
+  logs: 'oak_log',
+  tree: 'oak_log',
+  trees: 'oak_log',
+  oak: 'oak_log',
+  birch: 'birch_log',
+  spruce: 'spruce_log',
+  jungle: 'jungle_log',
+  acacia: 'acacia_log',
+  cherry: 'cherry_log',
+  iron: 'iron_ore',
+  coal: 'coal_ore',
+  gold: 'gold_ore',
+  copper: 'copper_ore',
+  diamond: 'diamond_ore',
+  diamonds: 'diamond_ore',
+  lapis: 'lapis_ore',
+  redstone: 'redstone_ore',
+  emerald: 'emerald_ore',
+  cobble: 'cobblestone',
+  stones: 'stone',
+  planks: 'oak_planks',
 };
 
 /** Strips trailing politeness/punctuation so whole-sentence rules are exact. */
@@ -282,7 +333,7 @@ interface CollectBinding {
 const ZH_COLLECT_PATTERN =
   /^(?:请|帮我|帮忙|去|快点|给我|快)?\s*(?:采集|采|挖掘|挖|收集|砍|打)\s*([0-9]+|[零一二两三四五六七八九十百]+)?\s*个?\s*([\u4e00-\u9fa5]+)\s*$/;
 const EN_COLLECT_PATTERN =
-  /^(?:please\s+)?(?:collect|mine|gather|chop|dig)\s+(\d+)?\s*([a-z0-9_]+)\s*$/i;
+  /^(?:please\s+)?(?:collect|mine|gather|chop|dig)\s+(\d+)?\s*(?:some\s+)?([a-z0-9_]+(?:\s+[a-z0-9_]+)?)\s*$/i;
 
 /** Binds a complete collect sentence to `{block, count}`; count defaults to 16. */
 export function parseCollectSentence(message: string): CollectBinding | null {
@@ -298,9 +349,11 @@ export function parseCollectSentence(message: string): CollectBinding | null {
     if (parsed == null || parsed < 1 || parsed > 256) return null;
     count = parsed;
   }
-  const synonym = BLOCK_SYNONYMS[rawName];
-  const candidate = synonym ?? stripNamespace(rawName.toLowerCase());
-  const block = canonicalBlockName(candidate);
+  const normalizedEn = rawName.toLowerCase().replace(/\s+/g, '_');
+  const singularEn = normalizedEn.endsWith('s') && normalizedEn.length > 3 ? normalizedEn.slice(0, -1) : normalizedEn;
+  const synonym = BLOCK_SYNONYMS[rawName] ?? BLOCK_SYNONYMS[normalizedEn] ?? BLOCK_SYNONYMS[singularEn];
+  const candidate = synonym ?? stripNamespace(normalizedEn);
+  const block = canonicalBlockName(candidate) ?? canonicalBlockName(stripNamespace(singularEn));
   if (!block) return null;
   return { block, count };
 }
@@ -309,8 +362,8 @@ export function parseCollectSentence(message: string): CollectBinding | null {
 export const CHAT_COLLECT_RADIUS = 48;
 export const CHAT_FOLLOW_DISTANCE = 3;
 
-/** Natural-language stop phrasings ("先不要跟着我" must stop, not chat). */
-const STOP_PATTERN = /(不要|别|不用|别再)(跟着|跟了|跟我)|停止跟随|取消跟随/;
+/** Natural-language stop phrasings ("先不要跟着我" / "stop following me" must stop, not chat). */
+const STOP_PATTERN = /(不要|别|不用|别再)(跟着|跟了|跟我)|停止跟随|取消跟随|\b(?:stop|don't|dont)\s+following(?:\s+me)?\b/i;
 
 /** Verbs that ask the bot to do something; such lines skip the routing judge. */
 const DO_PATTERN =
@@ -553,6 +606,24 @@ export class ChatRouter {
     }
   }
 
+  private cancelSupersededHostTask(reason: string): void {
+    try {
+      const current = this.deps.scheduler.state()?.current;
+      // Preempt any non-reflex work (prior player/plan/arbiter/proactive task) so
+      // a fresh host fast-path command (e.g. "过来") never stalls behind an old plan.
+      if (current && current.priority >= PRIORITY.Player) {
+        this.deps.scheduler.cancel({
+          ...(current.planId ? { planId: current.planId } : { taskId: current.taskId }),
+          reason,
+          sessionId: this.safeSessionId(),
+          intentRevision: this.safeIntentRevision(),
+        });
+      }
+    } catch {
+      // Best-effort preemption of superseded host/plan/proactive work.
+    }
+  }
+
   private routeControl(text: string, from: string, rule: string): ChatRouteResult {
     const revision = this.deps.scheduler.beginIntent('host-control', 'command');
     this.deps.onHostIntentChanged?.('host-control');
@@ -577,7 +648,8 @@ export class ChatRouter {
     rule: string,
   ): ChatRouteResult {
     const revision = this.deps.scheduler.beginIntent(`host-${skillId}`, 'command');
-    this.cancelActiveFollow(`host-${skillId}-preempts-follow`);
+    this.deps.onHostIntentChanged?.(`host-${skillId}`);
+    this.cancelSupersededHostTask(`host-${skillId}-preempts-prior`);
     const sessionId = this.safeSessionId();
     const taskId = `chat-${skillId}-${this.now()}-${++this.taskSeq}`;
     const submission: TaskSubmission = {
