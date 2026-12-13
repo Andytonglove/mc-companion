@@ -371,9 +371,9 @@
     <div class="title-block">
       <h1>
         mc-companion v2 五服务双系统协作架构
-        <span class="title-badge">Minecraft Java 1.21.6</span>
+        <span class="title-badge">MC Java 1.21.6–26.1 · EN/ZH</span>
       </h1>
-      <p>真实感知驱动 · 唯一身体调度 (P0–P4) · System 1 本地 JEV 态势直觉 · System 2 云端 LLM 协作大脑 · 10Hz NvN RL 近战</p>
+      <p>真实感知驱动 · 唯一身体调度 (P0–P4) · System 1 本地 JEV · System 2 云端 LLM &amp; Memory v3 · Phase 5 危险地形 10Hz RL</p>
     </div>
     <div class="legend">
       <div class="pill"><span class="dot dot-emerald"></span>MC 专服/伴随</div>
@@ -389,36 +389,36 @@
 
     <!-- ZONE: Node.js Executor Runtime -->
     <div class="zone" style="left: 342px; top: 8px; width: 694px; height: 626px;">
-      <div class="zone-label">服务 ④ Node.js Executor 实时运行时（唯一身体控制器 · 感知 / 伴随 / 反射 / 19 技能 · executor/）</div>
+      <div class="zone-label">服务 ④ Node.js Executor 实时运行时（动态多版本注册表 · EN/ZH · 伴随 / 反射 / 19 技能 · executor/）</div>
     </div>
 
     <!-- 1. PLAYER / MINECRAFT SERVER (Top Left) -->
     <div class="card card-emerald" style="left: 0px; top: 18px; width: 294px; height: 186px;">
       <div class="card-head">
-        <div class="card-title"><span class="icon-box bg-emerald">MC</span>玩家 & 1.21.6 专服</div>
+        <div class="card-title"><span class="icon-box bg-emerald">MC</span>玩家 & 多版本专服</div>
         <span class="tag tag-emerald">:25566</span>
       </div>
       <div class="sub">
-        本地隔离正式服（RCON <span class="mono">:25575</span>），持续输出玩家动作、聊天指令与周边世界状态，接收 Bot 行动与公屏播报。
+        支持 <strong>1.21.6–26.1</strong>（RCON <span class="mono">:25575</span>）；<span class="mono">FOLLOW_HOST_PRESENCE</span> 跟随主机自动上下线，实时输出世界与死亡事件。
       </div>
       <div class="chip-row">
         <span class="chip chip-emerald">60s 行为时间线</span>
-        <span class="chip chip-emerald">准星 / 蹲起</span>
+        <span class="chip chip-emerald">准星 / 蹲起 / 睡觉</span>
         <span class="chip chip-emerald">露面矿 / 掉落物</span>
-        <span class="chip chip-emerald">24m 动物 / skyLight</span>
+        <span class="chip chip-emerald">玩家&amp;Bot死亡点</span>
       </div>
     </div>
 
     <!-- 2. CHAT ENTRY & PERCEPTION (Top Center, inside Executor zone) -->
     <div class="card card-blue" style="left: 362px; top: 28px; width: 654px; height: 164px;">
       <div class="card-head">
-        <div class="card-title"><span class="icon-box bg-blue">1</span>混合聊天入口 & 真实感知层 <span class="mono">chatRouter · hostTracker</span></div>
-        <span class="tag tag-blue">0ms 规则 + 24m 感知</span>
+        <div class="card-title"><span class="icon-box bg-blue">1</span>双语聊天入口 & 真实感知层 <span class="mono">chatRouter · i18n · hostTracker</span></div>
+        <span class="tag tag-blue">MC_LANG=auto · 24m 感知</span>
       </div>
       <div class="route-grid">
         <div class="mini-card" style="border-color: #fda4af; background: #fff8f9;">
           <h4>① 急停 & 快指令 <span class="tag tag-rose">0ms</span></h4>
-          <p><span class="mono">停</span> 急停并锁 <span class="mono">stayPut</span>；<span class="mono">跟我来 / 砍木</span> 直达调度器快通道。</p>
+          <p>中/英快通道（<span class="mono">停/stop</span>、<span class="mono">跟我来/follow</span>、<span class="mono">chop 4 wood</span>），自动跟随玩家语种回复。</p>
         </div>
         <div class="mini-card" style="border-color: #c4b5fd; background: #fbf9ff;">
           <h4>② 模糊口语分流 <span class="tag tag-violet">→ JEV</span></h4>
@@ -426,7 +426,7 @@
         </div>
         <div class="mini-card" style="border-color: #6ee7b7; background: #f2fdf8;">
           <h4>③ 真实世界感知 <span class="tag tag-emerald">Grounding</span></h4>
-          <p>仅报露面矿石、精确掉落物、动物、露天 <span class="mono">skyLight</span> 与 4 类变化信号。</p>
+          <p>仅报露面矿石、精确掉落物、动物、露天 <span class="mono">skyLight</span>、床铺与 <span class="mono">death.*</span> 事件。</p>
         </div>
       </div>
     </div>
@@ -468,7 +468,7 @@
         <span class="prio p4">P4 主动</span>
       </div>
       <div class="sub">
-        严格串行化身体所有权，P0–P3 均可 <strong>0ms 抢占 P4</strong>；内置 <strong>sessionId + intentRevision</strong> 防陈旧、<strong>中断自动续跑</strong>、<strong>STOP_TIMEOUT 自愈</strong>与真实世界产出核验。
+        严格串行化身体所有权，P0–P3 均可 <strong>0ms 抢占 P4</strong>；内置 <strong>sessionId + intentRevision</strong> 防陈旧、<strong>中断自动续跑</strong>、<strong>goto 防泄漏 &amp; 空闲插件自愈</strong>。
       </div>
     </div>
 
@@ -514,11 +514,11 @@
 
         <div class="p-step">
           <div class="p-step-title">
-            <span>2. 背包 + 仓库库存缺口引擎</span>
-            <span class="mono">survival_needs.py</span>
+            <span>2. Memory v3 &amp; 物资总账本</span>
+            <span class="mono">world_memory · ledger</span>
           </div>
           <div class="p-step-desc">
-            汇总背包与 <span class="mono">WorldMemory</span> 箱子记忆，按配额（煤/铁/铜/金/钻）直接补采露面矿、采够即停；白天缺口粮安全主动打猎。
+            SQLite 持久化：家、箱子快照、<strong>异步熔炉定时回取</strong>、<strong>Bot&amp;玩家死亡点</strong>、双层目标与长期指令；按背包+箱子联合缺口采矿/取物。
           </div>
         </div>
 
@@ -528,23 +528,23 @@
             <span class="mono">proactive · planner</span>
           </div>
           <div class="p-step-desc">
-            <span class="mono">CoopState</span> 共享黑板 + 提议分工；<span class="mono">LlmPlanner</span> 处理指代消解（如给镐/打通前方）、1–4 步编排与续采恢复。
+            <span class="mono">CoopState</span> 共享黑板 + 提议分工；<span class="mono">LlmPlanner</span> 处理指代消解、1–4 步编排与续采恢复。
           </div>
         </div>
 
         <div class="p-step">
           <div class="p-step-title">
-            <span>4. 言行一致护栏 & 只读对话</span>
-            <span class="mono">dialogue.py</span>
+            <span>4. 双语对话 &amp; 言行一致护栏</span>
+            <span class="mono">dialogue · i18n</span>
           </div>
           <div class="p-step-desc">
-            被安全阀拦截的动作严禁输出承诺句；只读问答结合 <span class="mono">/craft-check</span> 与仓库快照诚实作答，绝不编造或假装执行。
+            中/英自动跟随回复；被拦截动作严禁输出承诺句；只读问答结合 <span class="mono">/craft-check</span> 与 Memory v3 诚实作答，绝不编造。
           </div>
         </div>
       </div>
 
       <div class="stat-line">
-        <span>输入：<strong>观测 + 信号 + 仓库记忆</strong></span>
+        <span>输入：<strong>观测 + 信号 + Memory v3</strong></span>
         <span>输出：<strong>P1/P3 计划 · P4 主动</strong></span>
       </div>
     </div>
@@ -557,9 +557,9 @@
       </div>
       <div class="sub" style="line-height: 1.38; font-size: 11.5px;">高危 0ms 抢占（3D 视线评估），闲时自然伴随：</div>
       <div class="chip-row" style="margin-top: 6px; gap: 5px;">
-        <span class="chip chip-rose" style="font-size: 11px; padding: 2px 7px;">防溺游岸 / 避岩浆</span>
+        <span class="chip chip-rose" style="font-size: 11px; padding: 2px 7px;">氧气≤10防溺 / 避岩浆</span>
         <span class="chip chip-rose" style="font-size: 11px; padding: 2px 7px;">3D LOS 护主/自卫</span>
-        <span class="chip chip-emerald" style="font-size: 11px; padding: 2px 7px;">默认空闲跟随</span>
+        <span class="chip chip-emerald" style="font-size: 11px; padding: 2px 7px;">空闲跟随 / 自动陪睡</span>
         <span class="chip chip-emerald" style="font-size: 11px; padding: 2px 7px;">抬头/蹲起/让路</span>
         <span class="chip chip-emerald" style="font-size: 11px; padding: 2px 7px;">洞穴照明(野外跳过)</span>
       </div>
@@ -572,7 +572,7 @@
         <span class="tag tag-blue">executor/skills</span>
       </div>
       <div class="sub" style="line-height: 1.4;">
-        <strong>严格切最优武器/工具或空手</strong>；露面矿放行、石材禁竖井、禁搭 1×1 柱；高崖 ≥4 格侧搭方块安全下崖。
+        <strong>挖矿材质修补 + 高处安全垫脚(2–7格)</strong>；严选最优工具/空手；异步熔炉、多床避占、铜箱子与 1.21.6–26.1 兼容。
       </div>
       <div class="chip-row" style="margin-top: 6px; gap: 5px;">
         <span class="chip chip-blue">follow / travel</span>
@@ -585,21 +585,21 @@
       </div>
     </div>
 
-    <!-- 9. PHASE 4 NVN RL POLICY SERVER (Bottom Center-Left, outside Executor zone) -->
+    <!-- 9. PHASE 5 NVN RL POLICY SERVER (Bottom Center-Left, outside Executor zone) -->
     <div class="card card-rose" style="left: 342px; top: 672px; width: 694px; height: 170px;">
       <div class="card-head">
-        <div class="card-title" style="font-size: 14.5px;"><span class="icon-box bg-rose">RL</span>服务 ② Phase 4 NvN 实时策略服务 <span class="mono">nvn_live_policy_server.py</span></div>
+        <div class="card-title" style="font-size: 14.5px;"><span class="icon-box bg-rose">RL</span>服务 ② Phase 5 NvN 实时策略服务 <span class="mono">nvn_live_policy_server.py</span></div>
         <span class="tag tag-rose">TCP :8940 · 10Hz (~10ms)</span>
       </div>
       <div class="sub">
-        默认加载冻结单权重 <strong>Solo-Kite-v2</strong>（<span class="mono">artifacts/nvn-solo-kite-v2/policy.pt</span>，1818-d：12-d 自身状态 + 2.5D 地形网格 CNN + 战中吃肉，1,600 局独立评估）。
+        默认加载冻结单权重 <strong>Solo-Kite-v3</strong>（<span class="mono">artifacts/nvn-solo-kite-v3/policy.pt</span>，1818-d + <strong>SpatialNavSkip</strong> 左右等变危险地形专家，<strong>2,400 局</strong> 6 套件独立评估）。
       </div>
       <div class="chip-row">
-        <span class="chip chip-rose">Entity-Attention + Pointer 选敌</span>
-        <span class="chip chip-rose">2.5D 微地形 / 地洞避险</span>
-        <span class="chip chip-rose">挥刀前复核武器 / 空手</span>
-        <span class="chip chip-rose">少打多风筝 + 战中吃肉回血</span>
-        <span class="chip chip-slate">断线自动降级 mineflayer-pvp</span>
+        <span class="chip chip-rose">悬崖/河岸防坠落(-76%)</span>
+        <span class="chip chip-rose">Safe Action Shield 对齐</span>
+        <span class="chip chip-rose">全装备 100% / 规模 98%</span>
+        <span class="chip chip-rose">少打多风筝 + 战中吃肉</span>
+        <span class="chip chip-slate">断线降级 mineflayer-pvp</span>
       </div>
     </div>
 
@@ -626,7 +626,7 @@
       </div>
       <div class="sub" style="display: flex; flex-direction: column; gap: 7px; margin-top: 4px;">
         <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 9px; background:#ecfdf5; border-radius:8px; border:1px solid #a7f3d0;">
-          <strong style="color:#065f46;">① MC 1.21.6 专服</strong>
+          <strong style="color:#065f46;">① MC 1.21.6–26.1</strong>
           <span class="mono">:25566</span>
         </div>
         <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 9px; background:#fff1f2; border-radius:8px; border:1px solid #fecdd3;">

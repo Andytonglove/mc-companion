@@ -1,6 +1,8 @@
 # mc-companion 运行手册（Runbook）
 
-本手册说明如何从零安装、配置并运行 `mc-companion`：包括 **完整 5 服务中文陪玩链路**、**3 服务纯战斗测试模式**、**本地旁观斗兽场**、**4 路隔离 RL 训练/评估集群**、**全仓回归测试**与**常见排障**。
+> **语言 / Language**: **简体中文** · [English](RUNBOOK.en.md)
+
+本手册说明如何从零安装、配置并运行 `mc-companion`：包括 **完整 5 服务双语陪玩链路**、**多版本 Minecraft（`1.21.6` – `26.1`）**、**3 服务纯战斗测试模式**、**本地旁观斗兽场**、**4 路隔离 RL 训练/评估集群**、**全仓回归测试**与**常见排障**。
 
 > 命令默认按 macOS / Linux（zsh / bash）编写。**Windows（PowerShell）等价写法**：
 > - 环境变量由 `KEY=val cmd` 改为 `$env:KEY="val"; cmd`；
@@ -51,7 +53,7 @@ cd rl && python3.11 -m venv .venv \
 | 服务 / 用途 | 地址与端口 | 说明 |
 |---|---|---|
 | ① 正式陪玩 Minecraft 服 | `127.0.0.1:25566`（RCON `25575`） | `.server/`，Bot 账号 `Companion` |
-| ② Phase 4 NvN 实时策略服务 | `127.0.0.1:8940` | `scripts/nvn_live_policy_server.py`，默认加载 `Solo-Kite-v2` |
+| ② Phase 5 NvN 实时策略服务 | `127.0.0.1:8940` | `scripts/nvn_live_policy_server.py`，默认加载 `Solo-Kite-v3` |
 | ③ 本地 JEV 意图路由（可选） | `127.0.0.1:8792` | `judge/`（`v1/systemone`，Apple Silicon MPS ~82ms） |
 | ④ Node Executor HTTP 桥 | `127.0.0.1:8766` | 唯一身体控制器，Node 与 Python Planner 必须一致 |
 | ⑤ Python Planner 守护进程 | 轮询 `:8766` | `mc_planner.daemon`，带文件锁防双开 |
@@ -61,13 +63,19 @@ cd rl && python3.11 -m venv .venv \
 
 ## 三、启动正式陪玩服务
 
-### 1. 首次初始化正式 1.21.6 服务端
+### 1. 首次初始化正式服务端（默认 `1.21.6`，支持 `--version 1.21.11` / `26.1`）
 
 ```bash
-# 下载并初始化 .server/（需同意 Minecraft EULA）
+# 默认 1.21.6 下载并初始化 .server/（需同意 Minecraft EULA）
 node tools/setup-server.mjs --accept-eula
 node tools/setup-server.mjs --check
+
+# 可选：在独立目录安装其他版本（不覆盖 .server/）
+MC_SERVER_DIR=.server-1.21.11 node tools/setup-server.mjs --version 1.21.11 --accept-eula
+MC_SERVER_DIR=.server-26.1 node tools/setup-server.mjs --version 26.1 --accept-eula   # 需 Java 25
 ```
+
+> **中/英双语切换**：Executor 与 Planner 均支持 `MC_LANG=auto|zh|en`（默认 `auto`，自动跟随玩家最近一句聊天的语言回复；传 `MC_LANG=en` 或 `MC_LANG=zh` 可固定语种）。
 
 ### 2. 完整 5 服务陪玩栈（按顺序在独立终端启动）
 
@@ -76,7 +84,7 @@ node tools/setup-server.mjs --check
 # 注意：使用 MC_JAVA 时请传绝对路径（start-server.mjs 会在 .server/ 目录下拉起进程）
 MC_JAVA="$PWD/.tools/jdk21/Contents/Home/bin/java" node tools/start-server.mjs
 
-# 终端 2：启动 Solo-Kite-v2 实时战斗策略服务（:8940，确认打印 self_equip=12 spatial_grid=11）
+# 终端 2：启动 Solo-Kite-v3 实时战斗策略服务（:8940，确认打印 self_equip=12 spatial_grid=11 spatial_nav_skip=True）
 node tools/start-nvn-policy.mjs
 
 # 终端 3：启动本地 JEV 意图路由服务（:8792；无 GPU 可改为 --device cpu，或用 --backend rule）
@@ -172,8 +180,8 @@ rl/.venv/bin/python -u scripts/eval_nvn_scale_suite.py \
 # 一键全仓回归（13 个套件，结果写入 validation/verification-summary.json）
 node scripts/verify-all.mjs            # 可选：--only executor 或 --skip-slow
 
-# 校验最新冻结模型与四套 1,600 局评估摘要 SHA-256
-(cd artifacts/nvn-solo-kite-v2 && shasum -a 256 -c SHA256SUMS)
+# 校验最新冻结模型与六套 2,400 局评估摘要 SHA-256
+(cd artifacts/nvn-solo-kite-v3 && shasum -a 256 -c SHA256SUMS)
 ```
 
 ---

@@ -1,5 +1,7 @@
 # mc-companion 文档索引
 
+> **语言 / Language**: **简体中文** · [English](README.en.md)
+
 本目录提供 `mc-companion` 的运行手册、两份综合技术报告、交互式架构演示以及全仓模块导览。
 
 ---
@@ -28,7 +30,7 @@ mc-companion/
 ├── schemas/     跨语言 JSON Schema（schemas/bridge/v1）与共享测试夹具
 ├── scripts/     全仓回归（verify-all.mjs）、跨语言验证、4 路隔离集群、实时策略服务与 50-seed 评估套件
 ├── tools/       Minecraft 服务端/服务启动器、RCON、NvN 桥与本地旁观斗兽场
-├── artifacts/   带 SHA256SUMS 的冻结模型资产（当前默认：nvn-solo-kite-v2）
+├── artifacts/   带 SHA256SUMS 的冻结模型资产（当前默认：nvn-solo-kite-v3）
 ├── validation/  本地验收输出目录（运行 verify-all.mjs 生成）
 └── docs/        运行手册、综合技术报告与架构图资源
 ```
@@ -39,7 +41,7 @@ mc-companion/
 |---|---|
 | `scripts/verify-all.mjs` | 一键跑 executor / planner / judge / cross-language / rl / tools 全仓回归套件 |
 | `scripts/eval-companion.mjs` / `trace-replay.mjs` | v2 双人协作离线剧本评测与实服决策 Trace 回放 |
-| `scripts/nvn_live_policy_server.py` | Phase 4 单权重实时推理 TCP 服务（默认 `:8940`，加载 `artifacts/nvn-solo-kite-v2/policy.pt`） |
+| `scripts/nvn_live_policy_server.py` | Phase 5 单权重实时推理 TCP 服务（默认 `:8940`，加载 `artifacts/nvn-solo-kite-v3/policy.pt`） |
 | `scripts/nvn_cluster.py` | 拉起 4 路隔离 Minecraft 1.21.6 服务端（`.server-rl2..5`）+ 4 个 `tools/nvn-bridge.mjs`（`8930..8933`） |
 | `scripts/eval_nvn_scale_suite.py` | 统一 50-seed 套件评测（`scale` / `gear` / `solo_pack` / `terrain_sustain`） |
 | `tools/start-server.mjs` / `start-nvn-policy.mjs` / `start-judge.mjs` / `start-executor.mjs` | 正式陪玩 5 服务栈启动器 |

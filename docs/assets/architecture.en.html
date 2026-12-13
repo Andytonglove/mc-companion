@@ -1,0 +1,697 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>mc-companion Architecture (EN)</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+  html, body {
+    width: 1520px;
+    height: 1010px;
+    overflow: hidden;
+    background: #f6f8fb;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "Helvetica Neue", Arial, sans-serif;
+    color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .canvas {
+    position: relative;
+    width: 1520px;
+    height: 1010px;
+    padding: 26px 32px 26px 32px;
+    background:
+      radial-gradient(circle at 12% 8%, rgba(59, 130, 246, 0.06), transparent 36%),
+      radial-gradient(circle at 88% 12%, rgba(139, 92, 246, 0.06), transparent 36%),
+      radial-gradient(circle at 82% 88%, rgba(225, 29, 72, 0.05), transparent 34%),
+      linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
+  }
+
+  .canvas::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+    background-size: 24px 24px;
+    opacity: 0.42;
+    pointer-events: none;
+  }
+
+  .header {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 18px;
+    padding-bottom: 14px;
+    border-bottom: 1.5px solid #e2e8f0;
+  }
+  .title-block h1 {
+    font-size: 20.5px;
+    font-weight: 800;
+    letter-spacing: -0.3px;
+    color: #0f172a;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    white-space: nowrap;
+  }
+  .title-badge {
+    font-size: 12px;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: #0f172a;
+    color: #f8fafc;
+    letter-spacing: 0.2px;
+  }
+  .title-block p {
+    margin-top: 4px;
+    font-size: 12.8px;
+    color: #475569;
+  }
+
+  .legend {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    color: #334155;
+    white-space: nowrap;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .dot-emerald { background: #10b981; }
+  .dot-blue { background: #2563eb; }
+  .dot-violet { background: #7c3aed; }
+  .dot-amber { background: #d97706; }
+  .dot-rose { background: #e11d48; }
+
+  .stage {
+    position: relative;
+    z-index: 2;
+    width: 1456px;
+    height: 856px;
+  }
+
+  svg.arrows {
+    position: absolute;
+    inset: 0;
+    width: 1456px;
+    height: 856px;
+    pointer-events: none;
+    z-index: 5;
+    overflow: visible;
+  }
+
+  .card {
+    position: absolute;
+    background: #ffffff;
+    border-radius: 14px;
+    border: 1.5px solid #e2e8f0;
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.04);
+    padding: 13px 15px;
+    z-index: 3;
+  }
+
+  .card-emerald { border-color: #6ee7b7; background: linear-gradient(180deg, #ffffff 0%, #f0fdf8 100%); }
+  .card-blue    { border-color: #93c5fd; background: linear-gradient(180deg, #ffffff 0%, #f5f9ff 100%); }
+  .card-violet  { border-color: #c4b5fd; background: linear-gradient(180deg, #ffffff 0%, #faf7ff 100%); }
+  .card-amber   { border-color: #fcd34d; background: linear-gradient(180deg, #ffffff 0%, #fffdf2 100%); }
+  .card-rose    { border-color: #fda4af; background: linear-gradient(180deg, #ffffff 0%, #fff5f7 100%); }
+  .card-slate   { border-color: #cbd5e1; background: #ffffff; }
+
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 7px;
+  }
+  .card-title {
+    font-size: 14.5px;
+    font-weight: 750;
+    color: #0f172a;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .icon-box {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 800;
+    color: #fff;
+    flex-shrink: 0;
+  }
+  .bg-emerald { background: linear-gradient(135deg, #10b981, #059669); }
+  .bg-blue    { background: linear-gradient(135deg, #3b82f6, #1d4ed8); }
+  .bg-violet  { background: linear-gradient(135deg, #8b5cf6, #6d28d9); }
+  .bg-amber   { background: linear-gradient(135deg, #f59e0b, #d97706); }
+  .bg-rose    { background: linear-gradient(135deg, #f43f5e, #be123c); }
+  .bg-slate   { background: linear-gradient(135deg, #475569, #1e293b); }
+
+  .tag {
+    font-family: "SF Mono", "JetBrains Mono", Menlo, monospace;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 6px;
+    white-space: nowrap;
+  }
+  .tag-emerald { background: #d1fae5; color: #065f46; }
+  .tag-blue    { background: #dbeafe; color: #1e40af; }
+  .tag-violet  { background: #ede9fe; color: #5b21b6; }
+  .tag-amber   { background: #fef3c7; color: #92400e; }
+  .tag-rose    { background: #ffe4e6; color: #9f1239; }
+  .tag-slate   { background: #f1f5f9; color: #334155; }
+
+  .sub {
+    font-size: 11.8px;
+    color: #475569;
+    line-height: 1.45;
+  }
+  .mono {
+    font-family: "SF Mono", "JetBrains Mono", Menlo, monospace;
+    font-size: 10.8px;
+    color: #334155;
+    background: rgba(15, 23, 42, 0.05);
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+
+  .zone {
+    position: absolute;
+    border-radius: 18px;
+    border: 2px dashed #93c5fd;
+    background: rgba(239, 246, 255, 0.42);
+    z-index: 1;
+  }
+  .zone-label {
+    position: absolute;
+    top: -12px;
+    left: 18px;
+    background: #2563eb;
+    color: #ffffff;
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 2px 12px;
+    border-radius: 999px;
+    letter-spacing: 0.2px;
+    box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
+  }
+
+  .route-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 10px;
+    margin-top: 7px;
+  }
+  .mini-card {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 8px 9px;
+  }
+  .mini-card h4 {
+    font-size: 12px;
+    font-weight: 700;
+    color: #0f172a;
+    margin-bottom: 3px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .mini-card p {
+    font-size: 11px;
+    color: #475569;
+    line-height: 1.4;
+  }
+
+  .prio-bar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin: 7px 0 8px 0;
+    flex-wrap: nowrap;
+  }
+  .prio {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 3px 6px;
+    border-radius: 6px;
+    white-space: nowrap;
+  }
+  .p0 { background: #ffe4e6; color: #9f1239; border: 1px solid #fda4af; }
+  .p1 { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; }
+  .p2 { background: #ede9fe; color: #5b21b6; border: 1px solid #c4b5fd; }
+  .p3 { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+  .p4 { background: #d1fae5; color: #065f46; border: 1px solid #6ee7b7; }
+  .gt { color: #94a3b8; font-weight: 800; font-size: 11px; }
+
+  .chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 7px;
+  }
+  .chip {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2.5px 7px;
+    border-radius: 6px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    color: #334155;
+  }
+  .chip-rose { background: #fff1f2; border-color: #fecdd3; color: #9f1239; }
+  .chip-blue { background: #eff6ff; border-color: #bfdbfe; color: #1e40af; }
+  .chip-amber { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+  .chip-violet { background: #f5f3ff; border-color: #ddd6fe; color: #5b21b6; }
+  .chip-emerald { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+
+  .planner-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 7px;
+  }
+  .p-step {
+    background: #ffffff;
+    border: 1px solid #fde68a;
+    border-radius: 9px;
+    padding: 6px 10px;
+  }
+  .p-step-title {
+    font-size: 11.8px;
+    font-weight: 700;
+    color: #78350f;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 2px;
+    white-space: nowrap;
+  }
+  .p-step-desc {
+    font-size: 11px;
+    color: #475569;
+    line-height: 1.36;
+  }
+
+  .edge-label {
+    position: absolute;
+    z-index: 6;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    color: #334155;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
+    white-space: nowrap;
+  }
+  .edge-blue   { border-color: #93c5fd; color: #1d4ed8; background: #eff6ff; }
+  .edge-violet { border-color: #c4b5fd; color: #6d28d9; background: #f5f3ff; }
+  .edge-amber  { border-color: #fcd34d; color: #b45309; background: #fffbeb; }
+  .edge-rose   { border-color: #fda4af; color: #be123c; background: #fff1f2; }
+  .edge-emerald{ border-color: #6ee7b7; color: #047857; background: #ecfdf5; }
+
+  .stat-line {
+    display: flex;
+    gap: 10px;
+    margin-top: 8px;
+    padding-top: 7px;
+    border-top: 1px dashed #e2e8f0;
+    font-size: 11.2px;
+    color: #475569;
+  }
+  .stat-line strong { color: #0f172a; }
+</style>
+</head>
+<body>
+<div class="canvas">
+
+  <!-- HEADER -->
+  <div class="header">
+    <div class="title-block">
+      <h1>
+        mc-companion v2 · 5-Service Co-op Architecture
+        <span class="title-badge">MC 1.21.6–26.1 · EN/ZH</span>
+      </h1>
+      <p>Grounded Perception · Single-Body Scheduler (P0–P4) · System 1 Local JEV · System 2 Cloud LLM &amp; Memory v3 · Phase 5 10Hz RL</p>
+    </div>
+    <div class="legend">
+      <div class="pill"><span class="dot dot-emerald"></span>MC Server / Presence</div>
+      <div class="pill"><span class="dot dot-blue"></span>0ms Rules / Scheduler</div>
+      <div class="pill"><span class="dot dot-violet"></span>~60–160ms JEV</div>
+      <div class="pill"><span class="dot dot-amber"></span>1–3s Cloud LLM</div>
+      <div class="pill"><span class="dot dot-rose"></span>~10ms NvN RL</div>
+    </div>
+  </div>
+
+  <!-- MAIN STAGE (1456 x 856) -->
+  <div class="stage">
+
+    <!-- ZONE: Node.js Executor Runtime -->
+    <div class="zone" style="left: 342px; top: 8px; width: 694px; height: 626px;">
+      <div class="zone-label">Service ④ Node.js Executor Runtime (MC 1.21.6–26.1 · EN/ZH · Presence / Reflexes / 19 Skills · executor/)</div>
+    </div>
+
+    <!-- 1. PLAYER / MINECRAFT SERVER -->
+    <div class="card card-emerald" style="left: 0px; top: 18px; width: 294px; height: 186px;">
+      <div class="card-head">
+        <div class="card-title"><span class="icon-box bg-emerald">MC</span>Host &amp; MC Server</div>
+        <span class="tag tag-emerald">:25566</span>
+      </div>
+      <div class="sub">
+        Multi-version <strong>1.21.6–26.1</strong> (RCON <span class="mono">:25575</span>); <span class="mono">FOLLOW_HOST_PRESENCE</span> auto-joins/leaves with host and streams live world state.
+      </div>
+      <div class="chip-row">
+        <span class="chip chip-emerald">60s Host Timeline</span>
+        <span class="chip chip-emerald">Gaze / Sneak / Sleep</span>
+        <span class="chip chip-emerald">Exposed Ores &amp; Drops</span>
+        <span class="chip chip-emerald">Host &amp; Bot Deaths</span>
+      </div>
+    </div>
+
+    <!-- 2. CHAT ENTRY & PERCEPTION -->
+    <div class="card card-blue" style="left: 362px; top: 28px; width: 654px; height: 164px; padding: 11px 14px;">
+      <div class="card-head" style="margin-bottom: 5px;">
+        <div class="card-title" style="font-size: 13.8px;"><span class="icon-box bg-blue">1</span>Bilingual Chat &amp; Perception <span class="mono">chatRouter · i18n · hostTracker</span></div>
+        <span class="tag tag-blue">MC_LANG=auto · 24m</span>
+      </div>
+      <div class="route-grid" style="margin-top: 5px;">
+        <div class="mini-card" style="border-color: #fda4af; background: #fff8f9; padding: 7px 9px;">
+          <h4>① Stop &amp; Fast Path <span class="tag tag-rose">0ms</span></h4>
+          <p>EN/ZH (<span class="mono">stop</span>, <span class="mono">follow me</span>, <span class="mono">chop 4 wood</span>); auto-matches chat language.</p>
+        </div>
+        <div class="mini-card" style="border-color: #c4b5fd; background: #fbf9ff; padding: 7px 9px;">
+          <h4>② Fuzzy Routing <span class="tag tag-violet">→ JEV</span></h4>
+          <p>Non-regex chat hits local JEV to route into fast path, planner, or Q&amp;A.</p>
+        </div>
+        <div class="mini-card" style="border-color: #6ee7b7; background: #f2fdf8; padding: 7px 9px;">
+          <h4>③ Grounded World <span class="tag tag-emerald">Grounding</span></h4>
+          <p>Exposed ores, drops, livestock, <span class="mono">skyLight</span>, beds &amp; <span class="mono">death.*</span> events.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3. LOCAL JEV SERVICE -->
+    <div class="card card-violet" style="left: 0px; top: 244px; width: 294px; height: 266px; padding: 12px 15px;">
+      <div class="card-head" style="margin-bottom: 6px;">
+        <div class="card-title" style="font-size: 14px;"><span class="icon-box bg-violet">J</span>Service ③ Local JEV (S1)</div>
+        <span class="tag tag-violet">:8792</span>
+      </div>
+      <div class="sub" style="line-height: 1.42;">
+        Self-hosted <span class="mono">judge/</span> (<span class="mono">v1/systemone</span>), <strong>Qwen2.5-0.5B (MPS)</strong> single-forward logits for <strong>intent routing</strong> &amp; <strong>System 1 situational gate</strong>:
+      </div>
+      <div class="chip-row" style="margin-top: 7px; gap: 5px;">
+        <span class="chip chip-violet">assist_gather</span>
+        <span class="chip chip-violet">support_logistics</span>
+        <span class="chip chip-violet">self_supply</span>
+        <span class="chip chip-violet">regroup_near</span>
+        <span class="chip chip-violet">stay_silent</span>
+        <span class="chip chip-violet">escalate_llm</span>
+      </div>
+      <div class="stat-line" style="margin-top: 8px; padding-top: 7px;">
+        <span>Latency: <strong>~60–160ms</strong></span>
+        <span>Cost: <strong>$0 API</strong></span>
+      </div>
+    </div>
+
+    <!-- 4. EXECUTOR TASK SCHEDULER -->
+    <div class="card card-blue" style="left: 362px; top: 226px; width: 416px; height: 186px;">
+      <div class="card-head">
+        <div class="card-title"><span class="icon-box bg-blue">2</span>Single-Body Scheduler <span class="mono">TaskScheduler</span></div>
+        <span class="tag tag-blue">Arbitrator</span>
+      </div>
+      <div class="prio-bar">
+        <span class="prio p0">P0 Reflex</span><span class="gt">&gt;</span>
+        <span class="prio p1">P1 Player</span><span class="gt">&gt;</span>
+        <span class="prio p2">P2 Arbiter</span><span class="gt">&gt;</span>
+        <span class="prio p3">P3 Plan</span><span class="gt">&gt;</span>
+        <span class="prio p4">P4 Proact</span>
+      </div>
+      <div class="sub">
+        Strict single-body ownership with <strong>0ms preemption of P4</strong>; enforces <strong>sessionId + intentRevision</strong> anti-staleness, <strong>auto-resume after combat</strong>, <strong>goto leak cleanup &amp; plugin quiesce</strong>.
+      </div>
+    </div>
+
+    <!-- 5. EXECUTOR HTTP BRIDGE -->
+    <div class="card card-slate" style="left: 800px; top: 226px; width: 216px; height: 186px; border-color: #94a3b8; padding: 12px 14px;">
+      <div class="card-head" style="margin-bottom: 6px;">
+        <div class="card-title"><span class="icon-box bg-slate">⇄</span>HTTP Bridge</div>
+        <span class="tag tag-slate">:8766</span>
+      </div>
+      <div class="sub" style="margin-bottom: 5px; line-height: 1.38;">
+        Cross-language schema (<span class="mono">bridge/v1</span>) isolating body &amp; cognition:
+      </div>
+      <div class="chip-row" style="gap: 5px; margin-top: 5px;">
+        <span class="chip">/observation</span>
+        <span class="chip">/signals</span>
+        <span class="chip">/commands</span>
+        <span class="chip">/plans</span>
+        <span class="chip">/proactive</span>
+        <span class="chip">/craft-check</span>
+      </div>
+    </div>
+
+    <!-- 6. PYTHON PLANNER + DUAL-PROCESS BRAIN -->
+    <div class="card card-amber" style="left: 1082px; top: 18px; width: 374px; height: 600px;">
+      <div class="card-head">
+        <div class="card-title" style="font-size: 14px;"><span class="icon-box bg-amber">L</span>Service ⑤ Python Planner</div>
+        <span class="tag tag-amber">Dual-System Brain</span>
+      </div>
+      <div class="sub">
+        Resident <span class="mono">mc_planner.daemon</span> fusing local System 1 intuition, cloud System 2 planning &amp; SQLite Memory v3.
+      </div>
+
+      <div class="planner-steps">
+        <div class="p-step" style="border-color: #c4b5fd; background: #fcfaff;">
+          <div class="p-step-title" style="color: #5b21b6;">
+            <span>1. System 1 Situational Gate (4s)</span>
+            <span class="mono">system1_gate.py</span>
+          </div>
+          <div class="p-step-desc">
+            Calls ③ JEV (<span class="mono">:8792</span>) + grounded param binding for zero-cost drop pickup, gap ore mining, torches &amp; self-supply; escalates complex scenes to S2.
+          </div>
+        </div>
+
+        <div class="p-step">
+          <div class="p-step-title">
+            <span>2. Memory v3 &amp; Supply Ledger</span>
+            <span class="mono">world_memory · ledger</span>
+          </div>
+          <div class="p-step-desc">
+            SQLite persistence: home, chest snapshots, <strong>async furnace timers</strong>, <strong>bot &amp; host death coords</strong>, short/long goals &amp; standing orders; checks chest+bag stock.
+          </div>
+        </div>
+
+        <div class="p-step">
+          <div class="p-step-title">
+            <span>3. System 2 Co-op &amp; Planning</span>
+            <span class="mono">proactive · planner</span>
+          </div>
+          <div class="p-step-desc">
+            Shared <span class="mono">CoopState</span> blackboard &amp; proposals; <span class="mono">LlmPlanner</span> runs coreference, 1–4 step plans &amp; partial-collect recovery.
+          </div>
+        </div>
+
+        <div class="p-step">
+          <div class="p-step-title">
+            <span>4. Bilingual Dialogue &amp; Guardrails</span>
+            <span class="mono">dialogue · i18n</span>
+          </div>
+          <div class="p-step-desc">
+            Auto EN/ZH replies; word-action lock blocks fake promises; read-only Q&amp;A grounds answers in <span class="mono">/craft-check</span> &amp; Memory v3.
+          </div>
+        </div>
+      </div>
+
+      <div class="stat-line">
+        <span>In: <strong>Obs + Signals + Memory v3</strong></span>
+        <span>Out: <strong>P1/P3 Plans · P4 Proact</strong></span>
+      </div>
+    </div>
+
+    <!-- 7. REFLEX & PRESENCE -->
+    <div class="card card-rose" style="left: 362px; top: 444px; width: 288px; height: 174px; padding: 11px 14px;">
+      <div class="card-head" style="margin-bottom: 5px;">
+        <div class="card-title" style="font-size: 13.5px; white-space: nowrap;"><span class="icon-box bg-rose">P0</span>Reflex &amp; Presence</div>
+        <span class="tag tag-rose">P0 / P4</span>
+      </div>
+      <div class="sub" style="line-height: 1.38; font-size: 11.3px;">0ms hazard preemption (3D LOS) + natural idle presence:</div>
+      <div class="chip-row" style="margin-top: 6px; gap: 4px;">
+        <span class="chip chip-rose" style="font-size: 10.5px; padding: 2px 6px;">O₂≤10 / Anti-Lava</span>
+        <span class="chip chip-rose" style="font-size: 10.5px; padding: 2px 6px;">3D LOS Guard</span>
+        <span class="chip chip-emerald" style="font-size: 10.5px; padding: 2px 6px;">Idle Follow / Sleep</span>
+        <span class="chip chip-emerald" style="font-size: 10.5px; padding: 2px 6px;">Look / Sneak / Step</span>
+        <span class="chip chip-emerald" style="font-size: 10.5px; padding: 2px 6px;">Cave Torches (Skip Open Sky)</span>
+      </div>
+    </div>
+
+    <!-- 8. 19 DETERMINISTIC SKILLS -->
+    <div class="card card-blue" style="left: 668px; top: 444px; width: 348px; height: 174px; padding: 12px 14px;">
+      <div class="card-head" style="margin-bottom: 6px;">
+        <div class="card-title" style="font-size: 14px;"><span class="icon-box bg-blue">3</span>19 Deterministic Skills</div>
+        <span class="tag tag-blue">executor/skills</span>
+      </div>
+      <div class="sub" style="line-height: 1.4;">
+        <strong>Dig-time patch + safe high-ore scaffold (dy 2–7)</strong>; strict best tool/bare-hand; async smelt, multi-bed, copper chests &amp; 1.21.6–26.1.
+      </div>
+      <div class="chip-row" style="margin-top: 6px; gap: 5px;">
+        <span class="chip chip-blue">follow / travel</span>
+        <span class="chip chip-blue">collect / mine</span>
+        <span class="chip chip-blue">craft / smelt</span>
+        <span class="chip chip-blue">chest / sleep</span>
+        <span class="chip chip-blue">give / share</span>
+        <span class="chip chip-blue">place_torch</span>
+        <span class="chip chip-rose">attack_mob</span>
+      </div>
+    </div>
+
+    <!-- 9. PHASE 5 NVN RL POLICY SERVER -->
+    <div class="card card-rose" style="left: 342px; top: 672px; width: 694px; height: 170px;">
+      <div class="card-head">
+        <div class="card-title" style="font-size: 13.8px;"><span class="icon-box bg-rose">RL</span>Service ② Phase 5 NvN Policy Server <span class="mono">nvn_live_policy_server.py</span></div>
+        <span class="tag tag-rose">TCP :8940 · 10Hz (~10ms)</span>
+      </div>
+      <div class="sub">
+        Default frozen single-weight <strong>Solo-Kite-v3</strong> (<span class="mono">artifacts/nvn-solo-kite-v3/policy.pt</span>, 1818-d + <strong>SpatialNavSkip</strong> L/R-equivariant hazard-terrain expert, <strong>2,400-game</strong> 6-suite independent eval).
+      </div>
+      <div class="chip-row">
+        <span class="chip chip-rose">Cliff/River Fall Drop -76%</span>
+        <span class="chip chip-rose">Safe Action Shield Aligned</span>
+        <span class="chip chip-rose">Gear 100% / Scale 98%</span>
+        <span class="chip chip-rose">1vN Kiting + Mid-Fight Eat</span>
+        <span class="chip chip-slate">Auto-Fallback mineflayer-pvp</span>
+      </div>
+    </div>
+
+    <!-- 10. FEEDBACK & CLOSED LOOP -->
+    <div class="card card-emerald" style="left: 1082px; top: 672px; width: 374px; height: 170px;">
+      <div class="card-head">
+        <div class="card-title" style="font-size: 14px;"><span class="icon-box bg-emerald">✓</span>Verification &amp; Trace Loop</div>
+        <span class="tag tag-emerald">Chat + Traces</span>
+      </div>
+      <div class="sub">
+        Every skill verifies real world deltas (inventory, kills, never blind-replaying <span class="mono">effectState=unknown</span>) and logs <span class="mono">var/traces/</span>:
+      </div>
+      <div class="chip-row">
+        <span class="chip chip-emerald">Fast-Path Replies (Executor)</span>
+        <span class="chip chip-amber">Plan &amp; Proactive Chat (Planner)</span>
+      </div>
+    </div>
+
+    <!-- 11. DEPLOYMENT SUMMARY CARD -->
+    <div class="card card-slate" style="left: 0px; top: 534px; width: 294px; height: 308px; padding: 12px 15px; background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);">
+      <div class="card-head" style="margin-bottom: 6px;">
+        <div class="card-title"><span class="icon-box bg-slate">5</span>5-Service Port Map</div>
+        <span class="tag tag-slate">Loopback</span>
+      </div>
+      <div class="sub" style="display: flex; flex-direction: column; gap: 7px; margin-top: 4px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 9px; background:#ecfdf5; border-radius:8px; border:1px solid #a7f3d0;">
+          <strong style="color:#065f46;">① MC 1.21.6–26.1</strong>
+          <span class="mono">:25566</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 9px; background:#fff1f2; border-radius:8px; border:1px solid #fecdd3;">
+          <strong style="color:#9f1239;">② NvN RL Policy</strong>
+          <span class="mono">:8940</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 9px; background:#f5f3ff; border-radius:8px; border:1px solid #ddd6fe;">
+          <strong style="color:#5b21b6;">③ Local JEV (S1)</strong>
+          <span class="mono">:8792</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 9px; background:#eff6ff; border-radius:8px; border:1px solid #bfdbfe;">
+          <strong style="color:#1e40af;">④ Node Executor</strong>
+          <span class="mono">:8766</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 9px; background:#fffbeb; border-radius:8px; border:1px solid #fde68a;">
+          <strong style="color:#92400e;">⑤ Python Planner</strong>
+          <span class="mono">S1+S2 daemon</span>
+        </div>
+      </div>
+      <div class="stat-line" style="margin-top: 8px; padding-top: 7px; font-size: 11px;">
+        <span>Bound to <span class="mono">127.0.0.1</span>, isolated from RL shards.</span>
+      </div>
+    </div>
+
+    <!-- SVG ARROWS -->
+    <svg class="arrows" viewBox="0 0 1456 856" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <marker id="arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#059669" />
+        </marker>
+        <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#2563eb" />
+        </marker>
+        <marker id="arr-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#7c3aed" />
+        </marker>
+        <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#d97706" />
+        </marker>
+        <marker id="arr-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#e11d48" />
+        </marker>
+      </defs>
+
+      <path d="M 294 104 L 358 104" stroke="#059669" stroke-width="2.5" marker-end="url(#arr-emerald)" />
+      <path d="M 362 158 L 326 158 L 326 216 L 147 216 L 147 252" stroke="#7c3aed" stroke-width="2.2" marker-end="url(#arr-violet)" />
+      <path d="M 294 342 L 358 342" stroke="#7c3aed" stroke-width="2.2" stroke-dasharray="5 3" marker-end="url(#arr-violet)" />
+      <path d="M 570 192 L 570 224" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arr-blue)" />
+      <path d="M 896 192 L 896 224" stroke="#d97706" stroke-width="2.2" marker-end="url(#arr-amber)" />
+      <path d="M 1016 294 L 1078 294" stroke="#d97706" stroke-width="2.4" marker-end="url(#arr-amber)" />
+      <path d="M 1078 346 L 1016 346" stroke="#2563eb" stroke-width="2.4" marker-end="url(#arr-blue)" />
+      <path d="M 800 320 L 782 320" stroke="#2563eb" stroke-width="2.4" marker-end="url(#arr-blue)" />
+      <path d="M 502 444 L 502 416" stroke="#e11d48" stroke-width="2.4" stroke-dasharray="5 3" marker-end="url(#arr-rose)" />
+      <path d="M 708 412 L 708 440" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arr-blue)" />
+      <path d="M 502 618 L 502 668" stroke="#e11d48" stroke-width="2.4" marker-end="url(#arr-rose)" />
+      <path d="M 838 618 L 838 668" stroke="#e11d48" stroke-width="2.4" marker-end="url(#arr-rose)" marker-start="url(#arr-rose)" />
+      <path d="M 1016 546 L 1054 546 L 1054 756 L 1078 756" stroke="#059669" stroke-width="2.4" marker-end="url(#arr-emerald)" />
+      <path d="M 1269 616 L 1269 668" stroke="#059669" stroke-width="2.4" marker-end="url(#arr-emerald)" />
+    </svg>
+
+    <!-- FLOATING EDGE LABELS -->
+    <div class="edge-label edge-emerald" style="left: 294px; top: 76px; font-size: 10px; padding: 2px 6px;">Chat / World</div>
+    <div class="edge-label edge-violet" style="left: 162px; top: 204px; font-size: 10px; padding: 2px 8px;">Fuzzy / S1 Gate</div>
+    <div class="edge-label edge-violet" style="left: 296px; top: 315px; font-size: 10px; padding: 2px 6px;">Fast Route</div>
+    <div class="edge-label edge-blue" style="left: 580px; top: 196px; font-size: 10px;">Rule Fast Path</div>
+    <div class="edge-label edge-amber" style="left: 902px; top: 196px; font-size: 10px;">Cmds &amp; Signals</div>
+    <div class="edge-label edge-amber" style="left: 1018px; top: 266px; font-size: 10px; padding: 2px 6px;">Obs/Sig</div>
+    <div class="edge-label edge-blue" style="left: 1018px; top: 356px; font-size: 10px; padding: 2px 6px;">Plan/P4</div>
+    <div class="edge-label edge-rose" style="left: 412px; top: 638px; font-size: 10px;">Guard / Defend</div>
+    <div class="edge-label edge-rose" style="left: 848px; top: 638px; font-size: 10px;">attack_mob 10Hz</div>
+    <div class="edge-label edge-emerald" style="left: 1278px; top: 638px; font-size: 10px;">Chat Reply</div>
+
+  </div>
+</div>
+</body>
+</html>
