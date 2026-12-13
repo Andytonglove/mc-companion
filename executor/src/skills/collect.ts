@@ -51,19 +51,24 @@ import {
   requiresSurfaceSafety,
   requiresTool,
   scanSurfaceCandidates,
+  shouldAllowMiningScaffold,
   unequipMismatchedHand,
   type PathfinderGoals,
   type SurfaceGate,
   type Vec3Like,
 } from './miningSupport.js';
 
-/** Legacy collect per-block budget and limited drop-confirmation window. */
-const BLOCK_BUDGET_MS = 20_000;
+/** Per-block collect budget (fail fast on unreachable cave ledges) and drop-confirmation window. */
+const BLOCK_BUDGET_MS = 12_000;
+const SCAFFOLD_BLOCK_BUDGET_MS = 16_000;
 const DROP_CONFIRM_MS = 800;
 const NEAR_REACH = 4;
 const DROP_NAVIGATION_RANGE = 2.5;
 const PICKUP_POLL_MS = 250;
-const PICKUP_REACH = 1;
+const PICKUP_REACH = 0.5;
+const PICKUP_MAX_RADIUS = 24;
+const PICKUP_TARGET_STALL_MS = 3500;
+const PICKUP_EMPTY_EXIT_MS = 750;
 
 export interface CollectParams extends Record<string, unknown> {
   block: string;
@@ -235,7 +240,13 @@ interface BlockAttempt {
  * stopped (collectblock targets, navigation) and marks the budget exceeded; the
  * native promise is still awaited to settlement, never raced away.
  */
-async function attemptBlock(ctx: SkillContext, bot: Bot, block: Block, signal: AbortSignal): Promise<BlockAttempt> {
+async function attemptBlock(
+  ctx: SkillContext,
+  bot: Bot,
+  block: Block,
+  signal: AbortSignal,
+  budgetMs = BLOCK_BUDGET_MS,
+): Promise<BlockAttempt> {
   const center = { x: block.position.x + 0.5, y: block.position.y + 0.5, z: block.position.z + 0.5 };
   const reach = distance3(bot.entity.position, center);
   let budgetExceeded = false;
@@ -243,7 +254,7 @@ async function attemptBlock(ctx: SkillContext, bot: Bot, block: Block, signal: A
     budgetExceeded = true;
     cancelCollectBlock(ctx, 'collect_blocks');
     releaseNavigation(ctx, 'collect_blocks');
-  }, BLOCK_BUDGET_MS);
+  }, budgetMs);
   try {
     if (reach <= NEAR_REACH) {
       await tracked(ctx, 'dig', bot.dig(block));
@@ -472,7 +483,18 @@ export const collectBlocksSkill: SkillDefinition<CollectParams> = {
           continue;
         }
         const before = countItems(bot, dropNames);
-        const attempt = await attemptBlock(ctx, bot, block, signal);
+        const allowScaffold = shouldAllowMiningScaffold(bot, block.position);
+        applyCollectBlockMovements(bot, {
+          allowScaffold,
+          excludeScaffoldNames: [blockName, ...dropNames],
+        });
+        const attempt = await attemptBlock(
+          ctx,
+          bot,
+          block,
+          signal,
+          allowScaffold ? SCAFFOLD_BLOCK_BUDGET_MS : BLOCK_BUDGET_MS,
+        );
         if (!attempt.ok) {
           if (attempt.aborted) throw new AbortError(attempt.reason ?? 'task aborted');
           if (attempt.unknownEffect) {
@@ -598,18 +620,32 @@ function pickupPreconditions(_ctx: SkillContext, params?: Partial<PickupParams>)
   return { ok: reasons.length === 0, reasons };
 }
 
-function nearestDroppedItem(bot: Bot): { key: string; position: Vec3Like } | null {
-  let best: { key: string; position: Vec3Like } | null = null;
-  let bestDistance = Number.POSITIVE_INFINITY;
+function nearestDroppedItem(
+  bot: Bot,
+  skippedKeys?: ReadonlySet<string>,
+  maxRadius = PICKUP_MAX_RADIUS,
+): { key: string; position: Vec3Like; distance: number } | null {
+  let best: { key: string; position: Vec3Like; distance: number } | null = null;
+  let bestDistance = maxRadius;
   for (const entity of droppedEntities(bot)) {
+    const key = entity.id != null ? `entity:${entity.id}` : `pos:${positionKey(entity.position)}`;
+    if (skippedKeys?.has(key)) continue;
     const distance = distance3(entity.position, bot.entity.position);
     if (distance < bestDistance) {
       bestDistance = distance;
-      const key = entity.id != null ? `entity:${entity.id}` : `pos:${positionKey(entity.position)}`;
-      best = { key, position: entity.position };
+      best = { key, position: entity.position, distance };
     }
   }
   return best;
+}
+
+function totalInventoryCount(bot: Bot): number {
+  const items = (bot as any).inventory?.items?.() ?? [];
+  let total = 0;
+  for (const it of items) {
+    if (it && typeof it.count === 'number' && it.count > 0) total += it.count;
+  }
+  return total;
 }
 
 /**
@@ -648,28 +684,71 @@ export const pickupItemsSkill: SkillDefinition<PickupParams> = {
     }
     rememberOwnerToken(ctx, 'pickup_items');
     const bot = ctx.bot;
+    applyRestrictedMovements(bot);
+    const beforeTotal = totalInventoryCount(bot);
     const durationMs = seconds * 1000;
     const startedAt = Date.now();
     const deadline = startedAt + durationMs;
     let approached = 0;
     let targetKey: string | null = null;
+    let targetStartedAt = 0;
+    let targetBestDist = Number.POSITIVE_INFINITY;
+    let lastProgressAt = 0;
+    let nudgedCurrent = false;
+    let emptySince: number | null = null;
+    const skippedKeys = new Set<string>();
     try {
       for (;;) {
         ensureNotAborted(signal);
-        const remaining = deadline - Date.now();
+        const now = Date.now();
+        const remaining = deadline - now;
         if (remaining <= 0) break;
-        const target = nearestDroppedItem(bot);
+        const target = nearestDroppedItem(bot, skippedKeys, PICKUP_MAX_RADIUS);
         if (target) {
+          emptySince = null;
           if (target.key !== targetKey) {
             bot.pathfinder.setGoal(
               new goals.GoalNear(target.position.x, target.position.y, target.position.z, PICKUP_REACH),
             );
             approached += 1;
             targetKey = target.key;
+            targetStartedAt = now;
+            targetBestDist = target.distance;
+            lastProgressAt = now;
+            nudgedCurrent = false;
+          } else {
+            if (target.distance < targetBestDist - 0.25) {
+              targetBestDist = target.distance;
+              lastProgressAt = now;
+            } else if (
+              !nudgedCurrent &&
+              target.distance <= 2.4 &&
+              Math.abs(target.position.y - bot.entity.position.y) <= 1.2 &&
+              !(bot.pathfinder as any).isMoving?.() &&
+              now - targetStartedAt >= 750
+            ) {
+              // Tight close-range nudge when pathfinder stopped slightly outside pickup range.
+              nudgedCurrent = true;
+              bot.pathfinder.setGoal(
+                new goals.GoalNear(target.position.x, target.position.y, target.position.z, 0.2),
+              );
+            } else if (now - lastProgressAt >= PICKUP_TARGET_STALL_MS) {
+              // This dropped item is unreachable/stuck; skip it and move on to the next one.
+              skippedKeys.add(target.key);
+              releaseNavigation(ctx, 'pickup_items');
+              targetKey = null;
+              continue;
+            }
           }
-        } else if (targetKey != null) {
-          releaseNavigation(ctx, 'pickup_items');
-          targetKey = null;
+        } else {
+          if (targetKey != null) {
+            releaseNavigation(ctx, 'pickup_items');
+            targetKey = null;
+          }
+          if (approached > 0 && seconds >= 5) {
+            if (emptySince == null) emptySince = now;
+            else if (now - emptySince >= PICKUP_EMPTY_EXIT_MS) break;
+          }
         }
         await sleepAbortable(Math.min(remaining, PICKUP_POLL_MS), signal);
       }
@@ -689,12 +768,14 @@ export const pickupItemsSkill: SkillDefinition<PickupParams> = {
     releaseNavigation(ctx, 'pickup_items');
     ensureNotAborted(signal);
     const elapsed = Date.now() - startedAt;
+    const pickedUp = Math.max(0, totalInventoryCount(bot) - beforeTotal);
+    const skipped = skippedKeys.size;
     return {
       ok: true,
       effectState: 'known',
       retrySafe: true,
-      metrics: { approached, seconds },
-      data: { kind: 'pickup_finished', approached, seconds, durationMs: elapsed },
+      metrics: { approached, pickedUp, skipped, seconds },
+      data: { kind: 'pickup_finished', approached, pickedUp, skipped, seconds, durationMs: elapsed },
     };
   },
   cancel(ctx): void {

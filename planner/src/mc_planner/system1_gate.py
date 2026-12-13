@@ -337,7 +337,7 @@ def bind_system1_action(
         return None
 
     if stance == "self_supply":
-        need = recommend_survival_action(observation)
+        need = recommend_survival_action(observation, world_memory=world_memory)
         if (
             need is not None
             and need.skill_id

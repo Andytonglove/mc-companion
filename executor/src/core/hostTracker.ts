@@ -62,6 +62,16 @@ const INTERACTABLE_BLOCKS = new Set([
   'chest',
   'trapped_chest',
   'barrel',
+  'copper_chest',
+  'exposed_copper_chest',
+  'weathered_copper_chest',
+  'oxidized_copper_chest',
+  'waxed_copper_chest',
+  'waxed_exposed_copper_chest',
+  'waxed_weathered_copper_chest',
+  'waxed_oxidized_copper_chest',
+  'spawner',
+  'end_portal_frame',
   'white_bed',
   'red_bed',
   'blue_bed',
@@ -137,6 +147,41 @@ function readHostSprinting(entity: any): boolean {
   if (!entity) return false;
   if (typeof entity.sprinting === 'boolean') return entity.sprinting;
   return readEntityFlag(entity, 0x08) ?? false;
+}
+
+function isBedBlockAt(bot: Bot, pos: Vec3Like, requireOccupied: boolean): boolean {
+  const blockAt = (bot as any)?.blockAt;
+  if (typeof blockAt !== 'function') return false;
+  const bx = Math.floor(pos.x);
+  const by = Math.floor(pos.y);
+  const bz = Math.floor(pos.z);
+  for (let dx = -1; dx <= 1; dx += 1) {
+    for (let dz = -1; dz <= 1; dz += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        try {
+          const blk = blockAt.call(bot, new Vec3(bx + dx, by + dy, bz + dz));
+          const name = bareName(blk?.name);
+          if (!name || !name.endsWith('_bed')) continue;
+          if (!requireOccupied) return true;
+          const props = typeof blk.getProperties === 'function' ? blk.getProperties() : blk._properties;
+          if (props && (props.occupied === true || props.occupied === 'true')) return true;
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function readHostSleepingDirect(bot: Bot, entity: any): boolean {
+  if (!entity) return false;
+  if (entity.isSleeping === true) return true;
+  if (entity.pose === 2 || entity.pose === 'sleeping') return true;
+  const meta = entity.metadata;
+  if (Array.isArray(meta) && meta[6] === 2) return true;
+  if (entity.position && isBedBlockAt(bot, entity.position, true)) return true;
+  return false;
 }
 
 function readHostEquipment(entity: any): {
@@ -270,6 +315,13 @@ const NEARBY_RESOURCE_BLOCKS = new Set<string>([
   'deepslate_gold_ore',
   'diamond_ore',
   'deepslate_diamond_ore',
+  'emerald_ore',
+  'deepslate_emerald_ore',
+  'lapis_ore',
+  'deepslate_lapis_ore',
+  'redstone_ore',
+  'deepslate_redstone_ore',
+  'ancient_debris',
   'oak_log',
   'birch_log',
   'spruce_log',
@@ -335,8 +387,11 @@ export function readWorldSnapshot(bot: Bot, originPos: Vec3Like): WorldSnapshot 
           if (INTERACTABLE_BLOCKS.has(name)) {
             nearby.add(name);
           } else if (NEARBY_RESOURCE_BLOCKS.has(name)) {
-            // Only report resources that actually have at least one exposed face
-            // (never report ores 100% buried inside solid rock as "visible resources").
+            // Skip ores far above/below the bot (e.g. high cave ceilings or deep pits)
+            // that are not reasonably reachable on foot.
+            if (Math.abs(py - originPos.y) > 5) continue;
+            // Only report resources that actually have at least one dry exposed face
+            // (never report ores 100% buried inside solid rock or underwater as visible resources).
             let exposed = typeof blockAt !== 'function';
             if (!exposed) {
               const dirs: ReadonlyArray<readonly [number, number, number]> = [
@@ -353,7 +408,6 @@ export function readWorldSnapshot(bot: Bot, originPos: Vec3Like): WorldSnapshot 
                 if (
                   nbName &&
                   (AIR_LIKE_BLOCKS.has(nbName) ||
-                    nbName === 'water' ||
                     nbName === 'torch' ||
                     nbName === 'wall_torch' ||
                     nbName === 'short_grass' ||
@@ -431,6 +485,9 @@ export class HostTracker {
   private lookingAtBotSince: number | null = null;
   private lastStareSignalTs = 0;
   private lastSneakWaveSignalTs = 0;
+  private hostSleepSince: number | null = null;
+  private hostSleepingConfirmed = false;
+  private lastSleepSignalTs = 0;
 
   private currentActivity: HostActivity = 'unknown';
   private lastDayPhase: DayPhase = 'unknown';
@@ -470,6 +527,7 @@ export class HostTracker {
     on('entityHurt', (entity: any) => this.handleEntityHurt(entity));
     on('blockUpdate', (oldBlock: any, newBlock: any) => this.handleBlockUpdate(oldBlock, newBlock));
     on('entitySpawn', (entity: any) => this.handleEntitySpawn(entity));
+    on('message', (jsonMsg: any) => this.handleSystemMessage(jsonMsg));
 
     this.sample();
     this.timer = setInterval(() => this.sample(), this.sampleMs);
@@ -588,6 +646,7 @@ export class HostTracker {
       armor: eq.armor,
       sneaking,
       sprinting,
+      sleeping: this.hostSleepingConfirmed || readHostSleepingDirect(this.bot, entity),
       lookingAtBot,
       gazeTarget,
       activity,
@@ -620,6 +679,8 @@ export class HostTracker {
     if (!hostEntity?.position) {
       this.prevSneaking = false;
       this.lookingAtBotSince = null;
+      this.hostSleepSince = null;
+      this.hostSleepingConfirmed = false;
       return;
     }
 
@@ -665,6 +726,28 @@ export class HostTracker {
       }
     } else {
       this.lookingAtBotSince = null;
+    }
+
+    // 4.5. Host sleeping / resting at bed detection (generic across 1.21.6 pose/occupied/stillness)
+    const isSleepTime = phase === 'dusk' || phase === 'night';
+    const directSleep = readHostSleepingDirect(this.bot, hostEntity);
+    const stillAtBed = isSleepTime && this.recentDisplacement < 0.35 && isBedBlockAt(this.bot, hostPos, false);
+    if (isSleepTime && (directSleep || stillAtBed)) {
+      if (this.hostSleepSince === null) this.hostSleepSince = now;
+      // Require brief persistence (>= 2.5s) so walking past a bed never false-triggers.
+      if (now - this.hostSleepSince >= 2500) {
+        this.hostSleepingConfirmed = true;
+        if (now - this.lastSleepSignalTs >= 25_000 && distanceToBot <= 20) {
+          this.lastSleepSignalTs = now;
+          this.emitSignal('social_cue', 'host_sleeping', '玩家已经上床休息了', {
+            distance: Math.round(distanceToBot * 10) / 10,
+            directSleep,
+          });
+        }
+      }
+    } else {
+      this.hostSleepSince = null;
+      this.hostSleepingConfirmed = false;
     }
 
     // 5. Activity shift detection
@@ -804,6 +887,52 @@ export class HostTracker {
         distance: Math.round(dBot * 10) / 10,
       });
     }
+  }
+
+  private handleSystemMessage(jsonMsg: any): void {
+    const translate = typeof jsonMsg?.translate === 'string' ? jsonMsg.translate : '';
+    if (!translate.startsWith('death.')) return;
+    const rawVictim = Array.isArray(jsonMsg?.with) ? jsonMsg.with[0] : undefined;
+    const victimName =
+      typeof rawVictim === 'string'
+        ? rawVictim
+        : typeof rawVictim?.text === 'string' && rawVictim.text.length > 0
+          ? rawVictim.text
+          : typeof rawVictim?.toString === 'function'
+            ? String(rawVictim.toString())
+            : '';
+    const text = typeof jsonMsg?.toString === 'function' ? String(jsonMsg.toString()) : '';
+    const matchesHost =
+      victimName.trim() === this.hostPlayer ||
+      (victimName.trim().length === 0 && text.startsWith(`${this.hostPlayer} `));
+    if (!matchesHost) return;
+    const botName = typeof (this.bot as any)?.username === 'string' ? (this.bot as any).username : '';
+    if (botName && this.hostPlayer === botName) return;
+
+    const now = this.now();
+    const livePos = this.getHostEntity()?.position;
+    const recentPos =
+      livePos && Number.isFinite(livePos.x) && Number.isFinite(livePos.y) && Number.isFinite(livePos.z)
+        ? { x: livePos.x, y: livePos.y, z: livePos.z }
+        : this.lastHostPos && now - this.lastHostPos.ts <= 60_000
+          ? { ...this.lastHostPos.pos }
+          : null;
+    if (!recentPos) return;
+
+    const rawDim = (this.bot as any)?.game?.dimension;
+    const dimension =
+      typeof rawDim === 'string' && rawDim.length > 0 ? rawDim.replace(/^minecraft:/, '') : 'overworld';
+    this.noteCoopMilestone(
+      'host_died',
+      `${this.hostPlayer} died at (${Math.round(recentPos.x)}, ${Math.round(recentPos.y)}, ${Math.round(recentPos.z)})`,
+      {
+        player: this.hostPlayer,
+        position: recentPos,
+        dimension,
+        cause: text || translate,
+        diedAt: now / 1000,
+      },
+    );
   }
 
   private inferActivity(now: number, gazeTarget: HostGazeTarget | null): HostActivity {

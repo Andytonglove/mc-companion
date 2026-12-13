@@ -41,6 +41,7 @@ import type {
 import { PRIORITY } from '../core/types.js';
 import { sleepAbortable, tracked } from '../skills/abortable.js';
 import { HOSTILE_WHITELIST } from '../skills/combat.js';
+import { applyRestrictedMovements } from '../skills/miningSupport.js';
 import {
   applyNvnCombatAction,
   buildLiveNvnPayload,
@@ -722,7 +723,17 @@ function isSafeFleeStep(bot: Bot, self: { x: number; y: number; z: number }, yaw
   const fx = -Math.sin(yaw);
   const fz = -Math.cos(yaw);
   const baseY = Math.floor(self.y);
-  for (const dist of [1.2, 2.2]) {
+  let hasFloorContext = false;
+  try {
+    const under = blockAt.call(bot, new Vec3(Math.floor(self.x), baseY - 1, Math.floor(self.z)));
+    const underName = bareBlockName(under?.name);
+    hasFloorContext = Boolean(
+      under && underName && underName !== 'air' && underName !== 'cave_air' && underName !== 'void_air',
+    );
+  } catch {
+    hasFloorContext = false;
+  }
+  for (const dist of [1.0, 2.0]) {
     const tx = Math.floor(self.x + fx * dist);
     const tz = Math.floor(self.z + fz * dist);
     try {
@@ -742,7 +753,7 @@ function isSafeFleeStep(bot: Bot, self: { x: number; y: number; z: number }, yaw
           break;
         }
       }
-      if (!solidBelow) return false;
+      if (hasFloorContext && !solidBelow) return false;
     } catch {
       return true;
     }
@@ -750,16 +761,24 @@ function isSafeFleeStep(bot: Bot, self: { x: number; y: number; z: number }, yaw
   return true;
 }
 
-function chooseSafeFleeYaw(bot: Bot, self: { x: number; y: number; z: number }, awayYaw: number): number {
-  const offsets = [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2];
+function chooseSafeFleeYaw(bot: Bot, self: { x: number; y: number; z: number }, awayYaw: number): number | null {
+  const offsets = [
+    0,
+    Math.PI / 4,
+    -Math.PI / 4,
+    Math.PI / 2,
+    -Math.PI / 2,
+    (3 * Math.PI) / 4,
+    (-3 * Math.PI) / 4,
+  ];
   for (const offset of offsets) {
     const candidate = awayYaw + offset;
     if (isSafeFleeStep(bot, self, candidate)) return candidate;
   }
-  return awayYaw;
+  return null;
 }
 
-function findNearestDryShore(bot: Bot, radius = 6): { x: number; y: number; z: number } | null {
+function findNearestDryShore(bot: Bot, radius = 14): { x: number; y: number; z: number } | null {
   const anyBot: any = bot;
   const self = anyBot?.entity?.position;
   if (!self || typeof anyBot?.blockAt !== 'function') return null;
@@ -771,7 +790,7 @@ function findNearestDryShore(bot: Bot, radius = 6): { x: number; y: number; z: n
   for (let dx = -radius; dx <= radius; dx += 1) {
     for (let dz = -radius; dz <= radius; dz += 1) {
       if (dx === 0 && dz === 0) continue;
-      for (let dy = 0; dy <= 2; dy += 1) {
+      for (let dy = -1; dy <= 2; dy += 1) {
         const tx = sx + dx;
         const ty = sy + dy;
         const tz = sz + dz;
@@ -812,20 +831,50 @@ async function fleeAwayFrom(ctx: SkillContext, signal: AbortSignal, targetPos: a
   const bot: any = ctx.bot;
   const self = bot.entity?.position;
   if (!self || !targetPos) return;
-  // Face away from the threat, steering around water/lava/cliffs when possible.
-  const dx = self.x - targetPos.x;
-  const dz = self.z - targetPos.z;
-  const awayYaw = Math.atan2(-dx, -dz);
-  const yaw = chooseSafeFleeYaw(ctx.bot, self, awayYaw);
-  await applyBodyLook(ctx.bot, yaw, 0, true);
-  bot.setControlState?.('forward', true);
-  bot.setControlState?.('sprint', true);
+  const computeAwayYaw = (pos: { x: number; y: number; z: number }): number =>
+    Math.atan2(-(pos.x - targetPos.x), -(pos.z - targetPos.z));
+
+  let activeYaw = chooseSafeFleeYaw(ctx.bot, self, computeAwayYaw(self));
+  if (activeYaw != null) {
+    await applyBodyLook(ctx.bot, activeYaw, 0, true);
+    bot.setControlState?.('sneak', false);
+    bot.setControlState?.('forward', true);
+    bot.setControlState?.('sprint', true);
+  } else {
+    // Surrounded by cliff/water/lava: hold sneak at edge instead of jumping off.
+    bot.setControlState?.('forward', false);
+    bot.setControlState?.('sprint', false);
+    bot.setControlState?.('sneak', true);
+  }
   const deadline = Date.now() + durationMs;
   try {
     while (Date.now() < deadline && !signal.aborted) {
-      // Never sink underwater while fleeing.
+      const curPos = bot.entity?.position;
       const water = readWaterState(ctx.bot);
-      bot.setControlState?.('jump', water.inWater);
+      if (water.inWater) {
+        bot.setControlState?.('sneak', false);
+        bot.setControlState?.('jump', true);
+      } else if (curPos) {
+        if (activeYaw == null || !isSafeFleeStep(ctx.bot, curPos, activeYaw)) {
+          const nextYaw = chooseSafeFleeYaw(ctx.bot, curPos, computeAwayYaw(curPos));
+          if (nextYaw != null) {
+            activeYaw = nextYaw;
+            await applyBodyLook(ctx.bot, activeYaw, 0, true);
+            bot.setControlState?.('sneak', false);
+            bot.setControlState?.('forward', true);
+            bot.setControlState?.('sprint', true);
+            bot.setControlState?.('jump', false);
+          } else {
+            activeYaw = null;
+            bot.setControlState?.('forward', false);
+            bot.setControlState?.('sprint', false);
+            bot.setControlState?.('jump', false);
+            bot.setControlState?.('sneak', true);
+          }
+        } else {
+          bot.setControlState?.('jump', false);
+        }
+      }
       const waitMs = Math.min(100, Math.max(0, deadline - Date.now()));
       if (waitMs > 0) await sleepAbortable(waitMs, signal);
     }
@@ -833,6 +882,7 @@ async function fleeAwayFrom(ctx: SkillContext, signal: AbortSignal, targetPos: a
     bot.setControlState?.('forward', false);
     bot.setControlState?.('sprint', false);
     bot.setControlState?.('jump', false);
+    bot.setControlState?.('sneak', false);
   }
 }
 
@@ -873,32 +923,48 @@ const selfPreservationSkill: SkillDefinition<{ mode?: string; targetId?: number;
       if (mode === 'oxygen') {
         bot.setControlState?.('jump', true);
         let steeringShore = false;
-        try {
-          const shore = findNearestDryShore(ctx.bot, 6);
+        const aimTowardDryShore = async (): Promise<boolean> => {
+          const shore = findNearestDryShore(ctx.bot, 14);
           const host = hostEntity(ctx.bot, ctx.hostPlayer);
           const self = bot.entity?.position;
-          const escapeTarget =
-            shore ??
-            (host?.position && self && distance(self, host.position) <= 18 && !isWaterBlockName(bareBlockName(bot.blockAt?.(new Vec3(Math.floor(host.position.x), Math.floor(host.position.y), Math.floor(host.position.z)))?.name))
-              ? host.position
-              : null);
+          const hostDry =
+            host?.position &&
+            self &&
+            distance(self, host.position) <= 24 &&
+            !isWaterBlockName(
+              bareBlockName(
+                bot.blockAt?.(
+                  new Vec3(Math.floor(host.position.x), Math.floor(host.position.y), Math.floor(host.position.z)),
+                )?.name,
+              ),
+            );
+          const escapeTarget = shore ?? (hostDry ? host.position : null);
           if (escapeTarget && self) {
             const yaw = Math.atan2(-(escapeTarget.x - self.x), -(escapeTarget.z - self.z));
             await applyBodyLook(ctx.bot, yaw, 0, true);
             bot.setControlState?.('forward', true);
-            steeringShore = true;
+            return true;
           }
+          return false;
+        };
+        try {
+          steeringShore = await aimTowardDryShore();
           for (let i = 0; i < 40; i++) {
             const water = readWaterState(ctx.bot);
             const oxygen = typeof bot.oxygenLevel === 'number' ? bot.oxygenLevel : 20;
-            // Exit once we've climbed onto dry land, or surfaced with comfortable oxygen.
+            // Exit once we've climbed completely onto dry land.
             if (!water.inWater) break;
-            if (!water.headInWater && oxygen >= 18 && !steeringShore) break;
+            // Re-steer toward nearest dry bank every 300ms so we climb onto shore
+            // rather than bobbing in place and ping-ponging with regroup.
+            if (i > 0 && i % 3 === 0) {
+              steeringShore = await aimTowardDryShore();
+            }
+            if (!water.headInWater && oxygen >= 18 && !steeringShore && i >= 12) break;
             await sleepAbortable(100, signal);
           }
         } finally {
           bot.setControlState?.('jump', false);
-          if (steeringShore) bot.setControlState?.('forward', false);
+          bot.setControlState?.('forward', false);
         }
         return { ok: true, data: { action: 'surface', oxygen: typeof bot.oxygenLevel === 'number' ? bot.oxygenLevel : 20 } };
       }
@@ -1176,6 +1242,7 @@ const regroupSkill: SkillDefinition<{ distance?: number; durationMs?: number }> 
     const goals = loadGoals();
     if (goals && bot.pathfinder?.setGoal) {
       try {
+        applyRestrictedMovements(ctx.bot);
         bot.pathfinder.setGoal(new goals.GoalNear(host.position.x, host.position.y, host.position.z, range));
         await sleepAbortable(durationMs, signal);
         return { ok: true, data: { mode: 'pathfinder', range } };
@@ -1519,7 +1586,7 @@ export class ReflexEngine {
 
     let mode: string | null = null;
     if (lava) mode = 'lava';
-    else if (water.headInWater || (water.inWater && oxygen <= 14)) mode = 'oxygen';
+    else if ((water.inWater || water.headInWater) && oxygen <= 10) mode = 'oxygen';
     else if (burning === true) mode = 'flee';
     else if (canEat && (health <= 8 || food <= 16)) mode = 'eat';
     else if ((health <= 8 || food <= 10) && threat) mode = 'flee';
@@ -1692,6 +1759,19 @@ export class ReflexEngine {
 
   private triggerRegroup(): Candidate | null {
     if (this.deps.movementAllowed && !this.deps.movementAllowed()) return null;
+    // Never preempt a task that is already moving toward the host or traveling to
+    // an explicit destination (e.g. player "回家拿斧头" travel, go_to_host, follow),
+    // and do not fight selfPreservation(oxygen) while the bot is still swimming in water.
+    const current = this.safeCurrentTask();
+    if (
+      current &&
+      (current.skillId === 'go_to_host' || current.skillId === 'follow' || current.skillId === 'travel')
+    ) {
+      return null;
+    }
+    if (readWaterState(this.deps.bot).inWater) {
+      return null;
+    }
     const host = hostEntity(this.deps.bot, this.deps.hostPlayer);
     const self = (this.bot as any).entity?.position;
     if (!host?.position || !self) return null;

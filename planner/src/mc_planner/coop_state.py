@@ -19,7 +19,8 @@ from typing import Any, Literal, Mapping
 AutonomyLevel = Literal["obedient", "partner", "lively"]
 
 MAX_DIALOGUE_TURNS = 10
-DEFAULT_PROPOSAL_TTL_S = 90.0
+DEFAULT_PROPOSAL_TTL_S = 45.0
+DEFAULT_SHARED_GOAL_TTL_S = 180.0
 DEFAULT_THINK_COOLDOWN_S = 28.0
 DEFAULT_SYSTEM1_COOLDOWN_S = 4.0
 DEFAULT_SPEAK_COOLDOWN_S = 40.0
@@ -46,6 +47,14 @@ _ACCEPT_WORDS = frozenset(
         "走吧",
         "走起",
         "去吧",
+        "你去吧",
+        "去看看",
+        "去看吧",
+        "你拿吧",
+        "拿吧",
+        "去拿吧",
+        "拿点吧",
+        "翻翻吧",
         "干吧",
         "来吧",
         "嗯",
@@ -53,8 +62,16 @@ _ACCEPT_WORDS = frozenset(
         "ok",
         "okay",
         "yes",
+        "yep",
+        "yeah",
         "sure",
+        "alright",
         "go",
+        "go ahead",
+        "do it",
+        "sounds good",
+        "lets go",
+        "let's go",
     }
 )
 
@@ -79,6 +96,10 @@ _REJECT_WORDS = frozenset(
         "nope",
         "nah",
         "cancel",
+        "nevermind",
+        "never mind",
+        "no thanks",
+        "skip",
     }
 )
 
@@ -95,6 +116,8 @@ _QUIET_PATTERNS = (
     "听令模式",
     "be quiet",
     "quiet mode",
+    "silent mode",
+    "shush",
 )
 
 _LIVELY_PATTERNS = (
@@ -106,6 +129,9 @@ _LIVELY_PATTERNS = (
     "朋友模式",
     "正常说话",
     "lively mode",
+    "chatty mode",
+    "partner mode",
+    "talk again",
 )
 
 
@@ -237,6 +263,7 @@ class CoopState:
         self.shared_goal: str = ""
         self.host_role: str = ""
         self.bot_role: str = ""
+        self.roles_updated_at: float = 0.0
         self.active_coop_activity: str = ""
         self.active_coop_at: float = 0.0
         self.quiet_until: float = 0.0
@@ -268,13 +295,32 @@ class CoopState:
         shared_goal: str | None = None,
         host_role: str | None = None,
         bot_role: str | None = None,
+        now: float | None = None,
     ) -> None:
+        updated = False
         if isinstance(shared_goal, str) and shared_goal.strip():
             self.shared_goal = shared_goal.strip()[:120]
+            updated = True
         if isinstance(host_role, str) and host_role.strip():
             self.host_role = host_role.strip()[:120]
+            updated = True
         if isinstance(bot_role, str) and bot_role.strip():
             self.bot_role = bot_role.strip()[:120]
+            updated = True
+        if updated:
+            self.roles_updated_at = self._clock() if now is None else float(now)
+
+    def clear_stale_roles(self, *, ttl_s: float = DEFAULT_SHARED_GOAL_TTL_S, now: float | None = None) -> None:
+        if not (self.shared_goal or self.host_role or self.bot_role):
+            return
+        if self.roles_updated_at <= 0.0:
+            return
+        ts = self._clock() if now is None else float(now)
+        if ts - self.roles_updated_at > ttl_s:
+            self.shared_goal = ""
+            self.host_role = ""
+            self.bot_role = ""
+            self.roles_updated_at = 0.0
 
     def set_proposal(
         self,
@@ -316,6 +362,13 @@ class CoopState:
             return None
         return prop if prop.is_active(ts) else None
 
+    def clear_pending_proposal(self) -> None:
+        """Retire any pending proposal once conversation moves on to a new topic/command."""
+        prop = self.pending_proposal
+        if prop is not None and prop.status == "pending":
+            prop.status = "expired"
+        self.pending_proposal = None
+
     def resolve_proposal(
         self, decision: Literal["accept", "reject"], *, now: float | None = None
     ) -> Proposal | None:
@@ -328,6 +381,7 @@ class CoopState:
                 shared_goal=prop.shared_goal,
                 host_role=prop.host_role,
                 bot_role=prop.bot_role,
+                now=now,
             )
         else:
             prop.status = "rejected"
@@ -446,7 +500,7 @@ class CoopState:
         return last is None or (ts - last) >= cooldown_s
 
     def is_duplicate_proactive_line(
-        self, text: str, *, within_s: float = 180.0, now: float | None = None
+        self, text: str, *, within_s: float = 360.0, now: float | None = None
     ) -> bool:
         norm = _norm_short(text)
         if not norm:
@@ -473,6 +527,7 @@ class CoopState:
     # -- prompt formatting & persistence ------------------------------------
     def format_context_zh(self, *, now: float | None = None) -> str:
         ts = self._clock() if now is None else float(now)
+        self.clear_stale_roles(now=ts)
         lines: list[str] = []
         mode_zh = {"obedient": "安静听令", "partner": "稳重搭子", "lively": "活泼朋友"}.get(
             self.autonomy, self.autonomy
@@ -504,6 +559,7 @@ class CoopState:
             "sharedGoal": self.shared_goal,
             "hostRole": self.host_role,
             "botRole": self.bot_role,
+            "rolesUpdatedAt": self.roles_updated_at,
             "quietUntil": self.quiet_until,
             "pendingProposal": self.pending_proposal.to_dict() if self.pending_proposal else None,
             "dialogueHistory": [t.to_dict() for t in self.dialogue_history[-MAX_DIALOGUE_TURNS:]],
@@ -525,6 +581,8 @@ class CoopState:
             self.host_role = raw["hostRole"]
         if isinstance(raw.get("botRole"), str):
             self.bot_role = raw["botRole"]
+        if isinstance(raw.get("rolesUpdatedAt"), (int, float)):
+            self.roles_updated_at = float(raw["rolesUpdatedAt"])
         if isinstance(raw.get("quietUntil"), (int, float)):
             self.quiet_until = float(raw["quietUntil"])
         prop_raw = raw.get("pendingProposal")

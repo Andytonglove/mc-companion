@@ -24,8 +24,9 @@ from typing import Any, Literal, Mapping, Sequence
 from .arbiter.state_summary import summarize_observation
 from .coop_state import CoopState, Proposal
 from .dialogue import sanitize_chat
+from .i18n import LanguageTracker, reply_language_instruction
 from .model_client import ModelClient, ModelError
-from .protocol import SKILL_CATALOG, validate_skill_params
+from .protocol import CRAFTABLE_ITEMS, SKILL_CATALOG, validate_skill_params
 from .survival_needs import format_ore_stock_zh, recommend_survival_action
 from .system1_gate import System1Gate, System1Verdict
 from .world_memory import WorldMemory
@@ -102,7 +103,10 @@ _SELF_SUPPLY_LIVESTOCK = frozenset({"chicken", "cow", "pig", "sheep", "rabbit"})
 
 _DUSK_TEXT_RE = re.compile(r"(天黑|天快黑|入夜|太阳快?落山|夜里|夜晚)")
 _ACTION_PROMISE_RE = re.compile(
-    r"(我这就|我马上|我先去|我去帮你|我去挖|我去砍|我去采|我去捡|我这就去|我这就合|我这就做|我来合|我来挖|我来帮你|我贴过去|我靠过去|我帮你挖|我给你|给你[，,！!～~]*接着|先分你)"
+    r"(我这就|我马上|这就去|马上去|我先去|我去帮你|我去挖|我去砍|我去采|我去捡|我去掏|我去取|我去箱子|去箱子里|我去翻|翻翻|我这就去|我这就合|我这就做|我这就给|我来合|我来挖|我来帮你|我贴过去|我靠过去|我帮你挖|我帮你取|我帮你掏|我帮你做|我给你|先帮你|拿点能用|拿点东西|给你[，,！!～~]*接着|先分你|跟我走|跟紧我|我带你|带你回|带路|我领路|前面带路|先带路)"
+)
+_NON_MOVEMENT_PROMISE_RE = re.compile(
+    r"(掏|取出来|取出|拿出来|翻翻|翻一翻|拿点|炉子|熔炉|烧|床上|躺|睡|设复活点|复活点|重生点|合[成个把]?|做[一两三四五六七八九十\d]*[个把张面]?|搓[一两\d]*[个把]?|挖|采|砍|打[怪猎猪牛羊鸡兔]|剪|箱子|储箱|插火把|带路|领路|带你回|跟我走|跟紧我|回家)"
 )
 _QUESTION_CUE_RE = re.compile(r"([？?]|要不要|怎么样|行不行|好不好|可以吗|行吗|好吗|吗$)")
 
@@ -112,7 +116,22 @@ def _is_declarative_action_promise(text: str) -> bool:
         return False
     return _ACTION_PROMISE_RE.search(text) is not None
 
-_FENCE_RE = re.compile(r"^```(?:json|JSON)?\s*\n?(.*?)\n?\s*```$", re.DOTALL)
+
+def _action_mismatches_say(skill_id: str, text: str) -> bool:
+    """Detect dummy movement actions (`go_to_host`/`follow`) paired with non-movement promises."""
+    if skill_id not in ("go_to_host", "follow"):
+        return False
+    if not _is_declarative_action_promise(text):
+        return False
+    return _NON_MOVEMENT_PROMISE_RE.search(text) is not None
+
+_EPHEMERAL_OBS_RE = re.compile(
+    r"(正移动|移动中|正在|光照为|已收好|约\d+秒后可收|在攻击|在室内.*活动|在床边|持.+应战|夜里在砍)"
+)
+
+
+def _is_ephemeral_observation(summary: str) -> bool:
+    return _EPHEMERAL_OBS_RE.search(summary or "") is not None
 
 PROACTIVE_SYSTEM_PROMPT = (
     "你是 Minecraft 里懂分寸、贴心陪伴玩家的伙伴。你尊重玩家的节奏与安排，不会擅自乱改地形或打乱玩家的计划。"
@@ -128,16 +147,18 @@ PROACTIVE_SYSTEM_PROMPT = (
     "\"mode\":\"silent|act_quietly|speak_and_or_propose\","
     "\"topic\":\"dusk|build|mine|social|supply|combat|general\","
     "\"say\":\"不超过35字的活泼自然中文短句，带一点朋友感和情绪（mode为silent或act_quietly时留空）\","
-    "\"proposal\":{\"summary\":\"简短提议\",\"skillId\":\"白名单技能或null\",\"params\":{},\"sharedGoal\":\"可选\",\"hostRole\":\"可选\",\"botRole\":\"可选\"},"
+    "\"proposal\":{\"summary\":\"简短提议\",\"skillId\":\"白名单技能(若提议具体行动如砍树/采矿/合成/熔炼务必填对应技能和params，好让玩家回‘好/go’立刻执行)或null\",\"params\":{},\"sharedGoal\":\"可选\",\"hostRole\":\"可选\",\"botRole\":\"可选\"},"
     "\"action\":{\"skillId\":\"白名单动作(见铁律5)\",\"params\":{}},"
-    "\"updateRoles\":{\"sharedGoal\":\"可选\",\"hostRole\":\"可选\",\"botRole\":\"可选\"}"
+    "\"updateRoles\":{\"sharedGoal\":\"可选\",\"hostRole\":\"可选\",\"botRole\":\"可选\"},"
+    "\"remember\":{\"type\":\"preference|standing_order|short_goal|long_goal|observation\",\"key\":\"简短英文稳定键\",\"summary\":\"不超过30字的持久事实(95%轮次填null；严禁记录瞬时移动/打怪/光照/炉子倒计时等流水账，只记长期偏好、明确目标或稀有地标)\"}"
     "}。"
     "铁律："
     "1）一切行动必须基于快照里真实存在的信息：背包没有火把就不填place_torch；在野外露天绝不要主动place_torch浪费火把（只在矿洞/地道/室内暗处才插火把）；快照里没有“地面掉落物”就不填pickup_items；"
     "2）意图透明：当你准备去采稀有矿或捡东西时，优先顺口说一句要去干嘛，别一声不吭突然跑走；微小顺手动作（插火把/搓工具/靠回玩家）可 act_quietly；"
-    "3）言行必须一致：没填可执行 action 时，绝不能在 say 里说“我这就去干/我去挖/我这就合”，必须用征求问句；"
+    "3）言行必须一致：没填对应可执行 action 时，绝不能在 say 里说“我这就去干/我去挖/我这就合/我这就去掏炉子/我去躺床/跟我走/我带你回家”，也绝不能用 go_to_host 充数；若【世界记忆】显示「家坐标：暂未记录」，绝不能假装认路，应诚实说明还没记住家坐标，建议点床设复活点或说「记住这里是我家」；"
     "4）不要重复刚刚说过的话或刚做完的动作，也不要刷屏催促同一话题；"
-    "5）无指令时 action 仅允许：place_torch、pickup_items、go_to_host、follow、share_supply、craft_item(背包已有原料 count<=8)、collect_blocks(仅限附近露面稀有/紧缺矿石 count<=4)、attack_mob(仅限白天安全缺正经口粮且附近动物可见时的猪牛羊鸡兔 count<=2)；"
+    "5）无指令时 action 仅允许：place_torch、pickup_items、go_to_host、follow、share_supply、chest(action=\"inspect\")、craft_item(背包已有原料 count<=8)、collect_blocks(仅限附近露面稀有/紧缺矿石 count<=4)、attack_mob(仅限白天安全缺正经口粮且附近动物可见时的猪牛羊鸡兔 count<=2)；"
+    "当玩家明确允许你翻箱子/从箱子或储箱拿材料时，action 可直接填 chest(action=\"withdraw\", item=\"auto\") 或 chest(action=\"inspect\")，绝不要用 go_to_host 充数；当玩家要求带路去【世界记忆】里已记录的家/地点时，action 可填 travel(x, y, z)；"
     "挖石头/地道、伐木砍树、建造/熔炼/睡觉/存箱等，一律放进 proposal 先问玩家（玩家明确要求时除外）；"
     "6）状态里的生命和饥饿数值是Bot你自己的，系统不提供玩家的血量或饥饿度，绝不能把自己的数值说成“你血量/你饥饿XX”；"
     "7）say 不得以 / 开头，口语自然简短。"
@@ -166,11 +187,16 @@ class ProactiveDecision:
 def _is_low_impact(skill_id: str, params: Mapping[str, Any], *, direct_reply: bool = False) -> bool:
     if skill_id in LOW_IMPACT_SKILLS:
         return True
-    if skill_id == "chest" and params.get("action", "inspect") == "inspect":
+    if skill_id == "chest" and (
+        params.get("action", "inspect") == "inspect"
+        or (direct_reply and params.get("action") == "withdraw")
+    ):
         return True
     if skill_id == "craft_item":
         item = str(params.get("item") or "").split(":")[-1]
         count = int(params.get("count") or 1)
+        if direct_reply:
+            return item in CRAFTABLE_ITEMS and 1 <= count <= 8
         return item in _SELF_SUPPLY_CRAFT_ITEMS and 1 <= count <= 8
     if skill_id == "collect_blocks":
         block = str(params.get("block") or "").split(":")[-1]
@@ -185,11 +211,20 @@ def _is_low_impact(skill_id: str, params: Mapping[str, Any], *, direct_reply: bo
         return block in _SELF_SUPPLY_COLLECT_BLOCKS and 1 <= count <= 8
     if direct_reply and skill_id in ("give_item", "drop_item", "equip_item"):
         return True
+    if direct_reply and skill_id == "smelt" and params.get("action") in ("collect", "start"):
+        return True
+    if direct_reply and skill_id == "sleep" and params.get("setSpawnOnly") is True:
+        return True
+    if direct_reply and skill_id == "travel":
+        return True
     if skill_id == "attack_mob":
         target = str(params.get("target") or "").split(":")[-1]
         count = int(params.get("count") or 1)
         return target in _SELF_SUPPLY_LIVESTOCK and 1 <= count <= 2
     return False
+
+
+_FENCE_RE = re.compile(r"^```(?:json|JSON)?\s*\n?(.*?)\n?\s*```$", re.DOTALL)
 
 
 def _extract_json_object(text: str) -> dict[str, Any] | None:
@@ -322,6 +357,8 @@ def _can_fulfill_skill(
             return any(counts.get(f, 0) >= 1 for f in _FOOD_NAMES)
         return sum(counts.values()) >= 1
     if skill_id == "smelt":
+        if str(params.get("action") or "smelt") == "collect":
+            return True
         inp = params.get("input")
         return isinstance(inp, str) and counts.get(inp.split(":")[-1], 0) >= 1
     return True
@@ -351,6 +388,7 @@ class ProactiveBrain:
         coop: CoopState,
         world_memory: WorldMemory | None = None,
         system1_gate: System1Gate | None = None,
+        lang_tracker: LanguageTracker | None = None,
         clock=time.monotonic,
         wall_clock=time.time,
         log=None,
@@ -359,6 +397,7 @@ class ProactiveBrain:
         self.coop = coop
         self.world_memory = world_memory
         self.system1_gate = system1_gate
+        self.lang = lang_tracker or LanguageTracker()
         self._clock = clock
         self._wall_clock = wall_clock
         self._log = log or (lambda message: None)
@@ -390,11 +429,14 @@ class ProactiveBrain:
         is_direct_host_reply = any(str(s.get("code") or "") == "host_coop_request" for s in signals)
         urgent = any(str(s.get("code") or "") in _URGENT_CODES for s in signals)
 
-        # Never talk to an empty server when the host player is not present!
+        # Never talk to an empty server when the host player is not present,
+        # and avoid noisy proactive chatter/tasks while the host is sleeping in bed.
         if not is_direct_host_reply and isinstance(observation, Mapping):
             host = observation.get("host")
             if not isinstance(host, Mapping) or not host.get("present"):
                 return ProactiveDecision(mode="silent", source="host_absent")
+            if host.get("sleeping") is True:
+                return ProactiveDecision(mode="silent", source="host_sleeping")
 
         # Avoid overlapping proactive proposals when the bot is already busy with a player/plan task.
         current_task = observation.get("currentTask") if isinstance(observation, Mapping) else None
@@ -442,6 +484,7 @@ class ProactiveBrain:
                         cleaned = sanitize_chat(bound.say)
                         if cleaned:
                             say_text = cleaned
+                            self.coop.clear_pending_proposal()
                             self.coop.mark_proactive_spoke(topic=bound.topic, now=now_wall)
                             self.coop.note_proactive_line(cleaned, now=now_wall)
                             self.coop.add_turn("bot", cleaned, now=now_wall)
@@ -472,13 +515,16 @@ class ProactiveBrain:
             decision.system1 = self._verdict_meta(s1_verdict)
             return decision
 
+        lang = self.lang.current()
+        lang_hint = reply_language_instruction(lang)
+        sys_prompt = f"{PROACTIVE_SYSTEM_PROMPT}\n{lang_hint}" if lang_hint else PROACTIVE_SYSTEM_PROMPT
         prompt = self._build_user_prompt(signals, observation, now_wall=now_wall)
         deadline = self._clock() + max(0.5, float(timeout_s))
         t0 = self._clock()
         try:
             res = self.model_client.complete(
                 [
-                    {"role": "system", "content": PROACTIVE_SYSTEM_PROMPT},
+                    {"role": "system", "content": sys_prompt},
                     {"role": "user", "content": prompt},
                 ],
                 max_tokens=PROACTIVE_MAX_TOKENS,
@@ -525,7 +571,10 @@ class ProactiveBrain:
             "【共享协作黑板】\n" + self.coop.format_context_zh(now=now_wall),
         ]
         if self.world_memory is not None:
-            mem = self.world_memory.summarize_for_prompt(now=now_wall)
+            query_hint = " ".join(str(s.get("summary") or "") for s in signals[-3:])
+            mem = self.world_memory.render_context(
+                observation=observation, query_text=query_hint, now=now_wall, max_chars=280
+            )
             if mem:
                 parts.append("【世界记忆】\n" + mem)
         return "\n\n".join(parts)
@@ -564,7 +613,10 @@ class ProactiveBrain:
                 shared_goal=roles.get("sharedGoal") if isinstance(roles.get("sharedGoal"), str) else None,
                 host_role=roles.get("hostRole") if isinstance(roles.get("hostRole"), str) else None,
                 bot_role=roles.get("botRole") if isinstance(roles.get("botRole"), str) else None,
+                now=now_wall,
             )
+
+        self._apply_selective_memory(obj.get("remember"), observation, now_wall=now_wall)
 
         if mode == "silent":
             return self._maybe_autonomous_survival_or_return(
@@ -641,12 +693,18 @@ class ProactiveBrain:
                 direct_reply or self.coop.can_speak_proactively(topic=topic, urgent=urgent, now=now_wall)
             )
             if cleaned and can_say:
+                # Reject dummy movement actions (`go_to_host`/`follow`) paired
+                # with a non-movement promise (e.g. "我这就去炉子掏铁锭！" + go_to_host).
+                if action is not None and _action_mismatches_say(action.skill_id, cleaned):
+                    action = None
+                    action_was_dropped = True
                 if action is None and (action_was_dropped or _is_declarative_action_promise(cleaned)):
                     if (
                         direct_reply
                         and not bot_busy
                         and proposal is not None
                         and proposal.skill_id
+                        and not _action_mismatches_say(proposal.skill_id, cleaned)
                         and _can_fulfill_skill(proposal.skill_id, proposal.params, observation, direct_reply=direct_reply)
                         and _is_low_impact(proposal.skill_id, proposal.params, direct_reply=direct_reply)
                     ):
@@ -659,6 +717,8 @@ class ProactiveBrain:
                         cleaned = None
                 if cleaned:
                     say_text = cleaned
+                    if proposal is None:
+                        self.coop.clear_pending_proposal()
                     if not direct_reply:
                         self.coop.mark_proactive_spoke(topic=topic, now=now_wall)
                         self.coop.note_proactive_line(cleaned, now=now_wall)
@@ -704,7 +764,7 @@ class ProactiveBrain:
             return ProactiveDecision(
                 mode="silent", topic=topic, source="llm", raw_text=raw_text, latency_ms=latency_ms
             )
-        need = recommend_survival_action(observation)
+        need = recommend_survival_action(observation, world_memory=self.world_memory)
         if (
             need is not None
             and need.skill_id
@@ -751,6 +811,54 @@ class ProactiveBrain:
             mode="silent", topic=topic, source="llm", raw_text=raw_text, latency_ms=latency_ms
         )
 
+    def _apply_selective_memory(
+        self,
+        raw_mem: Any,
+        observation: Mapping[str, Any] | None,
+        *,
+        now_wall: float,
+    ) -> None:
+        """Persist validated selective memory items emitted by ProactiveBrain (zero extra LLM calls)."""
+        if self.world_memory is None or not isinstance(raw_mem, Mapping):
+            return
+        mtype = str(raw_mem.get("type") or "").strip().lower()
+        key = str(raw_mem.get("key") or "").strip().lower()[:64]
+        summary = sanitize_chat(str(raw_mem.get("summary") or "").strip()[:50])
+        if not key or not summary:
+            return
+        if mtype in ("short_goal", "long_goal"):
+            horizon = "long_term" if mtype == "long_goal" else "short_term"
+            self.world_memory.upsert_goal(
+                key, horizon, summary, priority=70 if horizon == "long_term" else 60, now=now_wall
+            )
+            return
+        if mtype in ("preference", "standing_order", "observation", "event"):
+            if mtype == "observation" and _is_ephemeral_observation(summary):
+                return
+            x = y = z = None
+            dim: str | None = None
+            if mtype == "observation" and isinstance(observation, Mapping):
+                bot = observation.get("bot")
+                if isinstance(bot, Mapping):
+                    if isinstance(bot.get("dimension"), str):
+                        dim = bot["dimension"]
+                    pos = bot.get("position")
+                    if isinstance(pos, Mapping) and all(
+                        isinstance(pos.get(k), (int, float)) for k in ("x", "y", "z")
+                    ):
+                        x, y, z = float(pos["x"]), float(pos["y"]), float(pos["z"])
+            self.world_memory.remember(
+                mtype,
+                key,
+                summary,
+                x=x,
+                y=y,
+                z=z,
+                dimension=dim,
+                salience=0.8 if mtype in ("standing_order", "preference") else 0.65,
+                now=now_wall,
+            )
+
     def _deterministic_fallback(
         self,
         signals: Sequence[Mapping[str, Any]],
@@ -766,14 +874,24 @@ class ProactiveBrain:
         interactables = set(world.get("nearbyInteractables") or []) if isinstance(world, Mapping) else set()
         has_bed = any(isinstance(b, str) and b.endswith("_bed") for b in interactables)
 
+        lang = self.lang.current()
         if "phase_dusk" in codes and self.coop.can_speak_proactively(topic="dusk", urgent=True, now=now_wall):
-            msg = (
-                "快天黑啦！附近正好有床，要不要先睡一觉过夜？"
-                if has_bed
-                else "太阳快落山啦！咱们今晚是继续干活还是先找地方过夜？"
-            )
+            if lang == "en":
+                msg = (
+                    "Sun's going down — there's a bed nearby, want to sleep through the night?"
+                    if has_bed
+                    else "Sun's setting! Should we keep going or set up shelter for the night?"
+                )
+            else:
+                msg = (
+                    "快天黑啦！附近正好有床，要不要先睡一觉过夜？"
+                    if has_bed
+                    else "太阳快落山啦！咱们今晚是继续干活还是先找地方过夜？"
+                )
             prop = self.coop.set_proposal(
-                "睡觉过夜" if has_bed else "准备过夜落脚点",
+                ("sleep through the night" if lang == "en" else "睡觉过夜")
+                if has_bed
+                else ("prepare shelter for the night" if lang == "en" else "准备过夜落脚点"),
                 skill_id="sleep" if has_bed else None,
                 topic="dusk",
                 now=now_wall,
@@ -783,20 +901,28 @@ class ProactiveBrain:
             return ProactiveDecision(mode="speak_and_or_propose", topic="dusk", say=msg, proposal=prop, source="fallback")
 
         if "host_sneak_wave" in codes and self.coop.can_speak_proactively(topic="social", urgent=True, now=now_wall):
-            msg = "哈哈我看见你蹲起啦，接下来咱们干点啥？"
+            msg = (
+                "Haha I saw your sneak-wave — what are we up to next?"
+                if lang == "en"
+                else "哈哈我看见你蹲起啦，接下来咱们干点啥？"
+            )
             self.coop.mark_proactive_spoke(topic="social", now=now_wall)
             self.coop.add_turn("bot", msg, now=now_wall)
             return ProactiveDecision(mode="speak_and_or_propose", topic="social", say=msg, source="fallback")
 
         if "activity_building" in codes and self.coop.can_speak_proactively(topic="build", urgent=False, now=now_wall):
-            msg = "你在搭落脚点啦？要不要我去多砍点木头顺便帮你看后背？"
+            msg = (
+                "Building a base? Want me to chop some extra wood and watch your back?"
+                if lang == "en"
+                else "你在搭落脚点啦？要不要我去多砍点木头顺便帮你看后背？"
+            )
             prop = self.coop.set_proposal(
-                "去砍6个木头支援搭房子",
+                "chop 6 oak logs to help build" if lang == "en" else "去砍6个木头支援搭房子",
                 skill_id="collect_blocks",
                 params={"block": "oak_log", "count": 6},
-                shared_goal="一起搭落脚点过夜",
-                host_role="搭建落脚点框架",
-                bot_role="收集木头并协助照明护背",
+                shared_goal="build shelter together" if lang == "en" else "一起搭落脚点过夜",
+                host_role="build structure" if lang == "en" else "搭建落脚点框架",
+                bot_role="gather wood and guard" if lang == "en" else "收集木头并协助照明护背",
                 topic="build",
                 now=now_wall,
             )

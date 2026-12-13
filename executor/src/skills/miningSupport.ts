@@ -116,12 +116,60 @@ export function applyRestrictedMovements(bot: Bot): MovementSettings | null {
   return movements;
 }
 
+const SAFE_ESCAPE_SCAFFOLD_NAMES = [
+  'dirt',
+  'cobblestone',
+  'cobbled_deepslate',
+  'netherrack',
+  'sandstone',
+] as const;
+
+export const MINING_SCAFFOLD_MIN_DY = 2;
+export const MINING_SCAFFOLD_MAX_DY = 7;
+
+export function scaffoldBlockIdsFor(bot: Bot, excludeNames?: readonly string[]): number[] {
+  const excluded = new Set((excludeNames ?? []).map((n) => stripNamespace(n)));
+  const blocksByName = (bot as unknown as { registry?: { blocksByName?: Record<string, { id?: number }> } })
+    .registry?.blocksByName;
+  const scaffoldIds: number[] = [];
+  if (blocksByName) {
+    for (const name of SAFE_ESCAPE_SCAFFOLD_NAMES) {
+      if (excluded.has(name)) continue;
+      const id = blocksByName[name]?.id;
+      if (typeof id === 'number') scaffoldIds.push(id);
+    }
+  }
+  return scaffoldIds;
+}
+
 /**
- * Configures `mineflayer-collectblock`'s internal Movements so it never towers
- * up on 1x1 pillars or spams scaffolding bridges while collecting blocks, while
- * keeping `canDig = true` (high `digCost`) so `safeToBreak(targetBlock)` passes.
+ * True when a mining target sits 2..7 blocks above the bot's current feet so
+ * placing 1..3 cheap scaffold blocks lets the bot reach cave-wall ores/logs
+ * safely without ever building tall fall-hazard towers (`maxDropDown = 3`).
  */
-export function applyCollectBlockMovements(bot: Bot): MovementSettings | null {
+export function shouldAllowMiningScaffold(bot: Bot, targetPos: Vec3Like): boolean {
+  const feetY = bot.entity?.position?.y;
+  if (typeof feetY !== 'number' || !Number.isFinite(feetY)) return false;
+  const dy = Math.floor(targetPos.y) - Math.floor(feetY);
+  return dy >= MINING_SCAFFOLD_MIN_DY && dy <= MINING_SCAFFOLD_MAX_DY;
+}
+
+export interface CollectBlockMovementsOptions {
+  allowScaffold?: boolean;
+  excludeScaffoldNames?: readonly string[];
+}
+
+/**
+ * Configures `mineflayer-collectblock`'s internal Movements. By default, 1x1
+ * towering and scaffolding stay disabled; when `allowScaffold` is true for an
+ * elevated target (`dy` in 2..7), cheap natural scaffold blocks are enabled
+ * with high `placeCost` and `maxDropDown = 3` so natural slopes are still
+ * preferred and stepping back down takes zero fall damage.
+ */
+export function applyCollectBlockMovements(
+  bot: Bot,
+  opts?: CollectBlockMovementsOptions,
+): MovementSettings | null {
   const api = pathfinderRuntime();
   if (!api) return null;
   const collectBlock = (bot as unknown as { collectBlock?: { movements?: MovementSettings } }).collectBlock;
@@ -130,8 +178,12 @@ export function applyCollectBlockMovements(bot: Bot): MovementSettings | null {
     const movements = new api.Movements(bot);
     movements.canDig = true;
     (movements as unknown as { digCost?: number }).digCost = 30;
-    movements.allow1by1towers = false;
-    movements.scafoldingBlocks = [];
+    const allowScaffold = opts?.allowScaffold === true;
+    movements.allow1by1towers = allowScaffold;
+    movements.scafoldingBlocks = allowScaffold ? scaffoldBlockIdsFor(bot, opts?.excludeScaffoldNames) : [];
+    if (allowScaffold) {
+      (movements as unknown as { placeCost?: number }).placeCost = 10;
+    }
     movements.maxDropDown = 3;
     movements.allowParkour = false;
     collectBlock.movements = movements;
@@ -141,13 +193,47 @@ export function applyCollectBlockMovements(bot: Bot): MovementSettings | null {
   }
 }
 
-const SAFE_ESCAPE_SCAFFOLD_NAMES = [
-  'dirt',
-  'cobblestone',
-  'cobbled_deepslate',
-  'netherrack',
-  'sandstone',
-] as const;
+/**
+ * Safe bounded scaffolding movements for elevated `mine_blocks` targets: never
+ * digs through terrain (`canDig = false`) and caps drop height at `3` blocks,
+ * while allowing 1..3 cheap natural blocks to step up to cave-wall blocks.
+ */
+export function createMiningScaffoldMovements(
+  bot: Bot,
+  excludeScaffoldNames?: readonly string[],
+): MovementSettings | null {
+  const api = pathfinderRuntime();
+  if (!api) return null;
+  try {
+    const movements = new api.Movements(bot);
+    movements.canDig = false;
+    movements.maxDropDown = 3;
+    movements.allowParkour = false;
+    movements.allow1by1towers = true;
+    (movements as unknown as { placeCost?: number }).placeCost = 10;
+    movements.scafoldingBlocks = scaffoldBlockIdsFor(bot, excludeScaffoldNames);
+    return movements;
+  } catch {
+    return null;
+  }
+}
+
+export function applyMiningScaffoldMovements(
+  bot: Bot,
+  excludeScaffoldNames?: readonly string[],
+): MovementSettings | null {
+  const movements = createMiningScaffoldMovements(bot, excludeScaffoldNames);
+  if (!movements) return null;
+  const pathfinder = (bot as { pathfinder?: Pathfinder }).pathfinder;
+  if (!pathfinder) return null;
+  try {
+    if (typeof pathfinder.setMovements === 'function') pathfinder.setMovements(movements);
+    else (pathfinder as unknown as { movements?: MovementSettings }).movements = movements;
+  } catch {
+    return null;
+  }
+  return movements;
+}
 
 /**
  * Safe stuck-recovery movements: never digs through structures (`canDig=false`)
@@ -165,16 +251,7 @@ export function createTerrainEscapeMovements(bot: Bot): MovementSettings | null 
     movements.allowParkour = true;
     movements.allow1by1towers = true;
     (movements as unknown as { placeCost?: number }).placeCost = 8;
-    const blocksByName = (bot as unknown as { registry?: { blocksByName?: Record<string, { id?: number }> } })
-      .registry?.blocksByName;
-    const scaffoldIds: number[] = [];
-    if (blocksByName) {
-      for (const name of SAFE_ESCAPE_SCAFFOLD_NAMES) {
-        const id = blocksByName[name]?.id;
-        if (typeof id === 'number') scaffoldIds.push(id);
-      }
-    }
-    movements.scafoldingBlocks = scaffoldIds;
+    movements.scafoldingBlocks = scaffoldBlockIdsFor(bot);
     return movements;
   } catch {
     return null;
@@ -430,6 +507,7 @@ const TOOL_MATERIAL_RANK: Record<string, number> = {
   wooden: 1,
   golden: 1,
   stone: 2,
+  copper: 2.5,
   iron: 3,
   diamond: 4,
   netherite: 5,
@@ -818,8 +896,10 @@ export function scanSurfaceCandidates(bot: Bot, options: SurfaceScanOptions): Ve
     if (belowA !== belowB) return belowA - belowB;
     const da = horizontalDistance(origin, a);
     const db = horizontalDistance(origin, b);
-    const scoreA = Math.hypot(da, Math.abs(a.y - originY) * 1.5);
-    const scoreB = Math.hypot(db, Math.abs(b.y - originY) * 1.5);
+    const dya = Math.abs(a.y - originY);
+    const dyb = Math.abs(b.y - originY);
+    const scoreA = Math.hypot(da, dya * 2.5) + (dya > 3 ? 6 : 0);
+    const scoreB = Math.hypot(db, dyb * 2.5) + (dyb > 3 ? 6 : 0);
     if (Math.abs(scoreA - scoreB) > 1e-6) return scoreA - scoreB;
     if (da !== db) return da - db;
     if (a.y !== b.y) return b.y - a.y;

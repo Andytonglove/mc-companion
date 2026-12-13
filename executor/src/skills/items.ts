@@ -182,9 +182,18 @@ function droppedItemInfo(entity: any): { name: string; id: number | null; count:
   }
   const metadata = Array.isArray(entity.metadata) ? entity.metadata : [];
   if (id == null) {
-    // 1.21.6 keeps the item id at metadata index 8; the fake harness uses 0.
+    // 1.21.6 keeps the item slot at metadata index 8 (often an object with
+    // `itemId` or `type`); the fake harness uses index 0 as a numeric item id.
     const candidate = metadata[8] ?? metadata[0];
-    if (typeof candidate === 'number') id = candidate;
+    if (typeof candidate === 'number') {
+      id = candidate;
+    } else if (candidate && typeof candidate === 'object') {
+      const slot = candidate as { itemId?: unknown; type?: unknown; itemCount?: unknown; count?: unknown };
+      if (typeof slot.itemId === 'number') id = slot.itemId;
+      else if (typeof slot.type === 'number') id = slot.type;
+      if (count == null && typeof slot.itemCount === 'number') count = slot.itemCount;
+      else if (count == null && typeof slot.count === 'number') count = slot.count;
+    }
   }
   if (id != null) {
     const def = registry.items[id];
@@ -274,26 +283,115 @@ async function tossStacks(
     record.delivered = Math.max(0, Math.min(record.count, Math.floor(amount)));
   };
 
+  // In Minecraft 1.21.6, `spawn_entity` (`entitySpawn`) arrives BEFORE
+  // `entity_metadata` (`entityUpdate`), so `droppedItemInfo(entity)` is often
+  // null at spawn time. Track newly spawned item entities until metadata
+  // arrives or the host collects them right away.
+  const unidentifiedSpawns = new Map<number, { entity: any; spawnPos: { x: number; y: number; z: number } | null }>();
+  const pendingGoneIds = new Set<number>();
+  const pendingHostCollects = new Map<number, number | null>();
+
+  const isDroppedItemEntity = (entity: any): boolean => {
+    if (!entity || typeof entity !== 'object') return false;
+    const entityName = typeof entity.name === 'string' ? entity.name : '';
+    return !entityName || ['item', 'Item', 'item_stack'].includes(entityName);
+  };
+
+  const bindEntityToRecord = (entityId: number, record: TossRecord): void => {
+    record.entityIds.push(entityId);
+    entityToRecord.set(entityId, record);
+    unidentifiedSpawns.delete(entityId);
+    if (pendingGoneIds.has(entityId)) {
+      pendingGoneIds.delete(entityId);
+      record.gone = true;
+    }
+    if (pendingHostCollects.has(entityId)) {
+      const rawCount = pendingHostCollects.get(entityId) ?? null;
+      pendingHostCollects.delete(entityId);
+      record.collectedByHost = true;
+      if (rawCount != null) {
+        record.rawPickupCount = rawCount;
+        applyDelivery(record, rawCount);
+      } else if (record.gone) {
+        applyDelivery(record, record.count);
+      }
+    }
+  };
+
+  const tryMatchEntity = (
+    entity: any,
+    fallbackPos?: { x: number; y: number; z: number } | null,
+  ): TossRecord | null => {
+    if (!entity || typeof entity.id !== 'number') return null;
+    const existing = entityToRecord.get(entity.id);
+    if (existing) return existing;
+    const info = droppedItemInfo(entity);
+    if (!info || !allowedNames.has(info.name)) return null;
+    const pos = fallbackPos ?? entity.position;
+    const record = records.find(
+      (candidate) =>
+        candidate.name === info.name &&
+        candidate.entityIds.length === 0 &&
+        !candidate.failed &&
+        (candidate.itemId == null || info.id == null || candidate.itemId === info.id) &&
+        withinTossRegion(pos, candidate.origin),
+    );
+    if (!record) return null;
+    bindEntityToRecord(entity.id, record);
+    return record;
+  };
+
+  const tryMatchUnidentifiedOnHostCollect = (entityId: number): TossRecord | null => {
+    const trackedSpawn = unidentifiedSpawns.get(entityId);
+    if (!trackedSpawn) return null;
+    const byMeta = tryMatchEntity(trackedSpawn.entity, trackedSpawn.spawnPos);
+    if (byMeta) return byMeta;
+    // Host picked up the item before entity_metadata arrived: match the first
+    // still-unmatched toss record whose origin is within the toss region.
+    const pos = trackedSpawn.spawnPos ?? trackedSpawn.entity?.position;
+    const record = records.find(
+      (candidate) =>
+        candidate.entityIds.length === 0 &&
+        !candidate.failed &&
+        withinTossRegion(pos, candidate.origin),
+    );
+    if (!record) return null;
+    bindEntityToRecord(entityId, record);
+    return record;
+  };
+
   const onSpawn = (entity: any): void => {
     if (!entity || typeof entity.id !== 'number') return;
     if (oldIds.has(entity.id)) return;
-    const info = droppedItemInfo(entity);
-    if (!info || !allowedNames.has(info.name)) return;
-    const record = records.find(
-      (candidate) => candidate.name === info.name && candidate.entityIds.length === 0 && !candidate.failed,
-    );
-    if (!record) return;
-    if (record.itemId != null && info.id != null && record.itemId !== info.id) return;
-    if (!withinTossRegion(entity.position, record.origin)) return;
-    record.entityIds.push(entity.id);
-    entityToRecord.set(entity.id, record);
+    if (!isDroppedItemEntity(entity)) return;
+    if (tryMatchEntity(entity)) return;
+    const pos = entity.position
+      ? { x: entity.position.x, y: entity.position.y, z: entity.position.z }
+      : null;
+    unidentifiedSpawns.set(entity.id, { entity, spawnPos: pos });
+  };
+
+  const onUpdate = (entity: any): void => {
+    if (!entity || typeof entity.id !== 'number') return;
+    if (oldIds.has(entity.id) || entityToRecord.has(entity.id)) return;
+    const trackedSpawn = unidentifiedSpawns.get(entity.id);
+    if (!trackedSpawn) return;
+    tryMatchEntity(entity, trackedSpawn.spawnPos);
   };
 
   const onCollect = (collector: any, collected: any): void => {
     if (!collected || typeof collected.id !== 'number') return;
-    const record = entityToRecord.get(collected.id);
-    if (!record) return;
     if (!isHostCollector(bot, hostPlayer, collector)) return;
+    let record = entityToRecord.get(collected.id);
+    if (!record) {
+      record = tryMatchEntity(collected) ?? tryMatchUnidentifiedOnHostCollect(collected.id) ?? undefined;
+    }
+    if (!record) {
+      if (!oldIds.has(collected.id) && isDroppedItemEntity(collected)) {
+        pendingHostCollects.set(collected.id, null);
+      }
+      return;
+    }
     record.collectedByHost = true;
     if (record.rawPickupCount == null) {
       // Without a server count the full stack needs both events; if the
@@ -307,7 +405,12 @@ async function tossStacks(
   const onGone = (entity: any): void => {
     if (!entity || typeof entity.id !== 'number') return;
     const record = entityToRecord.get(entity.id);
-    if (!record) return;
+    if (!record) {
+      if (unidentifiedSpawns.has(entity.id) || pendingHostCollects.has(entity.id)) {
+        pendingGoneIds.add(entity.id);
+      }
+      return;
+    }
     record.gone = true;
     if (!record.collectedByHost) return;
     applyDelivery(record, record.rawPickupCount ?? record.count);
@@ -319,12 +422,23 @@ async function tossStacks(
   const onRawCollect = (packet: any): void => {
     if (!packet || typeof packet !== 'object') return;
     const collectedId = packet.collectedEntityId;
-    const record = typeof collectedId === 'number' ? entityToRecord.get(collectedId) : undefined;
-    if (!record) return;
+    if (typeof collectedId !== 'number') return;
     const collectorId = packet.collectorEntityId;
     const host = hostEntity(bot, hostPlayer);
     const hostId = host && typeof host.id === 'number' ? host.id : null;
     if (hostId == null || collectorId !== hostId) return;
+    let record = entityToRecord.get(collectedId);
+    if (!record) {
+      const ent = (bot as any).entities?.[collectedId];
+      record = (ent ? tryMatchEntity(ent) : null) ?? tryMatchUnidentifiedOnHostCollect(collectedId) ?? undefined;
+    }
+    if (!record) {
+      if (!oldIds.has(collectedId)) {
+        const rawCount = typeof packet.pickupItemCount === 'number' ? packet.pickupItemCount : null;
+        pendingHostCollects.set(collectedId, rawCount);
+      }
+      return;
+    }
     const count = typeof packet.pickupItemCount === 'number' ? packet.pickupItemCount : record.count;
     record.rawPickupCount = count;
     record.collectedByHost = true;
@@ -332,6 +446,7 @@ async function tossStacks(
   };
 
   (bot as any).on('entitySpawn', onSpawn);
+  (bot as any).on('entityUpdate', onUpdate);
   (bot as any).on('playerCollect', onCollect);
   (bot as any).on('entityGone', onGone);
   if (client && typeof client.on === 'function') client.on('collect', onRawCollect);
@@ -399,6 +514,7 @@ async function tossStacks(
     return { ok: true, records, droppedCount };
   } finally {
     (bot as any).removeListener('entitySpawn', onSpawn);
+    (bot as any).removeListener('entityUpdate', onUpdate);
     (bot as any).removeListener('playerCollect', onCollect);
     (bot as any).removeListener('entityGone', onGone);
     if (client && typeof client.removeListener === 'function') client.removeListener('collect', onRawCollect);

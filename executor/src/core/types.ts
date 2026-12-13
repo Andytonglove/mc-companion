@@ -178,6 +178,7 @@ export interface HostSnapshot {
   };
   sneaking?: boolean;
   sprinting?: boolean;
+  sleeping?: boolean;
   lookingAtBot?: boolean;
   gazeTarget?: HostGazeTarget | null;
   activity?: HostActivity;

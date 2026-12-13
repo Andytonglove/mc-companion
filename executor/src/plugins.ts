@@ -18,6 +18,7 @@
  */
 import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
+import { getActiveRegistry } from './skills/params.js';
 
 type PluginFn = (bot: any, options?: any) => void;
 
@@ -103,12 +104,184 @@ function addedListeners(before: readonly Function[], after: readonly Function[])
   return added;
 }
 
+const GROUND_SETTLE_POLL_MS = 25;
+const GROUND_SETTLE_MAX_MS = 250;
+
+export interface DiggingPatchReport {
+  materialsPatched: number;
+  blocksPatched: number;
+  digWrapped: boolean;
+}
+
+function inferMineableMaterial(reg: any, def: any): string {
+  const harvestTools = def?.harvestTools;
+  const items = reg?.items;
+  if (harvestTools && items) {
+    for (const rawId of Object.keys(harvestTools)) {
+      const name = String(items[rawId]?.name ?? '');
+      if (name.endsWith('_axe')) return 'mineable/axe';
+      if (name.endsWith('_shovel')) return 'mineable/shovel';
+      if (name.endsWith('_hoe')) return 'mineable/hoe';
+      if (name.endsWith('_pickaxe')) return 'mineable/pickaxe';
+    }
+  }
+  return 'mineable/pickaxe';
+}
+
+/**
+ * Repairs `minecraft-data` 1.21.x `incorrect_for_*` material corruption where
+ * 93 pickaxe blocks (iron/lapis/copper/gold/diamond/redstone/emerald ores,
+ * obsidian, ancient_debris, copper blocks, etc.) get `incorrect_for_wooden_tool`
+ * as their `material`, which omits stone/iron/diamond/netherite pickaxes and
+ * inflates Mineflayer's `digTime()` by 4x-9x (making the bot keep swinging for
+ * seconds after the server's breaking crack animation already finished).
+ */
+export function patchDiggingMaterials(reg: any): { materialsPatched: number; blocksPatched: number } {
+  if (!reg || typeof reg !== 'object') return { materialsPatched: 0, blocksPatched: 0 };
+  const materials = reg.materials as Record<string, Record<string, number>> | undefined;
+  const pickaxeMat = materials?.['mineable/pickaxe'];
+  if (!materials || !pickaxeMat || typeof pickaxeMat !== 'object') {
+    return { materialsPatched: 0, blocksPatched: 0 };
+  }
+
+  let materialsPatched = 0;
+  let blocksPatched = 0;
+
+  for (const matKey of Object.keys(materials)) {
+    if (!matKey.startsWith('incorrect_for_')) continue;
+    const entry = materials[matKey];
+    if (!entry || typeof entry !== 'object') continue;
+    const pickKeys = Object.keys(pickaxeMat);
+    const alreadySynced =
+      Object.keys(entry).length === pickKeys.length &&
+      pickKeys.every((k) => entry[k] === pickaxeMat[k]);
+    if (alreadySynced) continue;
+    for (const k of Object.keys(entry)) delete entry[k];
+    for (const [k, v] of Object.entries(pickaxeMat)) entry[k] = v;
+    materialsPatched++;
+  }
+
+  const seen = new Set<any>();
+  const patchBlockDef = (def: any): void => {
+    if (!def || typeof def !== 'object' || seen.has(def)) return;
+    seen.add(def);
+    if (typeof def.material === 'string' && def.material.startsWith('incorrect_for_')) {
+      const targetMat = inferMineableMaterial(reg, def);
+      if (materials[targetMat]) {
+        def.material = targetMat;
+        blocksPatched++;
+      }
+    }
+  };
+
+  if (Array.isArray(reg.blocksArray)) {
+    for (const def of reg.blocksArray) patchBlockDef(def);
+  }
+  if (reg.blocksByName && typeof reg.blocksByName === 'object') {
+    for (const def of Object.values(reg.blocksByName)) patchBlockDef(def);
+  }
+  if (reg.blocksByStateId && typeof reg.blocksByStateId === 'object') {
+    for (const def of Object.values(reg.blocksByStateId)) patchBlockDef(def);
+  }
+
+  return { materialsPatched, blocksPatched };
+}
+
+/**
+ * Wraps `bot.dig` once so that if digging starts during the 1-3 tick airborne
+ * window right after stepping/jumping off a ledge (`!onGround && !isInWater`),
+ * the bot waits briefly (up to 250ms) to land before Mineflayer snapshots
+ * `bot.digTime(block)` with a stale 5x airborne penalty.
+ */
+export function wrapDigForGroundSettle(
+  bot: Bot,
+  opts?: { pollMs?: number; maxWaitMs?: number },
+): boolean {
+  const anyBot = bot as any;
+  if (typeof anyBot.dig !== 'function' || anyBot.__mcDigGroundWrapped) return false;
+  const pollMs = Math.max(5, Math.floor(opts?.pollMs ?? GROUND_SETTLE_POLL_MS));
+  const maxWaitMs = Math.max(pollMs, Math.floor(opts?.maxWaitMs ?? GROUND_SETTLE_MAX_MS));
+  const origDig = anyBot.dig.bind(bot);
+  anyBot.__mcDigGroundWrapped = true;
+  anyBot.dig = async function digWithGroundSettle(
+    block: unknown,
+    forceLook?: unknown,
+    digFace?: unknown,
+  ): Promise<unknown> {
+    const entity = anyBot.entity;
+    if (entity && entity.onGround === false && !entity.isInWater) {
+      const deadline = Date.now() + maxWaitMs;
+      while (
+        Date.now() < deadline &&
+        anyBot.entity &&
+        anyBot.entity.onGround === false &&
+        !anyBot.entity.isInWater
+      ) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, remaining)));
+      }
+    }
+    return origDig(block, forceLook, digFace);
+  };
+  return true;
+}
+
+export function patchDiggingRegistryAndGroundSettle(
+  bot: Bot,
+  log?: (message: string, extra?: Record<string, unknown>) => void,
+): DiggingPatchReport {
+  const botReg = (bot as any).registry;
+  const activeReg = getActiveRegistry();
+  const r1 = patchDiggingMaterials(botReg);
+  const r2 = activeReg && activeReg !== botReg ? patchDiggingMaterials(activeReg) : { materialsPatched: 0, blocksPatched: 0 };
+  const materialsPatched = r1.materialsPatched + r2.materialsPatched;
+  const blocksPatched = r1.blocksPatched + r2.blocksPatched;
+  const digWrapped = wrapDigForGroundSettle(bot);
+  if (log && (materialsPatched > 0 || blocksPatched > 0 || digWrapped)) {
+    log('digging runtime patched', { materialsPatched, blocksPatched, digWrapped });
+  }
+  return { materialsPatched, blocksPatched, digWrapped };
+}
+
+/**
+ * Wraps `bot.pathfinder.goto` once so a `noPath` (empty-path resolve) or
+ * rejected `goto` never leaks its stale `stateGoal` onto `bot.pathfinder.goal`.
+ * Clears ONLY when `bot.pathfinder.goal === goal` so a successor's newer goal
+ * is never disturbed.
+ */
+export function wrapPathfinderGotoCleanup(bot: Bot): boolean {
+  const pf = (bot as any)?.pathfinder;
+  if (!pf || typeof pf.goto !== 'function' || pf.__mcGotoCleanupWrapped) return false;
+  const origGoto = pf.goto.bind(pf);
+  pf.__mcGotoCleanupWrapped = true;
+  pf.goto = async function gotoWithGoalCleanup(goal: unknown): Promise<unknown> {
+    try {
+      return await origGoto(goal);
+    } finally {
+      if (goal != null && pf.goal === goal) {
+        try {
+          pf.setGoal?.(null);
+        } catch {
+          // ignore cleanup errors on disconnect
+        }
+      }
+    }
+  };
+  return true;
+}
+
 export async function loadPlugins(bot: Bot, opts: LoadPluginsOptions): Promise<PluginReport> {
   if (!bot) throw new Error('loadPlugins requires a bot');
   const log = opts.log;
   const modules: PluginModules = { ...realModules(), ...(opts.plugins ?? {}) };
 
+  // Patch digging materials & airborne ground-settle before plugins initialize
+  // Movements / tool calculators from `bot.registry`.
+  patchDiggingRegistryAndGroundSettle(bot, log);
+
   loadOne(bot, modules.pathfinder, 'mineflayer-pathfinder');
+  wrapPathfinderGotoCleanup(bot);
   loadOne(bot, modules.collectBlock, 'mineflayer-collectblock');
   loadOne(bot, modules.tool, 'mineflayer-tool');
   loadOne(bot, modules.pvp, 'mineflayer-pvp');

@@ -23,6 +23,7 @@ import {
 import { AbortError, ensureNotAborted, sleepAbortable, tracked } from './abortable.js';
 import {
   MAX_SURFACE_CANDIDATES,
+  applyMiningScaffoldMovements,
   applyRestrictedMovements,
   checkSurfaceCandidate,
   expectedDropNames,
@@ -32,6 +33,7 @@ import {
   pickToolFor,
   requiresTool,
   scanSurfaceCandidates,
+  shouldAllowMiningScaffold,
   unequipMismatchedHand,
   type Vec3Like,
 } from './miningSupport.js';
@@ -455,9 +457,16 @@ export const mineBlocksSkill: SkillDefinition<MineBlocksParams> = {
           position.y + 0.5 - anchorPos.y,
           position.z + 0.5 - anchorPos.z,
         );
+        let scaffoldedApproach = false;
         if (distance > TOUCH_DISTANCE) {
           if (typeof bot.pathfinder?.goto !== 'function') return failure('pathfinder_unavailable', dataOf());
-          if (!applyRestrictedMovements(bot)) return failure('pathfinder_unavailable', dataOf());
+          const allowScaffold = shouldAllowMiningScaffold(bot, position);
+          const movApplied = allowScaffold
+            ? (applyMiningScaffoldMovements(bot, [bound.block, ...possibleDropNames(bound.block)]) ??
+              applyRestrictedMovements(bot))
+            : applyRestrictedMovements(bot);
+          if (!movApplied) return failure('pathfinder_unavailable', dataOf());
+          scaffoldedApproach = allowScaffold;
           const goals = pathfinderGoals();
           if (!goals) return failure('pathfinder_unavailable', dataOf());
           ensureNotAborted(signal);
@@ -481,6 +490,16 @@ export const mineBlocksSkill: SkillDefinition<MineBlocksParams> = {
           if (afterDistance > TOUCH_DISTANCE) continue;
           if (Math.hypot(afterPath.x - anchorPos.x, afterPath.z - anchorPos.z) > bound.radius) {
             return failure('bot_out_of_radius', dataOf(), { effectState: 'known', retrySafe: false });
+          }
+          // Scaffolding temporarily equips dirt/cobblestone; restore the mining tool before digging.
+          if (scaffoldedApproach && toolName) {
+            const heldNow = bot.heldItem;
+            if (!heldNow || stripNamespace(heldNow.name ?? '') !== toolName) {
+              const toolItem = inventoryItemByName(bot, toolName);
+              if (toolItem && typeof bot.equip === 'function') {
+                await tracked(ctx, 'equip', Promise.resolve(bot.equip(toolItem, 'hand')));
+              }
+            }
           }
         }
 

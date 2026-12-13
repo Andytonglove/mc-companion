@@ -172,6 +172,20 @@ test('HostTracker aggregates 60s timeline, detects activity shift, sneak-wave, d
     tracker.sample();
     const staticPage = tracker.signalsAfter(cursorAfterChangeBeat);
     assert.equal(staticPage.signals.some((s) => s.kind === 'change_heartbeat'), false);
+
+    // 5. Vanilla death system message for host -> coop_milestone host_died with last host coords
+    hostEntity.position = { x: 88, y: 24, z: 192 };
+    tracker.sample();
+    const beforeDeathCursor = tracker.signalsAfter(0).nextCursor;
+    bot.emit('message', {
+      translate: 'death.attack.arrow',
+      with: [{ text: 'Owner' }, { text: 'Skeleton' }],
+      toString: () => 'Owner was shot by Skeleton',
+    });
+    const deathPage = tracker.signalsAfter(beforeDeathCursor);
+    const deathSig = deathPage.signals.find((s) => s.kind === 'coop_milestone' && s.code === 'host_died');
+    assert.ok(deathSig, 'host_died signal emitted on vanilla death message');
+    assert.deepEqual((deathSig?.data as any)?.position, { x: 88, y: 24, z: 192 });
   } finally {
     tracker.stop();
   }

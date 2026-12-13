@@ -30,6 +30,24 @@ const TOOL_KINDS = ['sword', 'pickaxe', 'axe', 'shovel', 'hoe'] as const;
 const ARMOR_KINDS = ['helmet', 'chestplate', 'leggings', 'boots'] as const;
 const TOOL_MATERIALS = ['wooden', 'stone', 'iron', 'diamond'] as const;
 const ARMOR_MATERIALS = ['iron', 'diamond'] as const;
+const BED_COLORS = [
+  'white',
+  'light_gray',
+  'gray',
+  'black',
+  'brown',
+  'red',
+  'orange',
+  'yellow',
+  'lime',
+  'green',
+  'cyan',
+  'light_blue',
+  'blue',
+  'purple',
+  'magenta',
+  'pink',
+] as const;
 
 function buildWhitelist(): Set<string> {
   const out = new Set<string>();
@@ -39,6 +57,9 @@ function buildWhitelist(): Set<string> {
   for (const wood of WOOD_TYPES) {
     add(`${wood}_planks`);
     add(`${wood}_door`);
+  }
+  for (const color of BED_COLORS) {
+    add(`${color}_bed`);
   }
   add('crafting_table');
   add('stick');
@@ -53,6 +74,12 @@ function buildWhitelist(): Set<string> {
   add('shield');
   add('torch');
   add('iron_door');
+  add('shears');
+  add('bucket');
+  add('bread');
+  add('flint_and_steel');
+  add('bow');
+  add('arrow');
   return out;
 }
 

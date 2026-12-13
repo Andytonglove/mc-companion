@@ -469,3 +469,43 @@ test('pickup_items: defaults, limits and definition match the spec table', () =>
   assert.equal(pickupItemsSkill.cleanupMs, 150);
   assert.equal(typeof pickupItemsSkill.cancel, 'function');
 });
+
+test('pickup_items: skips a stalled unreachable drop and moves on to the next reachable drop', async () => {
+  const harness = createFakeBot({ position: { x: 0, y: 64, z: 0 } });
+  // Closer drop (2.6m) stays unreachable; second drop (4.5m) is reached & removed after skip.
+  harness.spawnEntity({
+    name: 'item',
+    type: 'object',
+    item: 'bone',
+    position: { x: 2.6, y: 66, z: 0 },
+  });
+  const second = harness.spawnEntity({
+    name: 'item',
+    type: 'object',
+    item: 'iron_ingot',
+    position: { x: 4.5, y: 64, z: 0 },
+  });
+  // Simulate pathfinder picking up the second drop once its GoalNear is targeted.
+  let goalsSet = 0;
+  const origSetGoal = harness.bot.pathfinder.setGoal.bind(harness.bot.pathfinder);
+  harness.bot.pathfinder.setGoal = (goal: any) => {
+    origSetGoal(goal);
+    if (goal) {
+      goalsSet += 1;
+      if (goalsSet === 2) {
+        harness.addItem('iron_ingot', 1);
+        harness.removeEntity(second.id);
+      }
+    }
+  };
+  const context = makeContext(harness);
+  const result = await runWithTimeout(
+    pickupItemsSkill.run(context.ctx, { seconds: 6 }, context.signal),
+    8000,
+    'pickup skip stalled',
+  );
+  assert.equal(result.ok, true, result.reason ?? 'run failed');
+  assert.equal(result.data?.approached, 2, 'must skip stalled first item and approach second');
+  assert.equal(result.data?.skipped, 1);
+  assert.equal(result.data?.pickedUp, 1);
+});

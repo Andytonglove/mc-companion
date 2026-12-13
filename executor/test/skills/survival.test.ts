@@ -312,3 +312,200 @@ test('place_torch with skipIfLit skips outdoors under open sky even at night', a
   assert.equal(res.data?.skipped, true);
   assert.equal(res.data?.reason, 'outdoors_skip');
 });
+
+test('sleep with setSpawnOnly=true activates nearby bed during daytime to set respawn point', async () => {
+  const h = makeSurvivalCtx({
+    timeOfDay: 6000,
+    blocks: [{ x: 1, y: 64, z: 0, name: 'white_bed' }],
+  });
+  let activatedBed: string | null = null;
+  (h.ctx.bot as any).activateBlock = async (blk: any) => {
+    activatedBed = blk.name;
+  };
+  assert.equal(sleepSkill.preconditions(h.ctx, { setSpawnOnly: true }).ok, true);
+  const res = await sleepSkill.run(h.ctx, { setSpawnOnly: true }, new AbortController().signal);
+  assert.equal(res.ok, true);
+  assert.equal(res.data?.action, 'set_spawn');
+  assert.equal(activatedBed, 'white_bed');
+});
+
+test('smelt with action=collect retrieves pre-smelted furnace output without input or fuel', async () => {
+  const h = makeSurvivalCtx({
+    inventory: [],
+    blocks: [{ x: 1, y: 64, z: 0, name: 'furnace' }],
+  });
+  let furnaceClosed = false;
+  let readyOutput: { name: string; type: number; count: number } | null = {
+    name: 'iron_ingot',
+    type: 265,
+    count: 6,
+  };
+  (h.ctx.bot as any).openFurnace = async () => ({
+    inputItem: () => null,
+    outputItem: () => readyOutput,
+    async takeOutput() {
+      if (!readyOutput) return;
+      h.inventory.push({ ...readyOutput });
+      readyOutput = null;
+    },
+    close() {
+      furnaceClosed = true;
+    },
+  });
+  assert.equal(smeltSkill.preconditions(h.ctx, { action: 'collect' }).ok, true);
+  const res = await smeltSkill.run(h.ctx, { action: 'collect' }, new AbortController().signal);
+  assert.equal(res.ok, true);
+  assert.equal(res.data?.action, 'collect');
+  assert.equal(res.data?.output, 'iron_ingot');
+  assert.equal(res.data?.produced, 6);
+  assert.equal(h.inventory.find((i) => i.name === 'iron_ingot')?.count, 6);
+  assert.equal(furnaceClosed, true);
+});
+
+test('chest withdraw with item=auto takes missing survival gear, food, and materials', async () => {
+  const h = makeSurvivalCtx({
+    inventory: [],
+    blocks: [{ x: 1, y: 64, z: 0, name: 'chest' }],
+    chestItems: [
+      { name: 'iron_sword', type: 267, count: 1 },
+      { name: 'wooden_sword', type: 268, count: 1 },
+      { name: 'stone_pickaxe', type: 274, count: 1 },
+      { name: 'cooked_beef', type: 364, count: 12 },
+      { name: 'iron_ingot', type: 265, count: 20 },
+    ],
+  });
+  assert.equal(chestSkill.preconditions(h.ctx, { action: 'withdraw', item: 'auto' }).ok, true);
+  const res = await chestSkill.run(h.ctx, { action: 'withdraw', item: 'auto' }, new AbortController().signal);
+  assert.equal(res.ok, true);
+  assert.equal(res.data?.item, 'auto');
+  assert.equal(h.inventory.find((i) => i.name === 'iron_sword')?.count, 1);
+  assert.equal(h.inventory.find((i) => i.name === 'wooden_sword'), undefined, 'must not take inferior wooden_sword when iron_sword is present');
+  assert.equal(h.inventory.find((i) => i.name === 'stone_pickaxe')?.count, 1);
+  assert.equal(h.inventory.find((i) => i.name === 'cooked_beef')?.count, 8);
+  assert.equal(h.inventory.find((i) => i.name === 'iron_ingot')?.count, 8);
+  assert.equal(h.wasChestClosed(), true);
+});
+
+test('sleep skips occupied bed and sleeps in second unoccupied bed, or reports all_beds_occupied', async () => {
+  // 1. Bed #1 is occupied (block property + runtime error), bed #2 is free -> sleeps in bed #2
+  const h = makeSurvivalCtx({
+    timeOfDay: 14000,
+    blocks: [
+      { x: 1, y: 64, z: 0, name: 'white_bed' },
+      { x: 3, y: 64, z: 0, name: 'red_bed' },
+    ],
+  });
+  const anyBot: any = h.ctx.bot;
+  const origBlockAt = anyBot.blockAt.bind(anyBot);
+  anyBot.blockAt = (pos: Vec3) => {
+    const blk = origBlockAt(pos);
+    if (blk.name === 'white_bed') {
+      return { ...blk, getProperties: () => ({ occupied: true }) };
+    }
+    if (blk.name === 'red_bed') {
+      return { ...blk, getProperties: () => ({ occupied: false }) };
+    }
+    return blk;
+  };
+  let sleptBlock: any = null;
+  anyBot.sleep = async (blk: any) => {
+    if (blk.name === 'white_bed') throw new Error('the bed is occupied');
+    sleptBlock = blk;
+  };
+
+  assert.equal(sleepSkill.preconditions(h.ctx, {}).ok, true);
+  const res = await sleepSkill.run(h.ctx, {}, new AbortController().signal);
+  assert.equal(res.ok, true);
+  assert.equal(sleptBlock?.name, 'red_bed');
+  assert.deepEqual(res.data?.position, { x: 3, y: 64, z: 0 });
+
+  // 2. When all nearby beds are occupied -> preconditions fail with all_beds_occupied
+  const hAll = makeSurvivalCtx({
+    timeOfDay: 14000,
+    blocks: [{ x: 1, y: 64, z: 0, name: 'white_bed' }],
+  });
+  const anyBotAll: any = hAll.ctx.bot;
+  const origAllBlockAt = anyBotAll.blockAt.bind(anyBotAll);
+  anyBotAll.blockAt = (pos: Vec3) => {
+    const blk = origAllBlockAt(pos);
+    if (blk.name === 'white_bed') {
+      return { ...blk, getProperties: () => ({ occupied: true }) };
+    }
+    return blk;
+  };
+  const preAll = sleepSkill.preconditions(hAll.ctx, {});
+  assert.equal(preAll.ok, false);
+  assert.equal(preAll.reasons.includes('all_beds_occupied'), true);
+});
+
+test('smelt with action=start loads fuel and input and returns immediately with furnace position and ETA', async () => {
+  const h = makeSurvivalCtx({
+    inventory: [
+      { name: 'chicken', type: 365, count: 4 },
+      { name: 'coal', type: 263, count: 8 },
+    ],
+    blocks: [{ x: 2, y: 64, z: -1, name: 'furnace' }],
+  });
+  let fuelLoaded = 0;
+  let inputLoaded = 0;
+  let closed = false;
+  (h.ctx.bot as any).openFurnace = async () => ({
+    async putFuel(_t: number, _m: unknown, count: number) {
+      fuelLoaded = count;
+    },
+    async putInput(_t: number, _m: unknown, count: number) {
+      inputLoaded = count;
+    },
+    close() {
+      closed = true;
+    },
+  });
+
+  assert.equal(smeltSkill.preconditions(h.ctx, { action: 'start', input: 'chicken', count: 3 }).ok, true);
+  const res = await smeltSkill.run(
+    h.ctx,
+    { action: 'start', input: 'chicken', count: 3, fuel: 'coal' },
+    new AbortController().signal,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.data?.action, 'started');
+  assert.equal(res.data?.input, 'chicken');
+  assert.equal(res.data?.count, 3);
+  assert.equal(res.data?.estimatedReadySec, 30);
+  assert.deepEqual(res.data?.position, { x: 2, y: 64, z: -1 });
+  assert.equal(fuelLoaded, 2);
+  assert.equal(inputLoaded, 3);
+  assert.equal(closed, true);
+});
+
+test('chest withdraw succeeds via chest delta even when MC 1.21.6 inventory lags behind open container window', async () => {
+  const h = makeSurvivalCtx({
+    inventory: [{ name: 'iron_ingot', type: 265, count: 6 }],
+    blocks: [{ x: 1, y: 64, z: 0, name: 'chest' }],
+  });
+  let chestIron = 31;
+  let closed = false;
+  (h.ctx.bot as any).openContainer = async () => ({
+    containerItems: () => (chestIron > 0 ? [{ name: 'iron_ingot', type: 265, count: chestIron }] : []),
+    async withdraw(_type: number, _meta: unknown, count: number) {
+      // Simulate MC 1.21.6: chest loses the stack immediately, while bot.inventory
+      // does not reflect the addition until after container.close().
+      chestIron -= count;
+    },
+    close() {
+      closed = true;
+      const stack = h.inventory.find((i) => i.name === 'iron_ingot');
+      if (stack) stack.count += 1;
+    },
+  });
+
+  const res = await chestSkill.run(
+    h.ctx,
+    { action: 'withdraw', item: 'iron_ingot', count: 1, maxDistance: 8 },
+    new AbortController().signal,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.data?.moved, 1);
+  assert.equal(closed, true);
+  assert.equal(h.inventory.find((i) => i.name === 'iron_ingot')?.count, 7);
+});

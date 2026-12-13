@@ -668,3 +668,25 @@ test('scheduler: onPlanEnd unsubscribe stops future notifications', () => {
   scheduler.notePlanEnd('p2', 'done');
   assert.deepEqual(seen, ['p1:failed']);
 });
+
+test('scheduler: initialSessionId overrides default s-1 and task end logs failure reason', async () => {
+  const logs: Array<{ message: string; extra?: Record<string, unknown> }> = [];
+  const failing = testSkill({
+    id: 'boom',
+    run: async () => ({ ok: false, reason: 'all_beds_occupied', effectState: 'known' }),
+  });
+  const scheduler = new TaskScheduler({
+    bot: {} as any,
+    hostPlayer: 'Owner',
+    observation: () => ({} as any),
+    idleCheck: () => true,
+    skillLookup: (id) => (id === 'boom' ? failing : undefined),
+    initialSessionId: 's-boot-999',
+    log: (message, extra) => logs.push({ message, extra }),
+  });
+  assert.equal(scheduler.sessionId(), 's-boot-999');
+  scheduler.submit(sub('b1', 'boom', { sessionId: 's-boot-999' }));
+  await waitFor(() => scheduler.result('b1') !== null);
+  const endLog = logs.find((l) => l.message === 'task end' && l.extra?.taskId === 'b1');
+  assert.equal(endLog?.extra?.reason, 'all_beds_occupied');
+});

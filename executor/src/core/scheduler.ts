@@ -64,8 +64,18 @@ export interface SchedulerDeps {
   ledger?: TaskLedger;
   cleanupMs?: number;
   idleCheck?: () => boolean | Promise<boolean>;
+  /** Optional diagnostic reporter for which plugin(s) currently hold the body. */
+  busyReasons?: () => string[];
+  /**
+   * Optional safe quiesce hook invoked ONLY when the scheduler has verified zero
+   * active tasks, zero pending runs, zero tracked native ops, and zero stop
+   * waiters, yet plugins still report stale/leaked non-idle state.
+   */
+  quiescePlugins?: () => void;
   skillLookup?: (id: string) => SkillDefinition<any> | undefined;
   nvnCombat?: NvnPolicyPort | null;
+  /** Optional initial session id (defaults to 's-1' for deterministic tests; live process passes a unique boot id). */
+  initialSessionId?: string;
 }
 
 type StopStatus = 'cancelled' | 'preempted' | 'timeout';
@@ -241,6 +251,9 @@ export class TaskScheduler implements SchedulerPort {
 
   constructor(deps: SchedulerDeps) {
     this.deps = deps;
+    if (typeof deps.initialSessionId === 'string' && deps.initialSessionId.trim().length > 0) {
+      this.session = deps.initialSessionId.trim();
+    }
     this.now = deps.now ?? Date.now;
     this.defaultCleanupMs =
       Number.isInteger(deps.cleanupMs) && (deps.cleanupMs as number) > 0 ? (deps.cleanupMs as number) : DEFAULT_CLEANUP_MS;
@@ -461,19 +474,37 @@ export class TaskScheduler implements SchedulerPort {
     if (this.inFlightRuns.size > 0) reasons.push(`${this.inFlightRuns.size} skill run promise(s) still pending`);
 
     if (reasons.length === 0) {
-      let idle = this.idleCache;
-      try {
-        const raw = this.deps.idleCheck ? this.deps.idleCheck() : this.defaultIdleCheck();
-        if (typeof raw === 'boolean') {
-          idle = raw;
-        } else {
+      const readIdle = (): boolean => {
+        try {
+          const raw = this.deps.idleCheck ? this.deps.idleCheck() : this.defaultIdleCheck();
+          if (typeof raw === 'boolean') return raw;
           this.refreshIdle();
-          idle = this.idleCache;
+          return this.idleCache;
+        } catch {
+          return false;
         }
-      } catch {
-        idle = false;
+      };
+      let idle = readIdle();
+      if (!idle && typeof this.deps.quiescePlugins === 'function') {
+        const busyBefore = this.safeBusyReasons();
+        try {
+          this.deps.quiescePlugins();
+        } catch {
+          // ignore quiesce errors and re-check idleness below
+        }
+        idle = readIdle();
+        if (idle) {
+          this.log('quiesced leaked plugin state during clearFault', { busy: busyBefore });
+        }
       }
-      if (!idle) reasons.push('plugins report the body is not idle');
+      if (!idle) {
+        const busy = this.safeBusyReasons();
+        reasons.push(
+          busy.length > 0
+            ? `plugins report the body is not idle (${busy.join(', ')})`
+            : 'plugins report the body is not idle',
+        );
+      }
     }
     if (reasons.length > 0) {
       this.log('clearFault refused', { reasons });
@@ -1026,6 +1057,30 @@ export class TaskScheduler implements SchedulerPort {
     if (this.current === rt) this.current = null;
     this.taskIds.set(rt.task.taskId, 'terminal');
     if (this.stateName !== 'fault') this.stateName = 'idle';
+    // If no task, no tracked native op, and no stop waiter remains, clear any
+    // leaked plugin state (e.g. a pathfinder goal left behind by a noPath goto)
+    // before the next idle task can inherit it and trip STOP_TIMEOUT.
+    if (
+      this.current === null &&
+      this.stateName === 'idle' &&
+      this.bodyOperations === 0 &&
+      this.stopWaiters.size === 0 &&
+      typeof this.deps.quiescePlugins === 'function'
+    ) {
+      try {
+        const raw = this.deps.idleCheck ? this.deps.idleCheck() : this.defaultIdleCheck();
+        if (raw === false) {
+          const busy = this.safeBusyReasons();
+          this.deps.quiescePlugins();
+          this.log('quiesced leaked plugin state after task finish', {
+            taskId: rt.task.taskId,
+            busy,
+          });
+        }
+      } catch {
+        // ignore best-effort post-finish hygiene
+      }
+    }
     const durationMs = Math.max(0, this.now() - rt.startedAt);
     this.emitTerminal({
       taskId: rt.task.taskId,
@@ -1106,6 +1161,7 @@ export class TaskScheduler implements SchedulerPort {
       status: result.status,
       durationMs: result.durationMs,
       effectState: result.effectState,
+      ...(result.reason ? { reason: result.reason } : {}),
     });
 
     const event: TaskEvent = {
@@ -1359,6 +1415,16 @@ export class TaskScheduler implements SchedulerPort {
    * Defensive plugin idleness check. A read error counts as NOT idle: unknown
    * state is never treated as a confirmed stop.
    */
+  private safeBusyReasons(): string[] {
+    if (typeof this.deps.busyReasons !== 'function') return [];
+    try {
+      const reasons = this.deps.busyReasons();
+      return Array.isArray(reasons) ? reasons.filter((r): r is string => typeof r === 'string' && r.length > 0) : [];
+    } catch {
+      return [];
+    }
+  }
+
   private defaultIdleCheck(): boolean {
     const bot = this.deps.bot as unknown as Record<string, any>;
     try {

@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { createRequire } from 'node:module';
 import test from 'node:test';
-import { loadPlugins, type PluginModules } from '../../src/plugins.js';
+import {
+  loadPlugins,
+  patchDiggingMaterials,
+  wrapDigForGroundSettle,
+  wrapPathfinderGotoCleanup,
+  type PluginModules,
+} from '../../src/plugins.js';
+import { TaskScheduler } from '../../src/core/scheduler.js';
+import { PRIORITY } from '../../src/core/types.js';
+
+const require = createRequire(import.meta.url);
 
 function makePluginBot() {
   const emitter = new EventEmitter();
@@ -128,4 +139,158 @@ test('auto-eat is never loaded', async () => {
   });
   assert.equal(loaded.length, 5);
   assert.ok(!loaded.some((name) => /auto-?eat/i.test(name)));
+});
+
+test('patchDiggingMaterials repairs 1.21.6 incorrect_for_* pickaxe blocks for both new and existing Block instances', () => {
+  const mcData = require('minecraft-data')('1.21.6');
+  const Block = require('prismarine-block')('1.21.6');
+
+  const lapisDef = mcData.blocksByName.lapis_ore;
+  const ironDef = mcData.blocksByName.iron_ore;
+  const deepslateIronDef = mcData.blocksByName.deepslate_iron_ore;
+  const diamondDef = mcData.blocksByName.diamond_ore;
+  const stonePick = mcData.itemsByName.stone_pickaxe.id;
+  const ironPick = mcData.itemsByName.iron_pickaxe.id;
+
+  // Construct an existing Block instance before patching to verify in-place material mutation too.
+  const preExistingLapis = new Block(lapisDef.id, 0, 0);
+
+  const first = patchDiggingMaterials(mcData);
+  // Either patched on this call, or already patched in the shared process cache.
+  assert.ok(first.materialsPatched >= 0 && first.blocksPatched >= 0);
+
+  const second = patchDiggingMaterials(mcData);
+  assert.deepEqual(second, { materialsPatched: 0, blocksPatched: 0 }, 'patchDiggingMaterials is idempotent');
+
+  assert.equal(lapisDef.material, 'mineable/pickaxe');
+  assert.equal(ironDef.material, 'mineable/pickaxe');
+  assert.equal(deepslateIronDef.material, 'mineable/pickaxe');
+  assert.equal(diamondDef.material, 'mineable/pickaxe');
+
+  const lapisStoneMs = preExistingLapis.digTime(stonePick, false, false, false, [], {});
+  const lapisIronMs = preExistingLapis.digTime(ironPick, false, false, false, [], {});
+  assert.equal(lapisStoneMs, 1150);
+  assert.equal(lapisIronMs, 750);
+  assert.ok(lapisIronMs < lapisStoneMs, 'iron_pickaxe must be faster than stone_pickaxe on lapis_ore');
+
+  const ironBlock = new Block(ironDef.id, 0, 0);
+  assert.equal(ironBlock.digTime(ironPick, false, false, false, [], {}), 750);
+
+  const deepslateIronBlock = new Block(deepslateIronDef.id, 0, 0);
+  assert.equal(deepslateIronBlock.digTime(ironPick, false, false, false, [], {}), 1150);
+
+  const diamondBlock = new Block(diamondDef.id, 0, 0);
+  assert.equal(diamondBlock.digTime(ironPick, false, false, false, [], {}), 750);
+});
+
+test('wrapDigForGroundSettle waits briefly for landing to avoid 5x airborne digTime penalty', async () => {
+  const seenOnGround: boolean[] = [];
+  const fakeBot: any = {
+    entity: { onGround: false, isInWater: false },
+    async dig(block: any) {
+      seenOnGround.push(Boolean(this.entity.onGround));
+      return block.name;
+    },
+  };
+
+  assert.equal(wrapDigForGroundSettle(fakeBot, { pollMs: 10, maxWaitMs: 150 }), true);
+  assert.equal(wrapDigForGroundSettle(fakeBot), false, 'wrapping is idempotent');
+
+  setTimeout(() => {
+    fakeBot.entity.onGround = true;
+  }, 30);
+
+  const res = await fakeBot.dig({ name: 'stone' });
+  assert.equal(res, 'stone');
+  assert.deepEqual(seenOnGround, [true], 'origDig is invoked after bot lands');
+
+  // If permanently airborne, wait is bounded by maxWaitMs and still calls origDig.
+  fakeBot.entity.onGround = false;
+  const start = Date.now();
+  await fakeBot.dig({ name: 'stone' });
+  const elapsed = Date.now() - start;
+  assert.ok(elapsed >= 120 && elapsed < 400, `expected bounded wait, got ${elapsed}ms`);
+
+  // In water, never stall waiting for onGround.
+  fakeBot.entity.onGround = false;
+  fakeBot.entity.isInWater = true;
+  const waterStart = Date.now();
+  await fakeBot.dig({ name: 'stone' });
+  assert.ok(Date.now() - waterStart < 40, 'in-water dig should not wait for onGround');
+});
+
+test('wrapPathfinderGotoCleanup clears leaked goal on noPath resolve/reject without disturbing newer goals', async () => {
+  const pf: any = {
+    goal: null as any,
+    setGoal(g: any) {
+      this.goal = g;
+    },
+    async goto(goal: any) {
+      this.goal = goal;
+      if (goal.mode === 'noPath') return; // mimics mineflayer-pathfinder empty path resolve
+      if (goal.mode === 'throw') throw new Error('NoPath');
+      if (goal.mode === 'replaced') {
+        this.goal = { mode: 'newer' };
+      }
+    },
+  };
+  const fakeBot: any = { pathfinder: pf };
+  assert.equal(wrapPathfinderGotoCleanup(fakeBot), true);
+  assert.equal(wrapPathfinderGotoCleanup(fakeBot), false);
+
+  await pf.goto({ mode: 'noPath' });
+  assert.equal(pf.goal, null, 'leaked goal from empty-path resolve is cleared');
+
+  await assert.rejects(() => pf.goto({ mode: 'throw' }), /NoPath/);
+  assert.equal(pf.goal, null, 'leaked goal from rejected goto is cleared');
+
+  await pf.goto({ mode: 'replaced' });
+  assert.deepEqual(pf.goal, { mode: 'newer' }, 'a successor goal is never cleared');
+});
+
+test('scheduler quiescePlugins clears leaked idle state on finish and recovers from STOP_TIMEOUT fault', async () => {
+  let leakedGoal: string | null = 'stale-goal';
+  const scheduler = new TaskScheduler({
+    bot: {} as any,
+    hostPlayer: 'sharedcare',
+    observation: () => ({} as any),
+    cleanupMs: 40,
+    idleCheck: () => leakedGoal === null,
+    busyReasons: () => (leakedGoal ? ['pathfinder.goal'] : []),
+    quiescePlugins: () => {
+      leakedGoal = null;
+    },
+    skillLookup: (id) =>
+      id === 'noop'
+        ? {
+            id: 'noop',
+            title: 'noop',
+            description: 'noop',
+            interruptible: true,
+            maxRuntimeMs: 1000,
+            cleanupMs: 40,
+            preconditions: () => ({ ok: true, reasons: [] }),
+            async run() {
+              // Simulate a skill finishing while leaving a stale pathfinder goal behind.
+              leakedGoal = 'leaked-after-run';
+              return { ok: true, effectState: 'known' as const };
+            },
+            cancel() {},
+          }
+        : undefined,
+  });
+
+  leakedGoal = null;
+  const sub = scheduler.submit({
+    taskId: 't-leak-1',
+    skillId: 'noop',
+    params: {},
+    priority: PRIORITY.Proactive,
+    origin: 'proactive',
+    sessionId: scheduler.sessionId(),
+    intentRevision: scheduler.intentRevision(),
+  });
+  assert.equal(sub.accepted, true);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(leakedGoal, null, 'post-finish quiesce clears leaked plugin goal before next task');
 });

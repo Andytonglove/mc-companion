@@ -146,6 +146,13 @@ test('craftingSupport: finite whitelist contains planks/sticks/tools but no gold
   assert.equal(CRAFTABLE_ITEMS.has('oak_door'), true);
   assert.equal(CRAFTABLE_ITEMS.has('iron_door'), true);
   assert.equal(CRAFTABLE_ITEMS.has('torch'), true);
+  assert.equal(CRAFTABLE_ITEMS.has('shears'), true);
+  assert.equal(CRAFTABLE_ITEMS.has('bucket'), true);
+  assert.equal(CRAFTABLE_ITEMS.has('bread'), true);
+  assert.equal(CRAFTABLE_ITEMS.has('flint_and_steel'), true);
+  assert.equal(CRAFTABLE_ITEMS.has('bow'), true);
+  assert.equal(CRAFTABLE_ITEMS.has('arrow'), true);
+  assert.equal(CRAFTABLE_ITEMS.has('white_bed'), true);
   assert.equal(MAX_OPERATIONS, 160);
   assert.equal(MAX_RECIPE_VARIANTS, 96);
 });

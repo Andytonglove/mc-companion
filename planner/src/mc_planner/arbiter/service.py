@@ -29,6 +29,9 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
+import math
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Mapping
@@ -47,6 +50,7 @@ from ..dialogue import (
     sanitize_chat,
     zh_item,
 )
+from ..i18n import LanguageTracker, en_item, friendly_failure
 from ..coop_state import (
     CoopState,
     classify_autonomy_toggle,
@@ -110,14 +114,24 @@ _CRAFT_PHRASES_BY_LEN: tuple[tuple[str, str], ...] = tuple(
 )
 
 
+_CRAFT_INTENT_RE = re.compile(
+    r"(做|合成|合[一两三四五六七八九十\d]*[个把张面]?|造|搓|打造|打[一两\d]*把|够不够|够做|能做|材料.*做|缺.*做|还缺|还差|craft|make)",
+    re.IGNORECASE,
+)
+
+
 def _mentioned_craft_target(text: str, goal: Any = None) -> tuple[str, int] | None:
-    """Find a craftable item referenced in the request (from parsed goal or item vocabulary)."""
+    """Find a craftable item referenced in a crafting/recipe request.
+
+    Requires an explicit crafting target or crafting verb so statements like
+    '箱子里有材料' never get misread as a request to craft a chest.
+    """
     if goal is not None:
         for target in getattr(goal, "targets", ()) or ():
             if getattr(target, "kind", None) == "craft" and isinstance(target.item, str):
                 return target.item, int(target.count or 1)
     raw = (text or "").strip()
-    if not raw:
+    if not raw or _CRAFT_INTENT_RE.search(raw) is None:
         return None
     lowered = raw.lower()
     for phrase, item in _CRAFT_PHRASES_BY_LEN:
@@ -164,6 +178,60 @@ def _format_craft_check_context(check: Mapping[str, Any]) -> str:
         )
     reason = str(check.get("reason") or "missing_ingredients")
     return f"目标 {name_zh}({item}) x{count}：当前无法直接合成（原因：{reason}）{recipe_note}。"
+
+
+_SET_HOME_RE = re.compile(
+    r"(记住这里(是我|是咱们|是我们)?的?家|"
+    r"把这里(设为|记为|记成|当成|标成|标为)(我|咱们|我们)?的?家|"
+    r"这里(就是|是)(我|咱们|我们)的家|"
+    r"记一下?(这里|这儿|家)的?(位置|坐标)|"
+    r"set\s*home|"
+    r"(?:remember|mark|save)\s+(?:this|here)\s+(?:is|as)\s+(?:my|our)?\s*home)",
+    re.IGNORECASE,
+)
+_LONG_GOAL_RE = re.compile(
+    r"^(?:记住[，,：:\s]*)?(?:咱们|我们)?(?:的)?长期目标是[：:\s]*(.+)$|"
+    r"^把(.+?)(?:设为|记为|定为)长期目标$|"
+    r"^(?:remember[,\s]+)?(?:our\s+)?long[- ]term\s+goal(?:\s+is)?[\s:]+(.+)$",
+    re.IGNORECASE,
+)
+_SHORT_GOAL_RE = re.compile(
+    r"^(?:记住[，,：:\s]*)?(?:接下来|当前|短期|今天)(?:的)?目标是[：:\s]*(.+)$|"
+    r"^把(.+?)(?:设为|记为|定为)短期目标$|"
+    r"^(?:remember[,\s]+)?(?:our\s+)?short[- ]term\s+goal(?:\s+is)?[\s:]+(.+)$",
+    re.IGNORECASE,
+)
+_STANDING_ORDER_RE = re.compile(
+    r"^(?:记住[，,：:\s]*)?((?:以后|下次)(?:别|不要|记得|优先|都).+|(?:别|不要)再.+)$|"
+    r"^(?:from\s+now\s+on|always\s+remember)[,:\s]+(.+)$",
+    re.IGNORECASE,
+)
+_FORGET_GOAL_RE = re.compile(
+    r"(忘掉|取消|放弃|清除)(?:刚才|当前|最新|这个)?(?:的)?(?:短期|长期)?目标|"
+    r"\b(?:cancel|clear|drop|forget)\s+(?:the\s+)?(?:(?:short|long)[- ]term\s+)?goal\b",
+    re.IGNORECASE,
+)
+_RARE_OBSERVATION_LABELS = {
+    "spawner": "刷怪笼",
+    "end_portal_frame": "末地传送门框架",
+}
+
+
+def _stable_short_key(prefix: str, text: str) -> str:
+    digest = hashlib.sha1(text.strip().lower().encode("utf-8")).hexdigest()[:10]
+    return f"{prefix}:{digest}"
+
+
+def _extract_position(mapping: Any) -> tuple[float, float, float] | None:
+    if not isinstance(mapping, Mapping):
+        return None
+    pos = mapping.get("position")
+    if not isinstance(pos, Mapping):
+        return None
+    x, y, z = pos.get("x"), pos.get("y"), pos.get("z")
+    if not all(isinstance(v, (int, float)) for v in (x, y, z)):
+        return None
+    return float(x), float(y), float(z)
 
 
 class CoordinatorError(RuntimeError):
@@ -236,11 +304,13 @@ class Coordinator:
         )
         self.system1_gate: System1Gate | None = system1_gate
         chat_client = getattr(self.dialogue, "chat_client", None)
+        self.lang = LanguageTracker()
         self.proactive: ProactiveBrain = proactive or ProactiveBrain(
             model_client=chat_client,
             coop=self.coop,
             world_memory=self.world_memory,
             system1_gate=self.system1_gate,
+            lang_tracker=self.lang,
             clock=clock,
             wall_clock=wall_clock,
             log=log,
@@ -334,12 +404,27 @@ class Coordinator:
         self.checkpoint.acquire()
         try:
             self._load()
-            try:
-                await self._connect()
-            except BridgeUnavailable as exc:
-                raise CoordinatorError(f"bridge unreachable: {exc}") from exc
+            waiting_initial = False
+            while not self._stopped:
+                try:
+                    await self._connect()
+                    if waiting_initial:
+                        self.note("executor bridge online; connected")
+                    break
+                except BridgeUnavailable as exc:
+                    if once or duration is not None:
+                        raise CoordinatorError(f"bridge unreachable: {exc}") from exc
+                    if not waiting_initial:
+                        waiting_initial = True
+                        self.note(
+                            f"waiting for executor bridge (standing by until host joins): {exc}"
+                        )
+                    await self._sleep(2.0)
+            if self._stopped:
+                return self._summary()
             await self._reconcile_first_connect()
             await self._resume_active_records()
+            bridge_down = False
             while not self._stopped:
                 self._poll_count += 1
                 try:
@@ -348,15 +433,20 @@ class Coordinator:
                     await self._flush_submissions()
                     await self._monitor_plans()
                     page = await self._fetch_page()
+                    if bridge_down:
+                        bridge_down = False
+                        self.note("executor bridge reconnected; resuming coordinator loop")
                     await self._handle_page(page)
                     await self._reap_tasks()
                     if self.config.proactive_enabled and not once:
                         await self._poll_proactive()
                 except BridgeUnavailable as exc:
-                    self.error(f"bridge unavailable during loop: {exc}")
+                    if not bridge_down:
+                        bridge_down = True
+                        self.note(f"executor bridge offline (standing by): {exc}")
                     if once:
                         raise CoordinatorError(str(exc)) from exc
-                    await self._sleep(max(self.config.poll_ms, 500) / 1000.0)
+                    await self._sleep(max(self.config.poll_ms, 2000) / 1000.0)
                     if duration is not None and self._clock() - started >= duration:
                         break
                     continue
@@ -1007,6 +1097,7 @@ class Coordinator:
                 await self._deadline_outcome(record, identity)
                 return
             request_text = record.get("text") or command.text
+            self.lang.observe(request_text)
             if self.config.proactive_enabled:
                 shortcut_reply = await self._try_handle_coop_shortcut(request_text)
                 if shortcut_reply is not None:
@@ -1019,6 +1110,8 @@ class Coordinator:
                     await self._ack(record, "done", "coop shortcut")
                     self._save()
                     return
+                # A new explicit host control command supersedes any older pending proposal.
+                self.coop.clear_pending_proposal()
             deadline_mono = self._clock() + remaining_wall
             observation, skills = await self._fetch_context(deadline_mono)
             if token.is_set():
@@ -1029,7 +1122,12 @@ class Coordinator:
                 if coop_ctx:
                     summary = f"{summary}\n协作黑板：{coop_ctx}"
             if self.world_memory is not None:
-                world_ctx = self.world_memory.summarize_for_prompt(now=self._wall_clock())
+                world_ctx = self.world_memory.render_context(
+                    observation=observation,
+                    query_text=request_text,
+                    now=self._wall_clock(),
+                    max_chars=320,
+                )
                 if world_ctx:
                     summary = f"{summary}\n世界记忆：{world_ctx}"
             candidates: CandidateSet | None = None
@@ -1195,8 +1293,9 @@ class Coordinator:
                         }
                     ],
                     obs,
-                    timeout_s=min(3.5, float(self.config.model_timeout_s)),
+                    timeout_s=min(5.0, float(self.config.model_timeout_s)),
                 )
+                pro_rejected_reason: str | None = None
                 if decision.action is not None:
                     submit_fn = getattr(self.bridge, "submit_proactive", None)
                     if callable(submit_fn):
@@ -1204,27 +1303,42 @@ class Coordinator:
                         tid = f"pro-req-{decision.action.skill_id}-{self._proactive_seq}-{int(self._wall_clock())}"
                         action_timeout_ms = 15000 if decision.action.skill_id == "go_to_host" else None
                         try:
-                            await asyncio.to_thread(
+                            res = await asyncio.to_thread(
                                 submit_fn,
                                 task_id=tid,
                                 skill_id=decision.action.skill_id,
                                 params=decision.action.params,
                                 timeout_ms=action_timeout_ms,
                             )
+                            if isinstance(res, Mapping) and int(res.get("_status", 200)) not in (200, 202):
+                                reasons = res.get("reasons") or []
+                                pro_rejected_reason = str(reasons[0]) if reasons else "preconditions_failed"
                         except BridgeError:
-                            pass
-                if decision.say:
+                            pro_rejected_reason = "bridge_unavailable"
+                if pro_rejected_reason is not None:
+                    feedback = self._friendly_failure(pro_rejected_reason)
+                elif decision.say:
                     feedback = decision.say
                 elif decision.action is not None:
                     feedback = None
                 elif self.dialogue is not None:
                     try:
-                        coop_ctx = self.coop.render_context(now=self._wall_clock())
-                        world_ctx = self.world_memory.render_context(obs) if self.world_memory else ""
+                        coop_ctx = self.coop.format_context_zh(now=self._wall_clock())
+                        world_ctx = (
+                            self.world_memory.render_context(
+                                observation=obs,
+                                query_text=host_text,
+                                now=self._wall_clock(),
+                                max_chars=280,
+                            )
+                            if self.world_memory is not None
+                            else ""
+                        )
                         reply_text = await asyncio.to_thread(
                             self.dialogue.reply,
                             host_text,
                             obs,
+                            deadline=self._clock() + min(4.0, float(self.config.model_timeout_s)),
                             coop_context=coop_ctx,
                             world_context=world_ctx,
                         )
@@ -1235,9 +1349,11 @@ class Coordinator:
                         self.coop.add_turn("bot", cleaned_reply, now=self._wall_clock())
                         feedback = cleaned_reply
                     else:
-                        feedback = None
+                        feedback = "这个我眼下条件还不够或暂时做不了，你可以换个方式再喊我～"
+                        self.coop.add_turn("bot", feedback, now=self._wall_clock())
                 else:
-                    feedback = None
+                    feedback = "这个我眼下条件还不够或暂时做不了，你可以换个方式再喊我～"
+                    self.coop.add_turn("bot", feedback, now=self._wall_clock())
         if feedback:
             suffix = "no-plan" if outcome.kind == "no_plan" else "failed"
             self._enqueue_feedback(record, suffix, feedback)
@@ -1412,8 +1528,12 @@ class Coordinator:
         record["verificationComplete"] = verification.complete
         self._record_world_memory_from_status(status, observation)
         for step in getattr(status, "steps", ()) or ():
-            if getattr(getattr(step, "result", None), "status", None) == "success":
-                self.coop.note_skill_completed(str(getattr(step, "skill_id", "")), now=self._wall_clock())
+            result = getattr(step, "result", None)
+            if getattr(result, "status", None) == "success":
+                sid = str(getattr(step, "skill_id", "") or "")
+                self.coop.note_skill_completed(sid, now=self._wall_clock())
+                if self.world_memory is not None:
+                    self._auto_complete_short_goals_for_step(sid, getattr(step, "params", None), getattr(result, "data", None))
         record["verification"] = [
             {
                 "target": finding.target.describe(),
@@ -1439,14 +1559,74 @@ class Coordinator:
             # Natural-language host request (e.g. "我好饿") whose planned steps
             # actually succeeded — don't emit robotic "未识别子句未执行".
             first_skill = str(getattr(steps_list[0], "skill_id", ""))
-            friendly = {
-                "share_supply": "给你的东西丢在脚边啦，快捡一下！",
-                "place_torch": "火把插好啦，亮堂多了！",
-                "sleep": "晚安～",
-                "chest": "箱子搞定啦！",
-                "smelt": "烧好啦，成品都拿出来了！",
-                "travel": "我到地方啦！",
-            }.get(first_skill, "搞定啦！")
+            first_data = getattr(getattr(steps_list[0], "result", None), "data", None) or {}
+            if first_skill == "sleep" and first_data.get("action") == "set_spawn":
+                friendly = "复活点设好啦！"
+            elif first_skill == "smelt" and first_data.get("action") == "started":
+                est_s = int(first_data.get("estimatedReadySec") or 20)
+                friendly = f"放进炉子开始烤啦，大概 {est_s} 秒后我回来帮你收，咱们先干别的！"
+            elif first_skill == "smelt" and first_data.get("action") == "collect":
+                friendly = "炉子里的成品都取出来啦！"
+            elif first_skill == "chest":
+                chest_act = str(first_data.get("action") or "inspect")
+                taken = first_data.get("taken")
+                snap = first_data.get("snapshot")
+                if chest_act == "withdraw" and isinstance(taken, list) and taken:
+                    parts = [
+                        f"{zh_item(str(e.get('name') or ''))}x{int(e.get('count') or 0)}"
+                        for e in taken[:5]
+                        if isinstance(e, Mapping) and e.get("name") and int(e.get("count") or 0) > 0
+                    ]
+                    friendly = f"从箱子里拿了 {'、'.join(parts)} 啦！" if parts else "从箱子里拿好东西啦！"
+                elif chest_act == "withdraw" and int(first_data.get("moved") or 0) > 0:
+                    it_name = zh_item(str(first_data.get("item") or ""))
+                    friendly = f"从箱子里取出 {it_name} x{int(first_data.get('moved') or 0)} 啦！"
+                elif isinstance(snap, list) and snap:
+                    parts = [
+                        f"{zh_item(str(e.get('name') or ''))}x{int(e.get('count') or 0)}"
+                        for e in snap[:5]
+                        if isinstance(e, Mapping) and e.get("name") and int(e.get("count") or 0) > 0
+                    ]
+                    friendly = (
+                        f"刚看了下箱子，里面有 {'、'.join(parts)}，需要拿啥直接说！"
+                        if parts
+                        else "箱子看完了！"
+                    )
+                elif isinstance(snap, list):
+                    friendly = "我刚打开箱子看了下，里面是空的呢～"
+                else:
+                    friendly = "箱子搞定啦！"
+            elif first_skill == "pickup_items":
+                picked = int(first_data.get("pickedUp") or 0)
+                skipped = int(first_data.get("skipped") or 0)
+                approached = int(first_data.get("approached") or 0)
+                if picked > 0:
+                    friendly = f"捡回 {picked} 个掉落物啦！"
+                elif skipped > 0:
+                    friendly = "有几个掉落物卡在够不到的地形里没捡到，我先撤回来啦～"
+                elif approached == 0:
+                    friendly = "附近地上暂时没看到掉落物呢～"
+                else:
+                    friendly = "附近掉落物都顺过去看过一遍啦！"
+            else:
+                if self.lang.current() == "en":
+                    friendly = {
+                        "share_supply": "Dropped it right next to you — grab it!",
+                        "place_torch": "Torch placed, much brighter now!",
+                        "sleep": "Good night!",
+                        "chest": "Chest handled!",
+                        "smelt": "Smelting done, collected the output!",
+                        "travel": "Arrived!",
+                    }.get(first_skill, "Done!")
+                else:
+                    friendly = {
+                        "share_supply": "给你的东西丢在脚边啦，快捡一下！",
+                        "place_torch": "火把插好啦，亮堂多了！",
+                        "sleep": "晚安～",
+                        "chest": "箱子搞定啦！",
+                        "smelt": "烧好啦，成品都拿出来了！",
+                        "travel": "我到地方啦！",
+                    }.get(first_skill, "搞定啦！")
             self._enqueue_feedback(record, "done", friendly)
             self.coop.add_turn("bot", friendly, now=self._wall_clock())
             self._save()
@@ -1509,10 +1689,15 @@ class Coordinator:
             # The host's own stop cancelled the plan. The generic failure text is
             # stamped with the old intent and would be skipped, so confirm the
             # cancellation on the CURRENT intent instead of staying silent.
+            stop_msg = (
+                f"Stopped: cancelled {str(record.get('text') or '')[:60]}."
+                if self.lang.current() == "en"
+                else f"已停止：{str(record.get('text') or '')[:60]} 已取消。"
+            )
             self._enqueue_feedback(
                 record,
                 "stopped",
-                f"已停止：{str(record.get('text') or '')[:60]} 已取消。",
+                stop_msg,
                 intent_revision=self.intent_revision(),
             )
             self._save()
@@ -1525,8 +1710,16 @@ class Coordinator:
                     shortages_zh = format_shortages_zh(step.result.data.get("shortages"))
                     if shortages_zh:
                         item_name = str(step.result.data.get("item") or step.params.get("item") or "")
-                        item_zh = zh_item(item_name) if item_name else "该物品"
-                        craft_shortage_msg = f"合成{item_zh}失败，背包还缺少：{shortages_zh}。"
+                        if self.lang.current() == "en":
+                            raw_short = ", ".join(
+                                f"{int(e.get('count') or 0)} {en_item(str(e.get('name') or ''))}"
+                                for e in (step.result.data.get("shortages") or ())
+                                if isinstance(e, Mapping) and e.get("name") and e.get("count")
+                            )
+                            craft_shortage_msg = f"Can't craft {en_item(item_name)} yet — still missing: {raw_short}."
+                        else:
+                            item_zh = zh_item(item_name) if item_name else "该物品"
+                            craft_shortage_msg = f"合成{item_zh}失败，背包还缺少：{shortages_zh}。"
                 reasons.append(
                     f"{step.skill_id}:{step.result.status}"
                     + (f"({step.result.reason})" if step.result.reason else "")
@@ -1535,15 +1728,22 @@ class Coordinator:
         if "delivery_unconfirmed" in detail:
             # The toss happened; only the pickup could not be confirmed. Say so
             # instead of calling the whole action a failure.
-            message = "已扔出，但没确认你拾取；走过来捡一下就好。"
+            message = (
+                "Tossed it on the ground — walk over to pick it up!"
+                if self.lang.current() == "en"
+                else "已扔出，但没确认你拾取；走过来捡一下就好。"
+            )
         elif craft_shortage_msg:
             message = craft_shortage_msg
         elif self.config.proactive_enabled and status.status == "failed":
-            message = self._friendly_failure_zh(detail)
+            message = self._friendly_failure(detail)
         else:
-            message = f"计划{('失败' if status.status == 'failed' else '被取消')}"
-            if detail:
-                message += f"：{detail}"
+            if self.lang.current() == "en":
+                message = f"Plan {status.status}" + (f": {detail}" if detail else "")
+            else:
+                message = f"计划{('失败' if status.status == 'failed' else '被取消')}"
+                if detail:
+                    message += f"：{detail}"
         self._enqueue_feedback(record, status.status, message)
         if self.config.proactive_enabled and message:
             self.coop.add_turn("bot", message, now=self._wall_clock())
@@ -1556,22 +1756,131 @@ class Coordinator:
             self.note(f"plan query failed for {plan_id}: {exc}")
             return None
 
-    async def _try_handle_coop_shortcut(self, text: str) -> str | None:
-        """0ms deterministic handler for autonomy toggles and active proposal confirmations.
+    async def _try_handle_coop_shortcut(
+        self, text: str, observation: Mapping[str, Any] | None = None
+    ) -> str | None:
+        """0ms deterministic handler for autonomy toggles, home marking, and proposal confirmations.
 
-        Shared by both `_chat_task` and `_planning_task` so words like "ok", "行"
-        or "安静点" always fire instantly even if Node routed them as `control`.
+        Shared by both `_chat_task` and `_planning_task` so words like "ok", "行",
+        "记住这里是我家" or "remember this is home" always fire instantly.
         """
+        lang = self.lang.observe(text)
         toggled = classify_autonomy_toggle(text)
         if toggled is not None:
             self.coop.set_autonomy(toggled, now=self._wall_clock())
             if self.world_memory is not None:
                 self.world_memory.set_preference("autonomy", toggled, now=self._wall_clock())
+            if lang == "en":
+                return (
+                    "Got it, I'll stay quiet until you call me."
+                    if toggled == "obedient"
+                    else "Back in lively partner mode — let's team up!"
+                )
             return (
                 "收到，我先安静待着，有需要直接喊我。"
                 if toggled == "obedient"
                 else "好嘞！我恢复搭子模式啦，有事随时叫我一起干！"
             )
+        if self.world_memory is not None and _SET_HOME_RE.search(text or ""):
+            obs = observation
+            if obs is None:
+                try:
+                    obs = await asyncio.to_thread(self.bridge.observation)
+                except BridgeError:
+                    obs = None
+            coords: tuple[float, float, float] | None = None
+            dimension = "overworld"
+            if isinstance(obs, Mapping):
+                host = obs.get("host")
+                bot = obs.get("bot")
+                if isinstance(bot, Mapping) and isinstance(bot.get("dimension"), str):
+                    dimension = bot["dimension"]
+                if isinstance(host, Mapping) and host.get("present"):
+                    coords = _extract_position(host)
+                if coords is None:
+                    coords = _extract_position(bot)
+            if coords is not None:
+                x, y, z = coords
+                self.world_memory.set_home(
+                    x, y, z, dimension=dimension, label="home" if lang == "en" else "家", now=self._wall_clock()
+                )
+                if lang == "en":
+                    return f'Saved ({int(round(x))}, {int(round(y))}, {int(round(z))}) as our home! Just say "take me home" anytime.'
+                return f"记下啦！已把这里 ({int(round(x))}, {int(round(y))}, {int(round(z))}) 设为咱们的家，以后喊我「带路回家」就行！"
+            return (
+                "I can't read our current coordinates right now — come closer and ask me again!"
+                if lang == "en"
+                else "我现在暂时没读到当前位置坐标，等我跟过来再喊我记一下家吧～"
+            )
+        if self.world_memory is not None:
+            stripped = (text or "").strip().rstrip("。！!~～.")
+            if _FORGET_GOAL_RE.search(stripped):
+                low_s = stripped.lower()
+                horizon = (
+                    "long_term"
+                    if ("长期" in stripped or "long" in low_s)
+                    else ("short_term" if ("短期" in stripped or "short" in low_s) else None)
+                )
+                dropped = self.world_memory.drop_latest_goal(horizon=horizon, now=self._wall_clock())
+                if dropped is not None:
+                    return (
+                        f'Cleared goal "{dropped.title}".'
+                        if lang == "en"
+                        else f"好嘞，已取消目标「{dropped.title}」～"
+                    )
+                return (
+                    "No active goal to cancel right now."
+                    if lang == "en"
+                    else "目前没有进行中的目标需要取消呢～"
+                )
+            m_long = _LONG_GOAL_RE.match(stripped)
+            if m_long:
+                title = (m_long.group(1) or m_long.group(2) or m_long.group(3) or "").strip()
+                if title:
+                    self.world_memory.upsert_goal(
+                        _stable_short_key("long", title),
+                        "long_term",
+                        title,
+                        priority=80,
+                        now=self._wall_clock(),
+                    )
+                    return (
+                        f"Saved our long-term goal: {title}!"
+                        if lang == "en"
+                        else f"记下咱们的长期目标啦：{title}！"
+                    )
+            m_short = _SHORT_GOAL_RE.match(stripped)
+            if m_short:
+                title = (m_short.group(1) or m_short.group(2) or m_short.group(3) or "").strip()
+                if title:
+                    self.world_memory.upsert_goal(
+                        _stable_short_key("short", title),
+                        "short_term",
+                        title,
+                        priority=70,
+                        now=self._wall_clock(),
+                    )
+                    return (
+                        f"Got our short-term goal: {title}!"
+                        if lang == "en"
+                        else f"收到短期目标：{title}！"
+                    )
+            m_order = _STANDING_ORDER_RE.match(stripped)
+            if m_order:
+                order_text = (m_order.group(1) or m_order.group(2) or "").strip()
+                if len(order_text) >= 4:
+                    self.world_memory.remember(
+                        "standing_order",
+                        _stable_short_key("order", order_text),
+                        order_text,
+                        salience=0.9,
+                        now=self._wall_clock(),
+                    )
+                    return (
+                        f"Noted! I'll remember: {order_text}."
+                        if lang == "en"
+                        else f"记下来啦，以后都会注意：{order_text}！"
+                    )
         if self.coop.active_proposal(now=self._wall_clock()) is None:
             return None
         prop_decision = classify_proposal_reply(text)
@@ -1579,7 +1888,11 @@ class Coordinator:
             return None
         resolved = self.coop.resolve_proposal(prop_decision, now=self._wall_clock())
         if prop_decision == "reject":
-            return "好嘞，那我先不动，等你安排~"
+            return (
+                "Alright, I'll hold off for now!"
+                if lang == "en"
+                else "好嘞，那我先不动，等你安排~"
+            )
         if resolved is not None and resolved.skill_id:
             submit_fn = getattr(self.bridge, "submit_proactive", None)
             submitted = False
@@ -1601,62 +1914,42 @@ class Coordinator:
                 except BridgeError:
                     submitted = False
             if submitted:
-                return f"收到，我这就去：{resolved.summary}！"
+                return (
+                    f"On it: {resolved.summary}!"
+                    if lang == "en"
+                    else f"收到，我这就去：{resolved.summary}！"
+                )
             if "no torch" in reject_reason:
-                return "哎呀翻了下包里没火把啦，有木棍和煤的话我先做几根？"
+                return (
+                    "Checked my bag and I'm out of torches — got sticks and coal?"
+                    if lang == "en"
+                    else "哎呀翻了下包里没火把啦，有木棍和煤的话我先做几根？"
+                )
             if reject_reason:
-                return f"我刚想动手但条件不够（{self._friendly_failure_zh(reject_reason)}）"
-            return f"好嘞！记下分工啦：{resolved.summary}，我这边一空闲就动手。"
+                return (
+                    f"Tried to start but hit a snag ({self._friendly_failure(reject_reason)})"
+                    if lang == "en"
+                    else f"我刚想动手但条件不够（{self._friendly_failure(reject_reason)}）"
+                )
+            return (
+                f"Got it: {resolved.summary} — I'll start as soon as I'm free."
+                if lang == "en"
+                else f"好嘞！记下分工啦：{resolved.summary}，我这边一空闲就动手。"
+            )
+        if lang == "en":
+            return f"Sounds good — {resolved.summary}!" if resolved is not None else "Sounds good!"
         return (
             f"好嘞！那就按咱们商量的来：{resolved.summary}！"
             if resolved is not None
             else "好嘞！"
         )
 
+    def _friendly_failure(self, detail: str) -> str:
+        return friendly_failure(detail, self.lang.current())
+
     @staticmethod
     def _friendly_failure_zh(detail: str) -> str:
-        low = (detail or "").lower()
-        if "no_exposed_face" in low:
-            return "附近的石头都埋在里面没露出来，我挖不到，换个露面多的地方喊我！"
-        if "no_target" in low:
-            return "我这边转了一圈没看到目标，可能跑远了或者已经清完啦！离近一点再喊我~"
-        if (
-            "dig_error" in low
-            or "took to long" in low
-            or "took too long" in low
-            or "path_unreachable" in low
-            or "block_budget_exceeded" in low
-        ):
-            return "那棵树/方块位置太刁钻寻路卡住了，咱们换旁边好走的地方再试！"
-        if "not_arrived" in low:
-            return "你走得有点快我没追上，等我一下或者喊声「跟我来」~"
-        if "goto_failed" in low or "path was stopped" in low:
-            return "哎呀刚才地形有点卡路没走过去，你等我一下或者喊声「跟我来」！"
-        if "no_visible_block" in low:
-            return "附近视野里没找到那种方块呢，咱们换个地方找找？"
-        if "low_health" in low:
-            return "我血量有点低先保命啦，回点血再帮你打！"
-        if "no_usable_weapon" in low or "weapon_missing" in low:
-            return "我手头缺趁手的武器，给我把剑或者咱们先砍点木头做把木剑吧！"
-        if "missing_tool" in low or "tool_unavailable" in low or "pickaxe" in low:
-            return "我包里还没有趁手的镐子，先做把木镐再去挖！"
-        if "inventory_full" in low:
-            return "我背包塞满啦，得先清一下或者存点东西进箱子！"
-        if "no torch" in low:
-            return "我背包里现在没火把啦，有木棍和煤炭的话可以做点！"
-        if "daytime_cannot_sleep" in low:
-            return "现在还是大白天睡不了觉呢，等天黑咱们再睡~"
-        if "no bed" in low:
-            return "附近没找到床呢，咱们得先放张床！"
-        if "no fuel" in low:
-            return "熔炉缺燃料啦，给我点煤炭或者木板就能烧！"
-        if "partial_kills" in low:
-            return "刚才打了几只，附近的猎物散开或者清得差不多啦！"
-        if "partial" in low:
-            return "附近能采的差不多都采光啦，还差一点没凑齐。"
-        if "timeout" in low or "exceeded its" in low:
-            return "刚才半路地形有点卡没走过去，咱们换个顺路的位置喊我~"
-        return "刚才那个动作没顺利执行成功，咱们换个位置或者换种方式试试？"
+        return friendly_failure(detail, "zh")
 
     # -- chat ---------------------------------------------------------------
 
@@ -1673,9 +1966,10 @@ class Coordinator:
             remaining = max(0.05, min(self.config.model_timeout_s, deadline_s - self._wall_clock()))
             deadline_mono = self._clock() + remaining
             text = record.get("text") or command.text
+            active_lang = self.lang.observe(text)
             self.coop.add_turn("host", text, now=self._wall_clock())
 
-            reply = await self._try_handle_coop_shortcut(text)
+            reply = await self._try_handle_coop_shortcut(text, observation=observation)
             if reply is None:
                 craft_context: str | None = None
                 craft_target = _mentioned_craft_target(text)
@@ -1705,21 +1999,29 @@ class Coordinator:
                     else None
                 )
                 world_context = (
-                    self.world_memory.summarize_for_prompt(now=self._wall_clock())
+                    self.world_memory.render_context(
+                        observation=observation,
+                        query_text=text,
+                        now=self._wall_clock(),
+                        max_chars=280,
+                    )
                     if self.world_memory is not None
                     else None
                 )
-                asks_chest = "箱子" in text or "chest" in text.lower()
-                reply = (
-                    None
-                    if (craft_context or (asks_chest and world_context))
-                    else self.dialogue.local_reply(text, observation)
-                )
+                asks_chest = any(w in text for w in ("箱子", "储箱", "储物箱", "木桶")) or "chest" in text.lower()
+                if craft_context or (asks_chest and world_context):
+                    reply = None
+                elif isinstance(self.dialogue, Dialogue):
+                    reply = self.dialogue.local_reply(text, observation, lang=active_lang)
+                else:
+                    reply = self.dialogue.local_reply(text, observation)
                 if reply is None:
                     reply_kwargs: dict[str, Any] = {
                         "deadline": deadline_mono,
                         "craft_context": craft_context,
                     }
+                    if isinstance(self.dialogue, Dialogue):
+                        reply_kwargs["lang"] = active_lang
                     if coop_context:
                         reply_kwargs["coop_context"] = coop_context
                     if world_context:
@@ -1778,14 +2080,36 @@ class Coordinator:
         if isinstance(next_cursor, int) and next_cursor >= self.coop.signal_cursor:
             self.coop.signal_cursor = next_cursor
         if not isinstance(raw_signals, list) or not raw_signals:
+            await self._process_due_commitments(None)
             return
+        # Sync WorldMemory for any non-plan skill completions (e.g. P4 auto-sleep,
+        # proactive chest, async smelt, pickup_items) and death snapshots BEFORE
+        # filtering signals for ProactiveBrain.
+        mem_sync_signals = [
+            s
+            for s in raw_signals
+            if isinstance(s, Mapping)
+            and s.get("kind") == "coop_milestone"
+            and s.get("code") == "world_memory_sync"
+        ]
+        death_signals = [
+            s
+            for s in raw_signals
+            if isinstance(s, Mapping)
+            and s.get("kind") == "coop_milestone"
+            and s.get("code") in ("bot_died", "host_died")
+        ]
         signals = [
             s
             for s in raw_signals
             if isinstance(s, Mapping)
-            and not (s.get("kind") == "coop_milestone" and s.get("code") == "task_failed")
+            and not (
+                s.get("kind") == "coop_milestone"
+                and s.get("code") in ("task_failed", "world_memory_sync", "bot_died", "host_died")
+            )
         ]
-        if not signals:
+        if not signals and not mem_sync_signals and not death_signals:
+            await self._process_due_commitments(None)
             return
         session_before = self.session_id
         rev_before = self.intent_revision
@@ -1793,11 +2117,28 @@ class Coordinator:
             observation = await asyncio.to_thread(self.bridge.observation)
         except BridgeError:
             observation = None
+        for sig in mem_sync_signals:
+            payload = sig.get("data")
+            if isinstance(payload, Mapping):
+                sig_skill = str(payload.get("skillId") or "")
+                sig_data = payload.get("data")
+                if sig_skill and isinstance(sig_data, Mapping):
+                    self._record_world_memory_entry(sig_skill, sig_data, observation)
+        for sig in death_signals:
+            if sig.get("code") == "host_died":
+                self._handle_host_died_signal(sig)
+            else:
+                self._handle_bot_died_signal(sig)
+        self._record_rare_world_observations(observation)
+        if await self._process_due_commitments(observation):
+            return
+        if not signals:
+            return
         decision = await asyncio.to_thread(
             self.proactive.evaluate,
             signals,
             observation,
-            timeout_s=min(3.5, float(self.config.model_timeout_s)),
+            timeout_s=min(5.0, float(self.config.model_timeout_s)),
         )
         # Drop stale proactive decisions if session or host intent changed mid-thought.
         if self.session_id != session_before or self.intent_revision != rev_before:
@@ -1845,10 +2186,16 @@ class Coordinator:
         if len(outbox) > MAX_OUTBOX_ENTRIES:
             self._prune_outbox()
 
-    def _record_world_memory_from_status(
-        self, status: Any, observation: Mapping[str, Any] | None
+    def _record_world_memory_entry(
+        self, skill_id: str, data: Mapping[str, Any], observation: Mapping[str, Any] | None
     ) -> None:
         if self.world_memory is None:
+            return
+        pos = data.get("position")
+        if not isinstance(pos, Mapping):
+            return
+        x, y, z = pos.get("x"), pos.get("y"), pos.get("z")
+        if not all(isinstance(v, (int, float)) for v in (x, y, z)):
             return
         now = self._wall_clock()
         dimension = "overworld"
@@ -1856,27 +2203,302 @@ class Coordinator:
             bot = observation.get("bot")
             if isinstance(bot, Mapping) and isinstance(bot.get("dimension"), str):
                 dimension = bot["dimension"]
+        if skill_id == "chest" and isinstance(data.get("snapshot"), list):
+            self.world_memory.record_chest_snapshot(
+                int(x), int(y), int(z), data["snapshot"], dimension=dimension, now=now
+            )
+            if str(data.get("action") or "") == "withdraw" and int(data.get("moved") or 0) > 0:
+                item_name = str(data.get("item") or "").lower()
+                if item_name.endswith("_axe"):
+                    self.world_memory.complete_matching_goals(("斧头", "axe"), now=now)
+                elif item_name == "iron_ingot":
+                    self.world_memory.complete_matching_goals(("铁箱", "补铁", "缺1铁"), now=now)
+        elif skill_id == "sleep":
+            self.world_memory.record_poi("bed", "床", float(x), float(y), float(z), dimension=dimension, now=now)
+            if data.get("action") == "set_spawn" or self.world_memory.get_home() is None:
+                self.world_memory.set_home(float(x), float(y), float(z), dimension=dimension, label="家", now=now)
+        elif skill_id == "build_shelter":
+            self.world_memory.set_home(float(x), float(y), float(z), dimension=dimension, label="小屋", now=now)
+        elif skill_id == "smelt":
+            self.world_memory.record_poi("furnace", "熔炉", float(x), float(y), float(z), dimension=dimension, now=now)
+            smelt_act = str(data.get("action") or "smelt")
+            if smelt_act == "started":
+                input_name = str(data.get("input") or "物品")
+                count = max(1, int(data.get("count") or 1))
+                est_s = float(data.get("estimatedReadySec") or max(10, count * 10))
+                cid = f"furnace:{dimension}:{int(round(x))},{int(round(y))},{int(round(z))}"
+                self.world_memory.add_commitment(
+                    cid,
+                    "furnace_ready",
+                    f"熔炉烤{zh_item(input_name)}x{count}",
+                    due_at=now + est_s,
+                    expires_at=now + max(300.0, est_s + 300.0),
+                    x=float(x),
+                    y=float(y),
+                    z=float(z),
+                    dimension=dimension,
+                    payload={
+                        "skillId": "smelt",
+                        "params": {"action": "collect", "maxDistance": 32},
+                        "input": input_name,
+                        "count": count,
+                    },
+                    now=now,
+                )
+            elif smelt_act in ("collect", "smelt"):
+                self.world_memory.complete_commitments_near(
+                    "furnace_ready", float(x), float(y), float(z), dimension=dimension, radius=6.0
+                )
+                inp = str(data.get("input") or data.get("output") or "").lower()
+                if any(f in inp for f in ("beef", "chicken", "pork", "mutton", "salmon", "cod", "rabbit")):
+                    self.world_memory.complete_matching_goals(("生肉", "烤肉", "raw_meat"), now=now)
+        elif skill_id == "pickup_items":
+            self.world_memory.mark_death_recovered_near(
+                float(x), float(y), float(z), dimension=dimension, radius=8.0, now=now
+            )
+
+    def _handle_bot_died_signal(self, sig: Mapping[str, Any]) -> None:
+        if self.world_memory is None:
+            return
+        payload = sig.get("data")
+        if not isinstance(payload, Mapping):
+            return
+        pos = payload.get("position")
+        if not isinstance(pos, Mapping):
+            return
+        x, y, z = pos.get("x"), pos.get("y"), pos.get("z")
+        if not all(isinstance(v, (int, float)) for v in (x, y, z)):
+            return
+        dim = str(payload.get("dimension") or "overworld")
+        items = payload.get("items") if isinstance(payload.get("items"), list) else []
+        died_at = float(payload.get("diedAt") or self._wall_clock())
+        rec = self.world_memory.record_death(
+            float(x),
+            float(y),
+            float(z),
+            dimension=dim,
+            cause=str(payload.get("cause") or ""),
+            items=items,
+            now=died_at,
+        )
+        if self.lang.current() == "en":
+            top_en = ", ".join(
+                f"{en_item(str(i.get('name') or ''))} x{int(i.get('count') or 0)}"
+                for i in rec.items[:3]
+                if isinstance(i, Mapping) and i.get("name") and int(i.get("count") or 0) > 0
+            )
+            item_note = f" (dropped {top_en})" if top_en else ""
+            msg = f"I just died at ({rec.x:.0f}, {rec.y:.0f}, {rec.z:.0f}){item_note} — want to head back together to grab my drops?"
+            prop_summary = f"recover drops at ({rec.x:.0f},{rec.y:.0f},{rec.z:.0f})"
+        else:
+            top_zh = "、".join(
+                f"{zh_item(str(i.get('name') or ''))}x{int(i.get('count') or 0)}"
+                for i in rec.items[:3]
+                if isinstance(i, Mapping) and i.get("name") and int(i.get("count") or 0) > 0
+            )
+            item_note = f"（掉了 {top_zh} 等）" if top_zh else ""
+            msg = f"我刚在 ({rec.x:.0f}, {rec.y:.0f}, {rec.z:.0f}) 挂了{item_note}，东西应该还在地上，要不要一起回去捡？"
+            prop_summary = f"回死亡点({rec.x:.0f},{rec.y:.0f},{rec.z:.0f})捡掉落物"
+        self.coop.set_proposal(
+            prop_summary,
+            skill_id="travel",
+            params={"x": int(round(rec.x)), "y": int(round(rec.y)), "z": int(round(rec.z)), "label": "死亡点"},
+            topic="general",
+            now=self._wall_clock(),
+        )
+        self._enqueue_proactive_say(msg)
+        self.coop.add_turn("bot", msg, now=self._wall_clock())
+        self._save_if_locked()
+
+    def _handle_host_died_signal(self, sig: Mapping[str, Any]) -> None:
+        if self.world_memory is None:
+            return
+        payload = sig.get("data")
+        if not isinstance(payload, Mapping):
+            return
+        pos = payload.get("position")
+        if not isinstance(pos, Mapping):
+            return
+        x, y, z = pos.get("x"), pos.get("y"), pos.get("z")
+        if not all(isinstance(v, (int, float)) for v in (x, y, z)):
+            return
+        fx, fy, fz = float(x), float(y), float(z)
+        dim = str(payload.get("dimension") or "overworld")
+        cause = str(payload.get("cause") or "").strip()[:40]
+        died_at = float(payload.get("diedAt") or self._wall_clock())
+        summary = f"玩家上次死亡点({cause})" if cause else "玩家上次死亡点"
+        self.world_memory.remember(
+            "event",
+            "host_last_death",
+            summary,
+            x=fx,
+            y=fy,
+            z=fz,
+            dimension=dim,
+            salience=0.95,
+            ttl_s=1800.0,
+            now=died_at,
+        )
+        if self.lang.current() == "en":
+            msg = f"I noted where you went down: around ({fx:.0f}, {fy:.0f}, {fz:.0f}) — want me to lead you back for your gear?"
+            prop_summary = f"guide back to death spot ({fx:.0f},{fy:.0f},{fz:.0f})"
+        else:
+            msg = f"我记下你刚倒下的位置了，大概在 ({fx:.0f}, {fy:.0f}, {fz:.0f})，复活后要不要我带你回去捡东西？"
+            prop_summary = f"带玩家回死亡点({fx:.0f},{fy:.0f},{fz:.0f})捡掉落物"
+        self.coop.set_proposal(
+            prop_summary,
+            skill_id="travel",
+            params={"x": int(round(fx)), "y": int(round(fy)), "z": int(round(fz)), "label": "玩家死亡点"},
+            topic="general",
+            now=self._wall_clock(),
+        )
+        self._enqueue_proactive_say(msg)
+        self.coop.add_turn("bot", msg, now=self._wall_clock())
+        self._save_if_locked()
+
+    def _record_rare_world_observations(self, observation: Mapping[str, Any] | None) -> None:
+        if self.world_memory is None or not isinstance(observation, Mapping):
+            return
+        world = observation.get("world")
+        bot = observation.get("bot")
+        if not isinstance(world, Mapping) or not isinstance(bot, Mapping):
+            return
+        inter = world.get("nearbyInteractables")
+        if not isinstance(inter, list) or not inter:
+            return
+        coords = _extract_position(bot)
+        if coords is None:
+            return
+        dim = str(bot.get("dimension") or "overworld")
+        x, y, z = coords
+        for raw_name in inter:
+            name = str(raw_name or "").split(":")[-1]
+            label = _RARE_OBSERVATION_LABELS.get(name)
+            if not label:
+                continue
+            chunk_key = f"obs:{name}:{dim}:{int(x) // 16},{int(z) // 16}"
+            self.world_memory.remember(
+                "observation",
+                chunk_key,
+                f"附近发现{label}",
+                x=x,
+                y=y,
+                z=z,
+                dimension=dim,
+                salience=0.85,
+                now=self._wall_clock(),
+            )
+
+    async def _process_due_commitments(
+        self, observation: Mapping[str, Any] | None
+    ) -> bool:
+        """Execute due short-term commitments (e.g. collecting finished furnace items) when idle & nearby."""
+        if self.world_memory is None or not self.config.proactive_enabled:
+            return False
+        now = self._wall_clock()
+        due = self.world_memory.list_due_commitments(now=now, limit=3)
+        if not due:
+            return False
+        obs = observation
+        if obs is None:
+            try:
+                obs = await asyncio.to_thread(self.bridge.observation)
+            except BridgeError:
+                return False
+        if not isinstance(obs, Mapping):
+            return False
+        # Safety & non-disruption gates: only trigger when host is present & awake,
+        # bot is idle (no running task), and no immediate hostile threat is nearby.
+        host = obs.get("host")
+        bot = obs.get("bot")
+        if not isinstance(host, Mapping) or not host.get("present") or host.get("sleeping") is True:
+            return False
+        if not isinstance(bot, Mapping):
+            return False
+        if obs.get("currentTask") is not None:
+            return False
+        if bot.get("onFire") is True or bot.get("inWater") is True:
+            return False
+        for ent in obs.get("entities") or ():
+            if isinstance(ent, Mapping) and ent.get("category") == "hostile":
+                d = ent.get("distance")
+                if isinstance(d, (int, float)) and float(d) <= 10.0:
+                    return False
+        coords = _extract_position(bot)
+        if coords is None:
+            return False
+        bx, by, bz = coords
+        bdim = str(bot.get("dimension") or "overworld")
+        submit_fn = getattr(self.bridge, "submit_proactive", None)
+        if not callable(submit_fn):
+            return False
+
+        for cm in due:
+            if cm.kind != "furnace_ready":
+                continue
+            if cm.dimension != bdim or cm.x is None or cm.y is None or cm.z is None:
+                continue
+            dist = math.hypot(bx - cm.x, by - cm.y, bz - cm.z)
+            # Never abandon the host mid-expedition: wait until back within 32 blocks of the furnace.
+            if dist > 32.0:
+                continue
+            skill_id = str(cm.payload.get("skillId") or "smelt")
+            params = dict(cm.payload.get("params") or {"action": "collect", "maxDistance": 32})
+            self._proactive_seq += 1
+            tid = f"pro-commit-{skill_id}-{self._proactive_seq}-{int(now)}"
+            try:
+                res = await asyncio.to_thread(
+                    submit_fn,
+                    task_id=tid,
+                    skill_id=skill_id,
+                    params=params,
+                )
+            except BridgeError:
+                return False
+            if isinstance(res, Mapping) and int(res.get("_status", 200)) not in (200, 202):
+                continue
+            self.world_memory.mark_commitment_status(cm.id, "triggered")
+            msg = (
+                f"Smelting ({cm.summary}) should be ready — going to collect it from the furnace!"
+                if self.lang.current() == "en"
+                else f"{cm.summary}应该烤好啦，我去炉子里收出来！"
+            )
+            self._enqueue_proactive_say(msg)
+            self.coop.add_turn("bot", msg, now=now)
+            self._save_if_locked()
+            return True
+        return False
+
+    def _auto_complete_short_goals_for_step(
+        self, skill_id: str, params: Any, data: Any
+    ) -> None:
+        if self.world_memory is None:
+            return
+        now = self._wall_clock()
+        p = params if isinstance(params, Mapping) else {}
+        d = data if isinstance(data, Mapping) else {}
+        if skill_id == "craft_item":
+            item = str(p.get("item") or d.get("item") or "").lower()
+            if any(item.endswith(s) for s in ("_helmet", "_chestplate", "_leggings", "_boots")):
+                self.world_memory.complete_matching_goals(("防具", "护腿", "头盔", "胸甲", "靴子", "armor", "leggings"), now=now)
+        elif skill_id == "collect_blocks":
+            blk = str(p.get("block") or d.get("block") or "").lower()
+            if blk.endswith("_log"):
+                self.world_memory.complete_matching_goals(("木头", "砍树", "wood"), now=now)
+
+    def _record_world_memory_from_status(
+        self, status: Any, observation: Mapping[str, Any] | None
+    ) -> None:
+        if self.world_memory is None:
+            return
         for step in getattr(status, "steps", ()) or ():
-            data = getattr(step, "data", None)
+            result = getattr(step, "result", None)
+            data = getattr(result, "data", None) if result is not None else getattr(step, "data", None)
             if not isinstance(data, Mapping):
                 continue
-            skill_id = getattr(step, "skill_id", "")
-            pos = data.get("position")
-            if not isinstance(pos, Mapping):
-                continue
-            x, y, z = pos.get("x"), pos.get("y"), pos.get("z")
-            if not all(isinstance(v, (int, float)) for v in (x, y, z)):
-                continue
-            if skill_id == "chest" and isinstance(data.get("snapshot"), list):
-                self.world_memory.record_chest_snapshot(
-                    int(x), int(y), int(z), data["snapshot"], dimension=dimension, now=now
-                )
-            elif skill_id == "sleep":
-                self.world_memory.record_poi("bed", "床", float(x), float(y), float(z), dimension=dimension, now=now)
-                if self.world_memory.get_home() is None:
-                    self.world_memory.set_home(float(x), float(y), float(z), dimension=dimension, label="落脚点", now=now)
-            elif skill_id == "build_shelter":
-                self.world_memory.set_home(float(x), float(y), float(z), dimension=dimension, label="小屋", now=now)
+            skill_id = str(getattr(step, "skill_id", "") or "")
+            if skill_id:
+                self._record_world_memory_entry(skill_id, data, observation)
 
     # -- outbox & acks ------------------------------------------------------
     def _enqueue_feedback(

@@ -104,6 +104,14 @@ export async function classifyIntent(
     }
     const confidence = Number(answer.confidence ?? 0);
     if (!Number.isFinite(confidence) || confidence < options.threshold) return null;
+    // `stop` swallows the message and cancels tasks; require higher confidence
+    // and never route questions or container/action requests to `stop`.
+    if (choice === 'stop') {
+      if (confidence < Math.max(options.threshold, 0.8)) return null;
+      if (/[？?]$/.test(sentence) || /(箱|储箱|拿|取|看|查|包|给|做|挖|砍)/.test(sentence)) {
+        return null;
+      }
+    }
     return {
       route: choice as IntentRoute,
       confidence,

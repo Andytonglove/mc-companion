@@ -860,6 +860,362 @@ def test_round10_word_action_consistency_and_warehouse_ore_stock():
     mem.close()
 
 
+def test_round11_consistency_lock_whitelist_smelt_collect_sleep_spawn_goal_ttl_and_local_inv():
+    from mc_planner.dialogue import Dialogue
+    from mc_planner.protocol import CRAFTABLE_ITEMS, validate_skill_params
+
+    # 1. Crafting whitelist & new skill parameter schemas
+    for item in ("shears", "bucket", "bread", "flint_and_steel", "bow", "arrow", "white_bed"):
+        assert item in CRAFTABLE_ITEMS
+        assert validate_skill_params("craft_item", {"item": item, "count": 1}) == []
+    assert validate_skill_params("smelt", {"action": "collect"}) == []
+    assert validate_skill_params("smelt", {}) != []  # default action=smelt still requires input
+    assert validate_skill_params("sleep", {"setSpawnOnly": True}) == []
+
+    # 2. Word-action consistency lock catches dummy go_to_host paired with non-movement promise
+    now = 120_000.0
+    coop = CoopState(autonomy="lively", clock=lambda: now)
+    model = FakeModel(
+        [
+            json.dumps(
+                {
+                    "mode": "speak_and_or_propose",
+                    "topic": "supply",
+                    "say": "我这就去炉子掏铁锭！",
+                    "action": {"skillId": "go_to_host", "params": {"range": 3}},
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "mode": "speak_and_or_propose",
+                    "topic": "general",
+                    "say": "我这就去床上躺一下设复活点～",
+                    "action": {"skillId": "go_to_host", "params": {"range": 2}},
+                },
+                ensure_ascii=False,
+            ),
+            # Valid smelt(action="collect") on direct_reply passes cleanly!
+            json.dumps(
+                {
+                    "mode": "speak_and_or_propose",
+                    "topic": "supply",
+                    "say": "我这就去炉子把铁锭取出来！",
+                    "action": {"skillId": "smelt", "params": {"action": "collect"}},
+                },
+                ensure_ascii=False,
+            ),
+        ]
+    )
+    brain = ProactiveBrain(model_client=model, coop=coop, clock=lambda: now, wall_clock=lambda: now)
+    obs = make_observation(inventory=[{"name": "iron_ingot", "count": 2}])
+
+    d1 = brain.evaluate([{"kind": "social_cue", "code": "host_coop_request", "summary": "把炉子里的铁锭取出来"}], obs)
+    assert d1.action is None
+    assert d1.say and "掏铁锭" not in d1.say
+
+    d2 = brain.evaluate([{"kind": "social_cue", "code": "host_coop_request", "summary": "用床设个复活点"}], obs)
+    assert d2.action is None
+    assert d2.say and "设复活点" not in d2.say
+
+    d3 = brain.evaluate([{"kind": "social_cue", "code": "host_coop_request", "summary": "把炉子里的铁锭取出来"}], obs)
+    assert d3.action is not None and d3.action.skill_id == "smelt" and d3.action.params.get("action") == "collect"
+
+    # 3. Stale CoopState shared_goal expires after 180s TTL
+    coop.update_roles(shared_goal="做两把铁剑", bot_role="合成并交付", now=now)
+    assert "做两把铁剑" in coop.format_context_zh(now=now + 60.0)
+    assert "做两把铁剑" not in coop.format_context_zh(now=now + 200.0)
+
+    # 4. Local 0ms inventory fast-reply handles "你现在包里有什么啊"
+    dlg = Dialogue(chat_client=None)
+    reply = dlg.local_reply(
+        "你现在包里有什么啊",
+        make_observation(inventory=[{"name": "shears", "count": 1}, {"name": "raw_iron", "count": 5}]),
+    )
+    assert reply is not None
+    assert "剪刀" in reply and "粗铁" in reply
+
+
+def test_round12_stale_proposal_cleared_on_new_non_proposal_utterance_and_shorter_ttl():
+    now = 200_000.0
+    coop = CoopState(autonomy="lively", clock=lambda: now)
+    coop.set_proposal(
+        "要不要我去旁边砍点木头",
+        skill_id="collect_blocks",
+        params={"block": "oak_log", "count": 4},
+        now=now,
+    )
+    assert coop.active_proposal(now=now + 10.0) is not None
+    # Shorter 45s default TTL expires stale proposals automatically
+    assert coop.active_proposal(now=now + 50.0) is None
+
+    # A new non-proposal utterance from ProactiveBrain immediately clears any earlier pending proposal
+    coop.set_proposal(
+        "要不要我去旁边砍点木头",
+        skill_id="collect_blocks",
+        params={"block": "oak_log", "count": 4},
+        now=now,
+    )
+    model = FakeModel(
+        [
+            json.dumps(
+                {
+                    "mode": "speak_and_or_propose",
+                    "topic": "supply",
+                    "say": "我去把地上掉的东西顺手捡一下！",
+                    "action": {"skillId": "pickup_items", "params": {"seconds": 10}},
+                },
+                ensure_ascii=False,
+            )
+        ]
+    )
+    brain = ProactiveBrain(model_client=model, coop=coop, clock=lambda: now, wall_clock=lambda: now)
+    obs = make_observation(
+        entities=[{"name": "item", "type": "object", "distance": 3.0, "droppedItem": "iron_ingot"}]
+    )
+    d = brain.evaluate([{"kind": "social_cue", "code": "host_dropped_item", "summary": "玩家丢出物品"}], obs)
+    assert d.say and "捡一下" in d.say
+    assert coop.active_proposal(now=now + 5.0) is None
+
+
+def test_round13_chest_craft_false_positive_accept_words_and_chest_withdraw_lock():
+    from mc_planner.arbiter.service import _mentioned_craft_target
+
+    # 1. "箱子里有材料" must NOT trigger craft_check for crafting a chest!
+    assert _mentioned_craft_target("箱子里有材料") is None
+    assert _mentioned_craft_target("这个箱子里有材料") is None
+    assert _mentioned_craft_target("储箱里有很多道具和材料") is None
+    assert _mentioned_craft_target("帮我做个箱子") == ("chest", 1)
+
+    # 2. Natural Chinese acceptance words like "你拿吧" confirm a pending proposal
+    assert classify_proposal_reply("你拿吧") == "accept"
+    assert classify_proposal_reply("去看看") == "accept"
+
+    # 3. Word-action lock blocks dummy go_to_host paired with "我去箱子里翻翻" and allows chest(withdraw, auto)
+    now = 250_000.0
+    coop = CoopState(autonomy="lively", clock=lambda: now)
+    model = FakeModel(
+        [
+            json.dumps(
+                {
+                    "mode": "speak_and_or_propose",
+                    "topic": "supply",
+                    "say": "好嘞！我去箱子里翻翻，拿点能用的～",
+                    "action": {"skillId": "go_to_host", "params": {"range": 3}},
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "mode": "speak_and_or_propose",
+                    "topic": "supply",
+                    "say": "好嘞！我去箱子里翻翻，拿点能用的～",
+                    "action": {"skillId": "chest", "params": {"action": "withdraw", "item": "auto"}},
+                },
+                ensure_ascii=False,
+            ),
+        ]
+    )
+    brain = ProactiveBrain(model_client=model, coop=coop, clock=lambda: now, wall_clock=lambda: now)
+    obs = make_observation(inventory=[])
+
+    d_fake = brain.evaluate([{"kind": "social_cue", "code": "host_coop_request", "summary": "你拿吧"}], obs)
+    assert d_fake.action is None
+    assert d_fake.say and "翻翻" not in d_fake.say
+
+    d_real = brain.evaluate([{"kind": "social_cue", "code": "host_coop_request", "summary": "你拿吧"}], obs)
+    assert d_real.action is not None
+    assert d_real.action.skill_id == "chest"
+    assert d_real.action.params == {"action": "withdraw", "item": "auto"}
+
+
+def test_round14_world_memory_persistence_home_shortcut_and_guide_lock(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from mc_planner.arbiter.service import Coordinator, CoordinatorConfig
+    from mc_planner.arbiter.checkpoint import CheckpointStore
+    from mc_planner.arbiter.budget import BudgetLedger
+
+    now = 300_000.0
+    mem = WorldMemory(tmp_path / "world.db", clock=lambda: now)
+    try:
+        # 1. Empty WorldMemory explicitly states home is unknown in prompt summary
+        empty_summary = mem.summarize_for_prompt(now=now)
+        assert "家坐标：暂未记录" in empty_summary
+
+        # 2. _record_world_memory_from_status reads step.result.data (not step.data)
+        coord = Coordinator(
+            config=CoordinatorConfig(proactive_enabled=True),
+            bridge=SimpleNamespace(observation=lambda: make_observation()),
+            checkpoint=CheckpointStore(tmp_path / "cp.json"),
+            runner=SimpleNamespace(),
+            budget=BudgetLedger(),
+            world_memory=mem,
+            wall_clock=lambda: now,
+        )
+        fake_status = SimpleNamespace(
+            steps=[
+                SimpleNamespace(
+                    skill_id="sleep",
+                    result=SimpleNamespace(
+                        status="success",
+                        data={"action": "set_spawn", "position": {"x": -102, "y": 71, "z": 58}},
+                    ),
+                ),
+                SimpleNamespace(
+                    skill_id="chest",
+                    result=SimpleNamespace(
+                        status="success",
+                        data={
+                            "action": "inspect",
+                            "position": {"x": -100, "y": 71, "z": 58},
+                            "snapshot": [{"name": "iron_ingot", "count": 12}],
+                        },
+                    ),
+                ),
+            ]
+        )
+        coord._record_world_memory_from_status(fake_status, make_observation())
+        home = mem.get_home()
+        assert home is not None
+        assert (int(home["x"]), int(home["y"]), int(home["z"])) == (-102, 71, 58)
+        assert len(mem.list_chests()) == 1
+        assert "iron_ingotx12" in mem.summarize_for_prompt(now=now + 5)
+
+        # 3. General explicit home-marking phrase updates WorldMemory from live host position
+        obs_new_home = make_observation()
+        obs_new_home["host"]["position"] = {"x": 42.2, "y": 65.0, "z": -19.8}
+        reply = asyncio.run(coord._try_handle_coop_shortcut("记住这里是我家", observation=obs_new_home))
+        assert reply is not None and "42, 65, -20" in reply
+        updated_home = mem.get_home()
+        assert updated_home is not None
+        assert (round(updated_home["x"]), round(updated_home["y"]), round(updated_home["z"])) == (42, 65, -20)
+
+        # 4. Friendly error for all_beds_occupied
+        assert "床都被占" in coord._friendly_failure_zh("sleep:failed(all_beds_occupied)")
+    finally:
+        mem.close()
+
+    # 5. Consistency lock blocks fake "跟我走" without real travel, allows travel on direct_reply,
+    #    and stays silent while host is sleeping.
+    coop = CoopState(autonomy="lively", clock=lambda: now)
+    model = FakeModel(
+        [
+            json.dumps(
+                {
+                    "mode": "speak_and_or_propose",
+                    "topic": "general",
+                    "say": "好嘞，跟我走！",
+                    "action": None,
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "mode": "speak_and_or_propose",
+                    "topic": "general",
+                    "say": "好嘞，跟我走！",
+                    "action": {"skillId": "go_to_host", "params": {"range": 3}},
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "mode": "speak_and_or_propose",
+                    "topic": "general",
+                    "say": "好嘞，跟我走，回家啦！",
+                    "action": {"skillId": "travel", "params": {"x": 42, "y": 65, "z": -20}},
+                },
+                ensure_ascii=False,
+            ),
+        ]
+    )
+    brain = ProactiveBrain(model_client=model, coop=coop, clock=lambda: now, wall_clock=lambda: now)
+    obs = make_observation()
+
+    d_none = brain.evaluate([{"kind": "social_cue", "code": "host_coop_request", "summary": "带我回家"}], obs)
+    assert d_none.action is None
+    assert d_none.say and "跟我走" not in d_none.say
+
+    d_dummy = brain.evaluate([{"kind": "social_cue", "code": "host_coop_request", "summary": "带我回家"}], obs)
+    assert d_dummy.action is None
+    assert d_dummy.say and "跟我走" not in d_dummy.say
+
+    d_real = brain.evaluate([{"kind": "social_cue", "code": "host_coop_request", "summary": "带我回家"}], obs)
+    assert d_real.action is not None
+    assert d_real.action.skill_id == "travel"
+    assert d_real.say and "跟我走" in d_real.say
+
+    obs_sleeping = make_observation()
+    obs_sleeping["host"]["sleeping"] = True
+    d_sleep = brain.evaluate([{"kind": "social_cue", "code": "host_sleeping", "summary": "玩家正在睡觉"}], obs_sleeping)
+    assert d_sleep.mode == "silent"
+    assert d_sleep.source == "host_sleeping"
+
+
+def test_round15_p4_world_memory_sync_and_proactive_rejection_feedback(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from mc_planner.arbiter.service import Coordinator, CoordinatorConfig
+    from mc_planner.arbiter.checkpoint import CheckpointStore
+    from mc_planner.arbiter.budget import BudgetLedger
+
+    now = 400_000.0
+    mem = WorldMemory(tmp_path / "world.db", clock=lambda: now)
+    eval_calls = 0
+
+    class CountingBrain:
+        def evaluate(self, *args, **kwargs):
+            nonlocal eval_calls
+            eval_calls += 1
+            return ProactiveDecision(mode="silent", source="counting")
+
+    fake_bridge = SimpleNamespace(
+        observation=lambda: make_observation(),
+        signals=lambda after=0, limit=20: {
+            "nextCursor": 10,
+            "signals": [
+                {
+                    "id": 10,
+                    "kind": "coop_milestone",
+                    "code": "world_memory_sync",
+                    "summary": "sleep updated world memory",
+                    "data": {
+                        "taskId": "proactive-sleep-2",
+                        "skillId": "sleep",
+                        "data": {"action": "sleep", "position": {"x": 103, "y": 60, "z": 75}},
+                    },
+                }
+            ],
+        },
+    )
+    try:
+        coord = Coordinator(
+            config=CoordinatorConfig(proactive_enabled=True, proactive_poll_s=0.2),
+            bridge=fake_bridge,
+            checkpoint=CheckpointStore(tmp_path / "cp.json"),
+            runner=SimpleNamespace(),
+            budget=BudgetLedger(),
+            world_memory=mem,
+            proactive=CountingBrain(),
+            clock=lambda: 100.0,
+            wall_clock=lambda: now,
+        )
+        coord._last_signal_poll_mono = 0.0
+        asyncio.run(coord._poll_proactive())
+        home = mem.get_home()
+        assert home is not None
+        assert (int(home["x"]), int(home["y"]), int(home["z"])) == (103, 60, 75)
+        assert eval_calls == 0, "world_memory_sync must not waste an LLM proactive turn"
+    finally:
+        mem.close()
+
+
+
+
+
+
+
 
 
 

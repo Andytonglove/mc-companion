@@ -325,7 +325,7 @@ test('selfPreservation never chooses eat when food >= 19 (avoids Food is full lo
   ctx.engine.stop();
 });
 
-test('selfPreservation does not flee at full HP when food=16 without food, and surfaces when head is in water', () => {
+test('selfPreservation does not flee at full HP when food=16 without food, and surfaces only when oxygen <= 10 in water', () => {
   // 1. Full health (20), food 16, no food, zombie at 10m -> must NOT trigger blind flee
   const fullHp = createFakeBot({ health: 20, food: 16 });
   fullHp.spawnEntity({ name: 'zombie', type: 'mob', position: { x: 10, y: 64, z: 0 } });
@@ -334,22 +334,39 @@ test('selfPreservation does not flee at full HP when food=16 without food, and s
   assert.equal(submissionsFor(ctx1.scheduler, 'reflex_self_preservation').length, 0);
   ctx1.engine.stop();
 
-  // 2. Head submerged in water block triggers oxygen surfacing even when entity.isInWater is false
-  const submerged = createFakeBot({ position: { x: 0, y: 60, z: 0 }, oxygen: 20, inWater: false });
-  submerged.setBlock('water', { x: 0, y: 60, z: 0 });
-  submerged.setBlock('water', { x: 0, y: 61, z: 0 });
-  const ctx2 = setup(submerged);
+  // 2. Head submerged at full oxygen (20) must NOT interrupt normal swimming/pickup
+  const submergedFullO2 = createFakeBot({ position: { x: 0, y: 60, z: 0 }, oxygen: 20, inWater: false });
+  submergedFullO2.setBlock('water', { x: 0, y: 60, z: 0 });
+  submergedFullO2.setBlock('water', { x: 0, y: 61, z: 0 });
+  const ctx2 = setup(submergedFullO2);
   ctx2.engine.evaluate();
-  assert.equal(submissionsFor(ctx2.scheduler, 'reflex_self_preservation').length, 1);
-  assert.equal((ctx2.scheduler.submissions[0]!.params as any).mode, 'oxygen');
+  assert.equal(submissionsFor(ctx2.scheduler, 'reflex_self_preservation').length, 0);
   ctx2.engine.stop();
 
-  // 3. In water with oxygen <= 14 surfaces early instead of waiting until <= 6
-  const lowO2 = createFakeBot({ position: { x: 0, y: 60, z: 0 }, oxygen: 13, inWater: true });
-  const ctx3 = setup(lowO2);
+  // 3. In water with oxygen=13 (> 10) must NOT trigger emergency surfacing
+  const midO2 = createFakeBot({ position: { x: 0, y: 60, z: 0 }, oxygen: 13, inWater: true });
+  const ctx3 = setup(midO2);
   ctx3.engine.evaluate();
-  assert.equal((ctx3.scheduler.submissions[0]!.params as any).mode, 'oxygen');
+  assert.equal(submissionsFor(ctx3.scheduler, 'reflex_self_preservation').length, 0);
   ctx3.engine.stop();
+
+  // 4. Head submerged with oxygen <= 10 triggers oxygen surfacing even when entity.isInWater is false
+  const submergedLowO2 = createFakeBot({ position: { x: 0, y: 60, z: 0 }, oxygen: 10, inWater: false });
+  submergedLowO2.setBlock('water', { x: 0, y: 60, z: 0 });
+  submergedLowO2.setBlock('water', { x: 0, y: 61, z: 0 });
+  const ctx4 = setup(submergedLowO2);
+  ctx4.engine.evaluate();
+  assert.equal(submissionsFor(ctx4.scheduler, 'reflex_self_preservation').length, 1);
+  assert.equal((ctx4.scheduler.submissions[0]!.params as any).mode, 'oxygen');
+  ctx4.engine.stop();
+
+  // 5. In water with oxygen <= 10 triggers oxygen surfacing
+  const lowO2 = createFakeBot({ position: { x: 0, y: 60, z: 0 }, oxygen: 9, inWater: true });
+  const ctx5 = setup(lowO2);
+  ctx5.engine.evaluate();
+  assert.equal(submissionsFor(ctx5.scheduler, 'reflex_self_preservation').length, 1);
+  assert.equal((ctx5.scheduler.submissions[0]!.params as any).mode, 'oxygen');
+  ctx5.engine.stop();
 });
 
 test('reflex engine does not pile duplicate equal-priority reflexes into scheduler queue while running', () => {
@@ -448,5 +465,126 @@ test('unstuck does not falsely trigger right after transitioning from stationary
   ctx.advance(3100);
   ctx.engine.evaluate();
   assert.equal(submissionsFor(ctx.scheduler, 'reflex_unstuck').length, 1);
+  ctx.engine.stop();
+});
+
+test('reflex_regroup does not preempt active go_to_host or follow tasks even when host is >24 blocks away', () => {
+  const harness = createFakeBot({ position: { x: 0, y: 40, z: 0 }, hostPosition: { x: 35, y: 64, z: 0 } });
+  const ctx = setup(harness);
+
+  // Simulate proactive go_to_host running (priority 4)
+  (ctx.scheduler as any).state = () => ({
+    sessionId: ctx.scheduler.sessionId(),
+    intentRevision: ctx.scheduler.intentRevision(),
+    state: 'running',
+    faults: [],
+    current: { taskId: 'pro-go-1', skillId: 'go_to_host', priority: 4, origin: 'proactive', startedAt: 1000 },
+    queueDepth: 0,
+    bodyOperations: 0,
+    metrics: {},
+  });
+  ctx.engine.evaluate();
+  assert.equal(submissionsFor(ctx.scheduler, 'reflex_regroup').length, 0, 'go_to_host must not be preempted');
+
+  // Simulate idle follow running (priority 4)
+  (ctx.scheduler as any).state = () => ({
+    sessionId: ctx.scheduler.sessionId(),
+    intentRevision: ctx.scheduler.intentRevision(),
+    state: 'running',
+    faults: [],
+    current: { taskId: 'pro-follow-1', skillId: 'follow', priority: 4, origin: 'proactive', startedAt: 1000 },
+    queueDepth: 0,
+    bodyOperations: 0,
+    metrics: {},
+  });
+  ctx.engine.evaluate();
+  assert.equal(submissionsFor(ctx.scheduler, 'reflex_regroup').length, 0, 'follow must not be preempted');
+
+  // When idle, regroup still triggers cleanly
+  (ctx.scheduler as any).state = () => ({
+    sessionId: ctx.scheduler.sessionId(),
+    intentRevision: ctx.scheduler.intentRevision(),
+    state: 'idle',
+    faults: [],
+    current: null,
+    queueDepth: 0,
+    bodyOperations: 0,
+    metrics: {},
+  });
+  ctx.engine.evaluate();
+  assert.equal(submissionsFor(ctx.scheduler, 'reflex_regroup').length, 1);
+  ctx.engine.stop();
+});
+
+test('reflex_regroup does not trigger while bot is in water (prevents oxygen<->regroup ping-pong)', () => {
+  const harness = createFakeBot({
+    position: { x: 0, y: 62, z: 0 },
+    hostPosition: { x: 35, y: 64, z: 0 },
+    inWater: true,
+    oxygen: 20,
+  });
+  harness.setBlock('water', { x: 0, y: 62, z: 0 });
+  const ctx = setup(harness);
+  ctx.engine.evaluate();
+  assert.equal(submissionsFor(ctx.scheduler, 'reflex_regroup').length, 0, 'regroup must yield while in water');
+  ctx.engine.stop();
+});
+
+test('fleeAwayFrom holds sneak instead of sprinting off a cliff when surrounded by drops', async () => {
+  const harness = createFakeBot({ position: { x: 0.5, y: 80, z: 0.5 }, health: 5 });
+  // Single 1x1 pillar top surrounded by void/cliff on all sides
+  harness.setBlock('stone', { x: 0, y: 79, z: 0 });
+  const threat = harness.spawnEntity({ name: 'pillager', type: 'mob', position: { x: 0.5, y: 80, z: -3 } });
+  const controls: Record<string, boolean> = {};
+  let sawSneak = false;
+  let sawForward = false;
+  (harness.bot as any).setControlState = (k: string, v: boolean) => {
+    controls[k] = v;
+    if (k === 'sneak' && v) sawSneak = true;
+    if (k === 'forward' && v) sawForward = true;
+  };
+  const { REFLEX_SKILLS_BY_ID, REFLEX_SKILL_IDS } = await import('../../src/reflex/modes.js');
+  const cowardice = REFLEX_SKILLS_BY_ID.get(REFLEX_SKILL_IDS.cowardice)!;
+  const res = await cowardice.run(
+    {
+      bot: harness.bot,
+      hostPlayer: 'Owner',
+      shared: new Map(),
+      observation: () => ({}) as any,
+      log: () => {},
+    },
+    { targetId: threat.id, durationMs: 150 },
+    new AbortController().signal,
+  );
+  assert.equal(res.ok, true);
+  assert.equal(sawForward, false, 'must never sprint forward off a surrounded cliff top');
+  assert.equal(sawSneak, true, 'must hold sneak on cliff edge');
+  assert.equal(controls.sneak, false, 'sneak must be released in finally');
+});
+
+test('reflex_regroup does not preempt an active travel task (e.g. walking home to fetch an axe)', () => {
+  const harness = createFakeBot({
+    position: { x: 0, y: 64, z: 0 },
+    hostPosition: { x: 35, y: 64, z: 0 },
+  });
+  const ctx = setup(harness);
+  (ctx.scheduler as any).state = () => ({
+    sessionId: ctx.scheduler.sessionId(),
+    intentRevision: ctx.scheduler.intentRevision(),
+    state: 'running',
+    faults: [],
+    current: {
+      taskId: 'pro-req-travel-1',
+      skillId: 'travel',
+      priority: 4,
+      origin: 'proactive',
+      startedAt: 1,
+    },
+    queueDepth: 0,
+    bodyOperations: 0,
+    metrics: {},
+  });
+  ctx.engine.evaluate();
+  assert.equal(submissionsFor(ctx.scheduler, 'reflex_regroup').length, 0, 'travel must not be yanked back by regroup');
   ctx.engine.stop();
 });

@@ -23,6 +23,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
+from .supply_ledger import build_supply_view, find_nearby_chest_item
+
 MIN_TORCHES = 4
 MIN_GOOD_FOOD = 4
 
@@ -177,8 +179,36 @@ def _nearest_visible_livestock(observation: Mapping[str, Any] | None, max_dist: 
     return best_name
 
 
-def assess_survival_needs(observation: Mapping[str, Any] | None) -> list[SurvivalNeed]:
-    """Return prioritized minimum survival gaps for the companion bot."""
+_GOOD_FOODS_PRIORITY = (
+    "cooked_beef",
+    "cooked_porkchop",
+    "cooked_mutton",
+    "cooked_chicken",
+    "cooked_salmon",
+    "cooked_cod",
+    "cooked_rabbit",
+    "bread",
+    "baked_potato",
+    "golden_carrot",
+    "golden_apple",
+    "apple",
+    "carrot",
+    "melon_slice",
+    "sweet_berries",
+    "pumpkin_pie",
+)
+
+
+def assess_survival_needs(
+    observation: Mapping[str, Any] | None,
+    world_memory: Any | None = None,
+) -> list[SurvivalNeed]:
+    """Return prioritized minimum survival gaps for the companion bot.
+
+    When ``world_memory`` is provided, checks nearby known chests (<= 20 blocks)
+    first so the companion withdraws existing gear/torches/coal/food from home
+    storage instead of chopping trees or mining needlessly.
+    """
     if not isinstance(observation, Mapping) or not isinstance(observation.get("bot"), Mapping):
         return []
     counts = _counts_with_equipment(observation)
@@ -198,9 +228,21 @@ def assess_survival_needs(observation: Mapping[str, Any] | None) -> list[Surviva
     day_phase = str(world.get("dayPhase") or "unknown") if isinstance(world, Mapping) else "unknown"
     light_level = world.get("lightLevel") if isinstance(world, Mapping) else None
 
-    # 1. Weapon (minimum: 1 sword)
+    # 1. Weapon (minimum: 1 sword — prefer nearby chest before crafting/chopping)
     if not has_sword:
-        if cobble >= 2 and _can_craft_3x3_wood_tool(observation, counts, planks_needed=0, sticks_needed=1):
+        chest_sword = find_nearby_chest_item(_SWORDS, observation, world_memory)
+        if chest_sword is not None:
+            needs.append(
+                SurvivalNeed(
+                    key="weapon",
+                    label_zh="缺武器",
+                    detail_zh=f"附近箱子有{chest_sword.item}，直接取用",
+                    skill_id="chest",
+                    params={"action": "withdraw", "item": chest_sword.item, "count": 1, "maxDistance": 20},
+                    say_zh="我手头没剑，先去旁边箱子里拿一把防身！",
+                )
+            )
+        elif cobble >= 2 and _can_craft_3x3_wood_tool(observation, counts, planks_needed=0, sticks_needed=1):
             needs.append(
                 SurvivalNeed(
                     key="weapon",
@@ -234,9 +276,21 @@ def assess_survival_needs(observation: Mapping[str, Any] | None) -> list[Surviva
                 )
             )
 
-    # 2. Pickaxe (minimum: 1 pickaxe)
+    # 2. Pickaxe (minimum: 1 pickaxe — prefer nearby chest before crafting/chopping)
     if not has_pickaxe:
-        if cobble >= 3 and _can_craft_3x3_wood_tool(observation, counts, planks_needed=0, sticks_needed=2):
+        chest_pick = find_nearby_chest_item(_PICKAXES, observation, world_memory)
+        if chest_pick is not None:
+            needs.append(
+                SurvivalNeed(
+                    key="pickaxe",
+                    label_zh="缺镐子",
+                    detail_zh=f"附近箱子有{chest_pick.item}，直接取用",
+                    skill_id="chest",
+                    params={"action": "withdraw", "item": chest_pick.item, "count": 1, "maxDistance": 20},
+                    say_zh="我包里没镐子，去旁边箱子拿一把！",
+                )
+            )
+        elif cobble >= 3 and _can_craft_3x3_wood_tool(observation, counts, planks_needed=0, sticks_needed=2):
             needs.append(
                 SurvivalNeed(
                     key="pickaxe",
@@ -270,9 +324,23 @@ def assess_survival_needs(observation: Mapping[str, Any] | None) -> list[Surviva
                 )
             )
 
-    # 3. Torches (minimum: 4 torches)
+    # 3. Torches (minimum: 4 torches — prefer nearby chest torches/coal before mining)
     if torches < MIN_TORCHES:
-        if coal >= 1 and (sticks >= 1 or wood_eq >= 2):
+        chest_torch = find_nearby_chest_item(("torch",), observation, world_memory)
+        chest_coal = find_nearby_chest_item(("coal", "charcoal"), observation, world_memory) if coal == 0 else None
+        if chest_torch is not None:
+            take = min(8, chest_torch.count)
+            needs.append(
+                SurvivalNeed(
+                    key="torch",
+                    label_zh="缺火把",
+                    detail_zh=f"附近箱子有火把x{chest_torch.count}，直接取用",
+                    skill_id="chest",
+                    params={"action": "withdraw", "item": "torch", "count": take, "maxDistance": 20},
+                    say_zh="我包里火把不多了，先从旁边箱子拿几根！",
+                )
+            )
+        elif coal >= 1 and (sticks >= 1 or wood_eq >= 2):
             needs.append(
                 SurvivalNeed(
                     key="torch",
@@ -281,6 +349,18 @@ def assess_survival_needs(observation: Mapping[str, Any] | None) -> list[Surviva
                     skill_id="craft_item",
                     params={"item": "torch", "count": 4},
                     say_zh="我包里正好有煤和木棍，先合几根火把照亮！",
+                )
+            )
+        elif chest_coal is not None:
+            take = min(8, chest_coal.count)
+            needs.append(
+                SurvivalNeed(
+                    key="torch",
+                    label_zh="缺火把",
+                    detail_zh=f"附近箱子有{chest_coal.item}x{chest_coal.count}，先取煤做火把",
+                    skill_id="chest",
+                    params={"action": "withdraw", "item": chest_coal.item, "count": take, "maxDistance": 20},
+                    say_zh="箱子里有煤炭，我先拿点出来做火把和当燃料！",
                 )
             )
         elif has_pickaxe and (
@@ -308,10 +388,23 @@ def assess_survival_needs(observation: Mapping[str, Any] | None) -> list[Surviva
                 )
             )
 
-    # 4. Edible food (minimum: 4 non-rotten foods)
+    # 4. Edible food (minimum: 4 non-rotten foods — prefer nearby chest before hunting)
     if good_food < MIN_GOOD_FOOD:
+        chest_food = find_nearby_chest_item(_GOOD_FOODS_PRIORITY, observation, world_memory)
         livestock = _nearest_visible_livestock(observation, max_dist=20.0)
-        if livestock and day_phase != "night":
+        if chest_food is not None:
+            take = min(8, chest_food.count)
+            needs.append(
+                SurvivalNeed(
+                    key="food",
+                    label_zh="缺口粮",
+                    detail_zh=f"附近箱子有{chest_food.item}x{chest_food.count}，直接取用",
+                    skill_id="chest",
+                    params={"action": "withdraw", "item": chest_food.item, "count": take, "maxDistance": 20},
+                    say_zh="我身上口粮快没了，先去旁边箱子拿点吃的！",
+                )
+            )
+        elif livestock and day_phase != "night":
             needs.append(
                 SurvivalNeed(
                     key="food",
@@ -351,6 +444,7 @@ def assess_survival_needs(observation: Mapping[str, Any] | None) -> list[Surviva
 
 def recommend_survival_action(
     observation: Mapping[str, Any] | None,
+    world_memory: Any | None = None,
     *,
     max_host_distance: float = 24.0,
     allow_outdoor_forage: bool = False,
@@ -398,12 +492,14 @@ def recommend_survival_action(
         for r in (nearby_res if isinstance(nearby_res, list) else [])
         if isinstance(r, Mapping) and r.get("name")
     }
-    for need in assess_survival_needs(observation):
+    for need in assess_survival_needs(observation, world_memory=world_memory):
         if need.skill_id is None:
             continue
         if allow_outdoor_forage:
             return need
         if need.skill_id == "craft_item":
+            return need
+        if need.skill_id == "chest" and need.params.get("action") == "withdraw":
             return need
         if (
             need.skill_id == "attack_mob"
@@ -506,9 +602,12 @@ def format_ore_stock_zh(
     return f"矿石库存({src})：" + "、".join(pieces)
 
 
-def format_survival_needs_zh(observation: Mapping[str, Any] | None) -> str:
+def format_survival_needs_zh(
+    observation: Mapping[str, Any] | None,
+    world_memory: Any | None = None,
+) -> str:
     """Compact 1-line summary of minimum survival supply gaps for LLM prompts."""
-    needs = assess_survival_needs(observation)
+    needs = assess_survival_needs(observation, world_memory=world_memory)
     if not needs:
         return "最低生存物资：齐备（武器/镐/火把/口粮均满足）"
     parts = [f"{n.label_zh}({n.detail_zh})" for n in needs[:4]]

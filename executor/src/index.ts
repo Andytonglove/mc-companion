@@ -36,12 +36,19 @@ import { SelfFlags } from './core/selfFlags.js';
 import { Telemetry } from './core/telemetry.js';
 import { DecisionTrace, compactObservationForTrace, outcomeFromTaskResult } from './core/decisionTrace.js';
 import { HostTracker } from './core/hostTracker.js';
+import {
+  fastTaskFailureMessage,
+  fastTaskSuccessMessage,
+  faultBusyMessage,
+  LanguageTracker,
+} from './core/i18n.js';
 import type { CurrentTaskSnapshot, SkillContext, SkillDefinition } from './core/types.js';
 import { hasNearbyHostile, REFLEX_SKILLS_BY_ID, ReflexEngine } from './reflex/modes.js';
 import { CompanionPresence, PRESENCE_SKILLS_BY_ID } from './reflex/companionPresence.js';
 import { createPlannerBridge } from './bridge/plannerBridge.js';
 import { NvnPolicyClient } from './rl/nvnPolicyCombat.js';
 import { getSkill, SKILLS } from './skills/registry.js';
+import { DEFAULT_MC_VERSION, getActiveMcVersion, setActiveMcVersion } from './skills/params.js';
 
 type LogLevel = ExecutorConfig['logLevel'];
 type LogFn = (message: string, extra?: Record<string, unknown>) => void;
@@ -84,25 +91,60 @@ function friendlyFastTaskFailureZh(skillId: string, reason?: string): string {
   return `刚才 ${skillId} 没顺利完成，咱们换个位置再试试？`;
 }
 
-/** True only when every plugin that can own the body reports itself idle. */
-export function pluginsIdle(bot: Bot): boolean {
+/** Returns the list of plugin states currently holding the body (empty when idle). */
+export function busyPluginReasons(bot: Bot): string[] {
   try {
     const anyBot = bot as any;
     const pathfinder = anyBot.pathfinder;
-    if (!pathfinder) return false;
-    if (pathfinder.isMoving?.() === true) return false;
-    if (pathfinder.isMining?.() === true) return false;
-    if (pathfinder.isBuilding?.() === true) return false;
-    if (pathfinder.goal != null) return false;
-    if (anyBot.targetDigBlock != null) return false;
-    if (anyBot.pvp?.target != null) return false;
-    if (anyBot.collectBlock?.collecting != null) return false;
-    if ((anyBot.collectBlock?.targets?.length ?? 0) > 0) return false;
-    return true;
+    if (!pathfinder) return ['pathfinder_missing'];
+    const busy: string[] = [];
+    if (pathfinder.isMoving?.() === true) busy.push('pathfinder.isMoving');
+    if (pathfinder.isMining?.() === true) busy.push('pathfinder.isMining');
+    if (pathfinder.isBuilding?.() === true) busy.push('pathfinder.isBuilding');
+    if (pathfinder.goal != null) busy.push('pathfinder.goal');
+    if (anyBot.targetDigBlock != null) busy.push('targetDigBlock');
+    if (anyBot.pvp?.target != null) busy.push('pvp.target');
+    if (anyBot.collectBlock?.collecting != null) busy.push('collectBlock.collecting');
+    if ((anyBot.collectBlock?.targets?.length ?? 0) > 0) busy.push('collectBlock.targets');
+    if (anyBot.collectBlock?.targets && anyBot.collectBlock.targets.empty === false) {
+      if (!busy.includes('collectBlock.targets')) busy.push('collectBlock.targets');
+    }
+    return busy;
   } catch {
-    // Reading plugin state failed: report "not idle" rather than guessing.
-    return false;
+    return ['plugin_state_error'];
   }
+}
+
+/** True only when every plugin that can own the body reports itself idle. */
+export function pluginsIdle(bot: Bot): boolean {
+  return busyPluginReasons(bot).length === 0;
+}
+
+/**
+ * Safely releases stale/leaked plugin state once the scheduler has verified
+ * that zero active tasks, zero in-flight runs, and zero tracked native ops
+ * remain.
+ */
+export function quiesceLeakedPlugins(bot: Bot): void {
+  const anyBot = bot as any;
+  try {
+    anyBot.pathfinder?.setGoal?.(null);
+  } catch {}
+  try {
+    anyBot.pathfinder?.stop?.();
+  } catch {}
+  try {
+    anyBot.pvp?.stop?.();
+  } catch {}
+  try {
+    anyBot.collectBlock?.targets?.clear?.();
+  } catch {}
+  try {
+    if (anyBot.targetDigBlock != null) anyBot.stopDigging?.();
+  } catch {}
+  try {
+    anyBot.clearControlStates?.();
+  } catch {}
 }
 
 export interface ExecutorRuntime {
@@ -166,12 +208,30 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
       rejectPromise(new Error('bot connection ended before spawn'));
     });
   });
-  log('bot spawned', { username: bot.username, version: (bot as any).version });
+  const negotiatedVersion =
+    typeof (bot as any).version === 'string' && (bot as any).version.trim().length > 0
+      ? (bot as any).version.trim()
+      : config.mc.version || DEFAULT_MC_VERSION;
+  try {
+    setActiveMcVersion(negotiatedVersion, (bot as any).registry ?? undefined);
+  } catch (err) {
+    warn('failed to switch active MC registry to negotiated version; keeping fallback', {
+      negotiatedVersion,
+      fallback: getActiveMcVersion(),
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+  log('bot spawned', {
+    username: bot.username,
+    version: (bot as any).version,
+    activeRegistryVersion: getActiveMcVersion(),
+  });
 
   const pluginReport = await loadPlugins(bot, { log });
   log('plugin report', { ...pluginReport });
 
   const chatHistory = new ChatHistory();
+  const langTracker = new LanguageTracker();
   const selfFlags = new SelfFlags();
   const metrics = new Metrics();
   let scheduler!: TaskScheduler;
@@ -282,15 +342,19 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
   }
   const skillLookup = (id: string): SkillDefinition<any> | undefined =>
     getSkill(id) ?? REFLEX_SKILLS_BY_ID.get(id) ?? PRESENCE_SKILLS_BY_ID.get(id);
+  const bootSessionId = `s-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   scheduler = new TaskScheduler({
     bot,
     hostPlayer: config.hostPlayer,
     observation,
     telemetry,
     log: (message, extra) => log(message, extra),
+    initialSessionId: bootSessionId,
     ledger,
     cleanupMs: 200,
     idleCheck: () => pluginsIdle(bot),
+    busyReasons: () => busyPluginReasons(bot),
+    quiescePlugins: () => quiesceLeakedPlugins(bot),
     skillLookup,
     nvnCombat,
   });
@@ -390,6 +454,41 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
   // and actions must not be resumed automatically after a reconnect.
   bot.on('death', () => {
     try {
+      // Snapshot death coordinates & carried items before respawn clears inventory
+      // so WorldMemory v3 can track corpse recovery within the 5-min despawn window.
+      try {
+        const snap = observation();
+        const pos = snap?.bot?.position;
+        if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y) && Number.isFinite(pos.z)) {
+          const itemMap = new Map<string, number>();
+          for (const st of snap.inventory ?? []) {
+            if (st?.name && st.count > 0) {
+              itemMap.set(st.name, (itemMap.get(st.name) ?? 0) + st.count);
+            }
+          }
+          for (const eqName of Object.values(snap.equipment ?? {})) {
+            if (typeof eqName === 'string' && eqName.length > 0 && !itemMap.has(eqName)) {
+              itemMap.set(eqName, 1);
+            }
+          }
+          const items = Array.from(itemMap.entries())
+            .map(([name, count]) => ({ name, count }))
+            .sort((a, b) => b.count - a.count)
+            .slice(0, 16);
+          hostTracker.noteCoopMilestone(
+            'bot_died',
+            `Companion died at (${Math.round(pos.x)}, ${Math.round(pos.y)}, ${Math.round(pos.z)})`,
+            {
+              position: { x: pos.x, y: pos.y, z: pos.z },
+              dimension: snap.bot.dimension ?? 'overworld',
+              items,
+              diedAt: Date.now() / 1000,
+            },
+          );
+        }
+      } catch {
+        // Best-effort death snapshot; never block session rotation.
+      }
       taskResume.clear('death');
       const sessionId = scheduler.beginSession('death');
       log('session rotated on death', { sessionId });
@@ -428,6 +527,21 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
       },
       outcome: outcomeFromTaskResult(result),
     });
+    const WORLD_MEMORY_SKILLS = new Set(['sleep', 'chest', 'build_shelter', 'smelt', 'pickup_items']);
+    if (result.status === 'success' && WORLD_MEMORY_SKILLS.has(result.skillId)) {
+      const syncData: Record<string, unknown> = { ...(result.data ?? {}) };
+      if (result.skillId === 'pickup_items' && !syncData.position) {
+        const pos = (bot as any).entity?.position;
+        if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y) && Number.isFinite(pos.z)) {
+          syncData.position = { x: pos.x, y: pos.y, z: pos.z };
+        }
+      }
+      hostTracker.noteCoopMilestone(
+        'world_memory_sync',
+        `${result.skillId} updated world memory`,
+        { taskId: result.taskId, skillId: result.skillId, data: syncData },
+      );
+    }
     if (result.planId && result.status === 'success') {
       hostTracker.noteCoopMilestone(
         `task_${result.status}`,
@@ -435,19 +549,17 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
         { taskId: result.taskId, skillId: result.skillId, status: result.status },
       );
     }
-    if (!result.taskId.startsWith('chat-') && !result.taskId.startsWith('resume-')) return;
+    const isChatOrResume = result.taskId.startsWith('chat-') || result.taskId.startsWith('resume-');
+    const isProactiveHostReq = result.taskId.startsWith('pro-req-');
+    if (!isChatOrResume && !isProactiveHostReq) return;
     if (result.skillId === 'follow') return; // continuous until stopped
     try {
-      if (result.status === 'success') {
-        if (result.skillId === 'collect_blocks') {
-          const collected = Number(result.metrics?.collected ?? result.data?.collected ?? 0);
-          const block = typeof result.data?.block === 'string' ? result.data.block : '方块';
-          bot.chat(`搞定啦：采集 ${block} x${collected}！`);
-        } else if (result.skillId === 'go_to_host') {
-          bot.chat('我过来啦！');
-        }
+      const lang = langTracker.current();
+      if (isChatOrResume && result.status === 'success') {
+        const okMsg = fastTaskSuccessMessage(result.skillId, lang, result.data, result.metrics);
+        if (okMsg) bot.chat(okMsg);
       } else if (result.status === 'failed' || result.status === 'timeout') {
-        bot.chat(friendlyFastTaskFailureZh(result.skillId, result.reason));
+        bot.chat(fastTaskFailureMessage(result.skillId, result.reason, lang));
       }
     } catch {
       // ignore chat errors on shutdown/disconnect
@@ -465,6 +577,7 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
     }
     const self = username === bot.username;
     if (!self && username === config.hostPlayer) {
+      langTracker.observe(message);
       hostTracker.recordAction('chat', message.slice(0, 40));
       // 0ms body-first acknowledgment while idle so the bot looks attentively at the player.
       companionPresence?.onHostChat();
@@ -502,7 +615,7 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
           scheduler.state().state === 'fault'
         ) {
           try {
-            bot.chat('刚才上一个动作超时卡住了，正在等底层释放，请稍等一秒再发「停」或重试。');
+            bot.chat(faultBusyMessage(langTracker.current()));
           } catch {}
         }
       } catch (err) {

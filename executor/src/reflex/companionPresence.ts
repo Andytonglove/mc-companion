@@ -27,7 +27,14 @@ import type { HostTracker } from '../core/hostTracker.js';
 import { sleepAbortable, tracked } from '../skills/abortable.js';
 import { clearOwnedCraftingTable, getOwnedCraftingTable } from '../skills/craftingTable.js';
 import { pathfinderGoals } from '../skills/miningSupport.js';
-import { AUTO_TORCH_MIN_SPACING, isAreaAlreadyLit, isOutdoorsOpenSky, readEffectiveLight } from '../skills/survival.js';
+import {
+  AUTO_TORCH_MIN_SPACING,
+  hasNearbyUnoccupiedBed,
+  isAreaAlreadyLit,
+  isNightOrDusk,
+  isOutdoorsOpenSky,
+  readEffectiveLight,
+} from '../skills/survival.js';
 import { applyBodyLook, assessCombatEngagement, hasNearbyHostile, isHostileEntity } from './modes.js';
 
 export const PRESENCE_SKILL_IDS = {
@@ -364,6 +371,7 @@ export class CompanionPresence {
   private lastAssistCombatTs = 0;
   private lastSneakReplyTs = 0;
   private lastReturnHostTs = 0;
+  private lastAutoSleepTs = 0;
   private idleSinceTs = 0;
 
   constructor(opts: CompanionPresenceOptions) {
@@ -474,6 +482,21 @@ export class CompanionPresence {
           }
         }
       }
+    }
+
+    // 1.5. Auto-sleep alongside host when host is sleeping/resting in a bed at dusk/night
+    //      and another unoccupied bed is nearby (safe, idle, no nearby hostiles).
+    if (
+      hostSnap.sleeping === true &&
+      !(this.bot as any).isSleeping &&
+      isNightOrDusk(this.bot) === true &&
+      hostDist <= 16 &&
+      now - this.lastAutoSleepTs >= 15_000 &&
+      !hasNearbyHostile(this.bot, 8) &&
+      hasNearbyUnoccupiedBed(this.bot, 14)
+    ) {
+      this.lastAutoSleepTs = now;
+      if (this.submitProactive('sleep', { maxDistance: 14 }, 15_000)) return true;
     }
 
     // 2. Step aside if blocking the host's crosshair while they mine or build.

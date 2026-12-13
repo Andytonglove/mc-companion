@@ -771,10 +771,43 @@ PLANK_GROUP = frozenset(PLANK_ITEMS | {"planks"})
 
 _TOOL_MATERIALS = ("wooden", "stone", "iron", "diamond")
 _TOOL_KINDS = ("sword", "pickaxe", "axe", "shovel", "hoe")
+_BED_COLORS = (
+    "white",
+    "light_gray",
+    "gray",
+    "black",
+    "brown",
+    "red",
+    "orange",
+    "yellow",
+    "lime",
+    "green",
+    "cyan",
+    "light_blue",
+    "blue",
+    "purple",
+    "magenta",
+    "pink",
+)
 CRAFTABLE_ITEMS = frozenset(
     set(PLANK_ITEMS)
     | {f"{wood}_door" for wood in WOOD_TYPES}
-    | {"crafting_table", "stick", "torch", "chest", "furnace", "shield", "iron_door"}
+    | {f"{color}_bed" for color in _BED_COLORS}
+    | {
+        "crafting_table",
+        "stick",
+        "torch",
+        "chest",
+        "furnace",
+        "shield",
+        "iron_door",
+        "shears",
+        "bucket",
+        "bread",
+        "flint_and_steel",
+        "bow",
+        "arrow",
+    }
     | {f"{material}_{kind}" for material in _TOOL_MATERIALS for kind in _TOOL_KINDS}
     | {
         f"{material}_{piece}"
@@ -999,32 +1032,34 @@ SKILL_CATALOG: dict[str, SkillSpec] = {
     ),
     "sleep": SkillSpec(
         skill_id="sleep",
-        title="睡觉过夜",
-        description="黄昏或夜晚时走到附近床上睡觉跳过夜晚（白天拒绝）",
+        title="睡觉过夜/设复活点",
+        description="黄昏或夜晚走到附近床上睡觉跳过夜晚；白天若只是用床设复活点可传 setSpawnOnly=true 右键床设置重生点",
         params=(
             ParamRule("maxDistance", "int", minimum=4, maximum=24, note="默认12"),
+            ParamRule("setSpawnOnly", "bool", note="仅右键床设复活点（白天可用），默认false"),
         ),
     ),
     "chest": SkillSpec(
         skill_id="chest",
         title="使用箱子",
-        description="查看/存入/取出附近箱子或木桶，并返回最新箱子快照",
+        description="查看(inspect)/存入(deposit)/取出(withdraw)附近箱子或木桶并返回最新快照；withdraw时item可填auto自动取所需武器/工具/食物/常用材料",
         params=(
             ParamRule("action", "enum", enum=("inspect", "deposit", "withdraw"), note="默认inspect"),
-            ParamRule("item", "item"),
+            ParamRule("item", "item", note="具体物品ID，或withdraw时填auto自动取补给"),
             ParamRule("count", "int", minimum=1, maximum=64, note="默认1"),
             ParamRule("maxDistance", "int", minimum=4, maximum=24, note="默认12"),
         ),
     ),
     "smelt": SkillSpec(
         skill_id="smelt",
-        title="熔炼物品",
-        description="往附近熔炉放入燃料和原料并等待取出成品",
+        title="熔炼/异步开始熔炼/取熔炉成品",
+        description="往附近熔炉放入燃料和原料并等待取出(action=smelt)，或放入后立刻返回去做别的事、烤完自动回来收(action=start)，或直接取出已烧好的成品(action=collect，无需input/fuel)",
         params=(
-            ParamRule("input", "item", required=True),
+            ParamRule("action", "enum", enum=("smelt", "start", "collect"), note="默认smelt；异步烤填start；取成品填collect"),
+            ParamRule("input", "item", note="action=smelt/start时必填"),
             ParamRule("count", "int", minimum=1, maximum=64, note="默认1"),
             ParamRule("fuel", "item"),
-            ParamRule("maxDistance", "int", minimum=4, maximum=24, note="默认12"),
+            ParamRule("maxDistance", "int", minimum=4, maximum=32, note="默认12"),
             ParamRule("waitMs", "int", minimum=500, maximum=120000, note="默认30000"),
         ),
     ),
@@ -1175,6 +1210,10 @@ def validate_skill_params(skill_id: str, params: Any) -> list[str]:
             errors.append("params must provide exactly one of item or mode")
         if has_mode and "slot" in params:
             errors.append("params.slot cannot be combined with params.mode")
+    if skill_id == "smelt":
+        action = params.get("action", "smelt")
+        if action != "collect" and "input" not in params:
+            errors.append("params.input is required for smelt when action != 'collect'")
     if skill_id == "build_shelter":
         # material/near/distance are optional with defaults; blueprint is
         # required by the schema and validated as an enum above.

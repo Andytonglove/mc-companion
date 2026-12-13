@@ -106,3 +106,26 @@ test('classifyIntent returns null when the judge is unreachable', async () => {
   // Nothing listens on port 9.
   assert.equal(await classifyIntent('做个工作台', options('http://127.0.0.1:9')), null);
 });
+
+test('classifyIntent rejects low-confidence or question/container stop misroutes', async () => {
+  const lowStop = await fakeJudge(() => ({
+    status: 200,
+    body: { answers: { route: { choice: 'stop', confidence: 0.495, probabilities: { stop: 0.495 } } } },
+  }));
+  try {
+    assert.equal(await classifyIntent('看储箱里？', options(lowStop.url)), null);
+  } finally {
+    await lowStop.close();
+  }
+  const hiStop = await fakeJudge(() => ({
+    status: 200,
+    body: { answers: { route: { choice: 'stop', confidence: 0.92, probabilities: { stop: 0.92 } } } },
+  }));
+  try {
+    assert.equal(await classifyIntent('看储箱里？', options(hiStop.url)), null, 'questions/container words must never map to stop');
+    const realStop = await classifyIntent('先停一下别动', options(hiStop.url));
+    assert.equal(realStop?.route, 'stop');
+  } finally {
+    await hiStop.close();
+  }
+});

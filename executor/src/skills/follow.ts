@@ -463,6 +463,8 @@ export const goToHostSkill: SkillDefinition<GoToHostParams> = {
         retrySafe: true,
         data: { kind: 'not_arrived', range },
       };
+    } finally {
+      releaseNavigation(ctx, 'go_to_host');
     }
   },
   cancel(ctx): void {

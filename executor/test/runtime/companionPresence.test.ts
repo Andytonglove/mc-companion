@@ -73,6 +73,7 @@ function makePresenceHarness() {
     ['pickup_items', dummySkill('pickup_items')],
     ['attack_mob', dummySkill('attack_mob')],
     ['go_to_host', dummySkill('go_to_host')],
+    ['sleep', dummySkill('sleep')],
   ]);
 
   const obs = (): Observation => ({
@@ -321,4 +322,69 @@ test('CompanionPresence: skips auto-torch when a torch is already nearby and pac
   assert.deepEqual(dug, ['crafting_table']);
   assert.equal(getOwnedCraftingTable(h.bot), null);
   clearOwnedCraftingTable(h.bot);
+});
+
+test('CompanionPresence: auto-sleeps alongside host at night after host rests on a bed and an empty bed is nearby', async () => {
+  const h = makePresenceHarness();
+  let clock = 500_000;
+  h.bot.time = { timeOfDay: 14000 }; // night
+  h.hostEntity.position = new Vec3(0, 64, 0);
+  const beds = new Map<string, { name: string; occupied: boolean }>([
+    // Host's bed without occupied property set yet (tests stillness-at-bed fallback >= 2.5s)
+    ['0,64,0', { name: 'white_bed', occupied: false }],
+    ['2,64,0', { name: 'red_bed', occupied: false }],
+  ]);
+  h.bot.blockAt = (pos: Vec3) => {
+    const key = `${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)}`;
+    const bed = beds.get(key);
+    if (bed) {
+      return {
+        name: bed.name,
+        light: 12,
+        position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+        getProperties: () => ({ occupied: bed.occupied }),
+      };
+    }
+    return { name: 'air', light: 12, position: pos };
+  };
+
+  const tracker = new HostTracker({ bot: h.bot, hostPlayer: 'Owner', now: () => clock });
+  const presence = new CompanionPresence({
+    bot: h.bot,
+    scheduler: h.scheduler,
+    hostTracker: tracker,
+    hostPlayer: 'Owner',
+    now: () => clock,
+  });
+  const ran: string[] = [];
+  h.scheduler.onTaskEnd((res) => ran.push(res.skillId));
+
+  try {
+    // Host stands/lies on bed at t=0 -> not yet confirmed as sleeping until >= 2.5s
+    tracker.sample();
+    assert.equal(tracker.buildHostSnapshot(h.bot.entity.position)?.sleeping, false);
+    presence.tick();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(ran.includes('sleep'), false, 'must not auto-sleep before host rests >= 2.5s');
+
+    // 3 seconds later, host hasn't moved from the bed -> sleeping confirmed & Bot auto-sleeps in empty red_bed
+    clock += 3000;
+    tracker.sample();
+    assert.equal(tracker.buildHostSnapshot(h.bot.entity.position)?.sleeping, true);
+    assert.equal(presence.tick(), true);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(ran.includes('sleep'), true);
+
+    // Direct occupied-bed detection confirms sleeping immediately even on a fresh tracker
+    beds.set('0,64,0', { name: 'white_bed', occupied: true });
+    const directTracker = new HostTracker({ bot: h.bot, hostPlayer: 'Owner', now: () => clock });
+    try {
+      directTracker.sample();
+      assert.equal(directTracker.buildHostSnapshot(h.bot.entity.position)?.sleeping, true);
+    } finally {
+      directTracker.stop();
+    }
+  } finally {
+    tracker.stop();
+  }
 });

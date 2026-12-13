@@ -44,9 +44,10 @@ SYSTEM_PROMPT = (
     "木头与原木(w_log)和木板(w_planks)是不同物品，树种必须精确；"
     "“全部”必须在文本中明确并可用 all=true 表达；"
     "动词必须映射到技能：做/制作/合成 → craft_item，即使背包里已有该物品也要再产出 count 个；"
-    "放/放置/放下 → place_block；插火把/照明/点亮 → place_torch；睡觉/过夜 → sleep；"
-    "存箱/取箱/看箱子 → chest；熔炼/烧/烤 → smelt；分享食物或补给 → share_supply；回家/去指定地点 → travel；"
-    "看/多少 → inventory；采集/挖/打包带走/收起来 → collect_blocks/mine_blocks/pickup_items；"
+    "放/放置/放下 → place_block；插火把/照明/点亮 → place_torch；睡觉/过夜 → sleep，用床设复活点/点一下床(白天也可用) → sleep(setSpawnOnly=true)；"
+    "存箱/取箱/看箱子/储箱/储物箱 → chest（仅询问箱子内容时规划 chest(action=\"inspect\")；只要玩家说“你自己拿/你拿吧/缺的材料在箱子里都有自己拿/翻箱子拿装备材料”且未指定具体物品，直接规划 chest(action=\"withdraw\", item=\"auto\")，指定具体物品如煤炭/食物/斧头时填 item=<id>；若玩家说“家里有XX你去拿一下”且【世界记忆】有家坐标且当前离家较远，直接规划两步：[travel(家坐标), chest(action=\"withdraw\", item=<精确ID或auto>, maxDistance=24)]）；"
+    "熔炼/烧/烤 → smelt（必须严格使用实时背包快照里实际存在的生食/矿石精确ID如 salmon/cod/chicken/beef/porkchop/mutton/raw_iron，绝不能盲猜背包里没有的 beef；少量且原地等待用 action=\"smelt\"；若一次烤多件或玩家说先放炉子里烤然后继续干别的用 action=\"start\"，Bot 会自动记住烤完回来收；取炉子成品用 action=\"collect\"）；分享食物或补给 → share_supply；回家/去指定地点/回死亡点捡掉落物 → travel（若世界记忆有上次死亡点且玩家让去捡回掉落物，可规划 travel 到死亡点 + pickup_items）；"
+    "看/多少 → inventory；采集/挖/打包带走/收起来 → collect_blocks/mine_blocks/pickup_items（玩家说“去砍木头/砍点树”未指定数量时默认 count=4~6 而非 1）；"
     "给/交给 → give_item；扔/丢 → drop_item；装备 → equip_item；攻击/杀/打猎/搞吃的(若“附近动物”里有猪牛羊鸡兔) → attack_mob(target=<动物ID>, count=2, radius=24)。"
     "若玩家只是陈述自己在干嘛、纠正误解或闲聊（并没有让 Bot 行动的意图），必须返回空数组 []，不要擅自帮他挖方块！"
     "但若玩家表达了明确的行动请求、协作邀请或省略指代（如“都挖了/把这些采了/来拿一下丢的道具/一起砍树/帮我打一下附近的怪”），"
@@ -67,6 +68,7 @@ SYSTEM_PROMPT = (
     "非最后一步的 follow 必须显式给出有限的 durationMs；"
     "能力不足、请求超出白名单或缺少必要参数时返回空数组 []。"
     "最多四步；不要重复 taskId（taskId 由协调器生成）。"
+    "严禁在 JSON 数组前后输出任何解释、注释、标题或第二段内容。"
 )
 
 _FENCE = re.compile(r"^```(?:json|JSON)?[ \t]*\r?\n?(.*?)\r?\n?[ \t]*```$", re.DOTALL)

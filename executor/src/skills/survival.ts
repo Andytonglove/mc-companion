@@ -15,12 +15,17 @@ import type { Bot } from 'mineflayer';
 import type { SkillContext, SkillDefinition, SkillRunResult } from '../core/types.js';
 import { ensureNotAborted, sleepAbortable, tracked } from './abortable.js';
 import { countItem, countMap } from './craftingSupport.js';
+import { applyRestrictedMovements } from './miningSupport.js';
 import { compileParams, integerSchema, paramsSchema, stripNamespace } from './params.js';
 
 const require = createRequire(import.meta.url);
 
 const AIR_BLOCKS = new Set(['air', 'cave_air', 'void_air']);
 const CHEST_BLOCKS = new Set(['chest', 'trapped_chest', 'barrel']);
+
+function isChestBlockName(name: string): boolean {
+  return CHEST_BLOCKS.has(name) || name.endsWith('copper_chest');
+}
 const FURNACE_BLOCKS = new Set(['furnace', 'blast_furnace', 'smoker']);
 const DEFAULT_FUELS = ['coal', 'charcoal', 'blaze_rod', 'coal_block', 'oak_planks', 'spruce_planks', 'birch_planks', 'oak_log', 'spruce_log', 'birch_log', 'stick'];
 
@@ -88,15 +93,25 @@ async function moveNear(ctx: SkillContext, target: { x: number; y: number; z: nu
   const pos = bot.entity?.position;
   if (!pos || dist3(pos, target) <= range) return;
   if (!bot.pathfinder || typeof bot.pathfinder.goto !== 'function') return;
+  let goal: unknown = null;
   try {
+    applyRestrictedMovements(ctx.bot);
     const pf = require('mineflayer-pathfinder');
-    const goal = new pf.goals.GoalNear(Math.floor(target.x), Math.floor(target.y), Math.floor(target.z), range);
+    goal = new pf.goals.GoalNear(Math.floor(target.x), Math.floor(target.y), Math.floor(target.z), range);
     await tracked(ctx, 'survival.goto', bot.pathfinder.goto(goal));
   } catch (err) {
     if (signal.aborted) throw err;
     // Allow close-enough fallback if already within interaction reach
     const after = bot.entity?.position;
     if (!after || dist3(after, target) > range + 1.5) throw err;
+  } finally {
+    if (goal != null && bot.pathfinder?.goal === goal) {
+      try {
+        bot.pathfinder.setGoal?.(null);
+      } catch {
+        // ignore
+      }
+    }
   }
 }
 
@@ -392,22 +407,51 @@ export const placeTorchSkill: SkillDefinition<{ near?: 'bot' | 'host'; radius?: 
 const SLEEP_SCHEMA = paramsSchema(
   {
     maxDistance: integerSchema(4, 24, 12),
+    setSpawnOnly: { type: 'boolean', default: false },
   },
   [],
 );
 const bindSleep = compileParams(SLEEP_SCHEMA);
 
-function isNightOrDusk(bot: Bot): boolean | null {
+export function isNightOrDusk(bot: Bot): boolean | null {
   const t = (bot as any).time?.timeOfDay;
   if (typeof t !== 'number' || !Number.isFinite(t)) return null;
   const mod = ((t % 24000) + 24000) % 24000;
   return mod >= 12000 || mod < 1000;
 }
 
-export const sleepSkill: SkillDefinition<{ maxDistance?: number }> = {
+export function isBedBlockOccupied(block: any): boolean {
+  if (!block) return false;
+  try {
+    const props = typeof block.getProperties === 'function' ? block.getProperties() : block._properties;
+    if (props && (props.occupied === true || props.occupied === 'true')) {
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+export function findNearbyBeds(
+  bot: Bot,
+  maxDistance: number,
+  opts: { unoccupiedOnly?: boolean; maxBlocks?: number } = {},
+): any[] {
+  const raw = findNearbyBlocks(bot, isBedName, maxDistance, opts.maxBlocks ?? 16);
+  if (!opts.unoccupiedOnly) return raw;
+  return raw.filter((b) => !isBedBlockOccupied(b));
+}
+
+export function hasNearbyUnoccupiedBed(bot: Bot, maxDistance = 12): boolean {
+  return findNearbyBeds(bot, maxDistance, { unoccupiedOnly: true }).length > 0;
+}
+
+export const sleepSkill: SkillDefinition<{ maxDistance?: number; setSpawnOnly?: boolean }> = {
   id: 'sleep',
-  title: 'Sleep in nearby bed',
-  description: 'Walk to a nearby bed and sleep through the night (refuses during daytime).',
+  title: 'Sleep in nearby bed or set spawn',
+  description:
+    'Walk to a nearby unoccupied bed and sleep through the night (refuses during daytime unless setSpawnOnly=true, which right-clicks the bed to set the respawn point).',
   paramsSchema: SLEEP_SCHEMA,
   estimatedMs: 4000,
   interruptible: true,
@@ -416,14 +460,18 @@ export const sleepSkill: SkillDefinition<{ maxDistance?: number }> = {
   preconditions(ctx, params) {
     const bound = bindSleep(params ?? {});
     if (!bound.ok) return { ok: false, reasons: bound.reasons };
+    const setSpawnOnly = bound.value.setSpawnOnly === true;
     const night = isNightOrDusk(ctx.bot);
-    if (night === false) {
+    if (!setSpawnOnly && night === false) {
       return { ok: false, reasons: ['daytime_cannot_sleep'] };
     }
     const maxDistance = typeof bound.value.maxDistance === 'number' ? bound.value.maxDistance : 12;
-    const beds = findNearbyBlocks(ctx.bot, isBedName, maxDistance, 4);
+    const beds = findNearbyBeds(ctx.bot, maxDistance);
     if (beds.length === 0) {
       return { ok: false, reasons: ['no bed found nearby'] };
+    }
+    if (!setSpawnOnly && beds.every((b) => isBedBlockOccupied(b))) {
+      return { ok: false, reasons: ['all_beds_occupied'] };
     }
     return { ok: true, reasons: [] };
   },
@@ -431,37 +479,105 @@ export const sleepSkill: SkillDefinition<{ maxDistance?: number }> = {
     ensureNotAborted(signal);
     const bound = bindSleep(params ?? {});
     if (!bound.ok) return { ok: false, reason: bound.reasons.join('; '), effectState: 'known' };
-    if (isNightOrDusk(ctx.bot) === false) {
+    const setSpawnOnly = bound.value.setSpawnOnly === true;
+    const isDaytime = isNightOrDusk(ctx.bot) === false;
+    if (!setSpawnOnly && isDaytime) {
       return { ok: false, reason: 'daytime_cannot_sleep', effectState: 'known' };
     }
     const maxDistance = typeof bound.value.maxDistance === 'number' ? bound.value.maxDistance : 12;
-    const beds = findNearbyBlocks(ctx.bot, isBedName, maxDistance, 4);
-    if (beds.length === 0) {
+    const allBeds = findNearbyBeds(ctx.bot, maxDistance);
+    if (allBeds.length === 0) {
       return { ok: false, reason: 'no bed found nearby', effectState: 'known' };
     }
-    const bed = beds[0];
-    await moveNear(ctx, bed.position, 2, signal);
-    ensureNotAborted(signal);
 
     const bot: any = ctx.bot;
+    if (setSpawnOnly) {
+      const bed = allBeds[0];
+      await moveNear(ctx, bed.position, 2, signal);
+      ensureNotAborted(signal);
+      if (typeof bot.activateBlock !== 'function') {
+        return { ok: false, reason: 'bot.activateBlock unavailable', effectState: 'known' };
+      }
+      try {
+        await tracked(ctx, 'sleep.setSpawn', bot.activateBlock(bed));
+        return {
+          ok: true,
+          effectState: 'known',
+          data: {
+            action: 'set_spawn',
+            bed: bare(bed.name),
+            position: { x: bed.position.x, y: bed.position.y, z: bed.position.z },
+          },
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          reason: err instanceof Error ? err.message : String(err),
+          effectState: 'known',
+          retrySafe: true,
+        };
+      }
+    }
+
     if (typeof bot.sleep !== 'function') {
       return { ok: false, reason: 'bot.sleep unavailable', effectState: 'known' };
     }
-    try {
-      await tracked(ctx, 'sleep.enter', bot.sleep(bed));
-      return {
-        ok: true,
-        effectState: 'known',
-        data: { bed: bare(bed.name), position: { x: bed.position.x, y: bed.position.y, z: bed.position.z } },
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        reason: err instanceof Error ? err.message : String(err),
-        effectState: 'known',
-        retrySafe: true,
-      };
+
+    // Filter out beds already known to be occupied, and try each distinct
+    // candidate bed in distance order if `bot.sleep` reports "occupied".
+    const unoccupied = allBeds.filter((b) => !isBedBlockOccupied(b));
+    if (unoccupied.length === 0) {
+      return { ok: false, reason: 'all_beds_occupied', effectState: 'known', retrySafe: true };
     }
+
+    const failedClusters: Array<{ x: number; y: number; z: number }> = [];
+    let lastError = 'all_beds_occupied';
+    let occupiedCount = 0;
+
+    for (const bed of unoccupied) {
+      ensureNotAborted(signal);
+      // Skip the other half (head/foot) of a bed that just failed as occupied.
+      const sameFailedBed = failedClusters.some(
+        (p) => Math.abs(p.y - bed.position.y) <= 0.5 && Math.hypot(p.x - bed.position.x, p.z - bed.position.z) <= 1.5,
+      );
+      if (sameFailedBed) continue;
+
+      await moveNear(ctx, bed.position, 2, signal);
+      ensureNotAborted(signal);
+      try {
+        await tracked(ctx, 'sleep.enter', bot.sleep(bed));
+        return {
+          ok: true,
+          effectState: 'known',
+          data: {
+            action: 'sleep',
+            bed: bare(bed.name),
+            position: { x: bed.position.x, y: bed.position.y, z: bed.position.z },
+          },
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        lastError = msg;
+        if (/occupied/i.test(msg)) {
+          occupiedCount += 1;
+          failedClusters.push({ x: bed.position.x, y: bed.position.y, z: bed.position.z });
+          continue;
+        }
+        return {
+          ok: false,
+          reason: msg,
+          effectState: 'known',
+          retrySafe: true,
+        };
+      }
+    }
+
+    return {
+      ok: false,
+      reason: occupiedCount > 0 ? 'all_beds_occupied' : lastError,
+      effectState: 'known',
+      retrySafe: true,
+    };
   },
   cancel(ctx) {
     stopPathfinder(ctx);
@@ -505,6 +621,119 @@ function summarizeContainer(container: any): Array<{ name: string; count: number
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 }
 
+const AUTO_WITHDRAW_SWORDS = ['diamond_sword', 'iron_sword', 'stone_sword', 'wooden_sword'] as const;
+const AUTO_WITHDRAW_PICKAXES = ['diamond_pickaxe', 'iron_pickaxe', 'stone_pickaxe', 'wooden_pickaxe'] as const;
+const AUTO_WITHDRAW_AXES = ['diamond_axe', 'iron_axe', 'stone_axe', 'wooden_axe'] as const;
+const AUTO_WITHDRAW_FOODS = [
+  'cooked_beef',
+  'cooked_porkchop',
+  'cooked_mutton',
+  'cooked_chicken',
+  'cooked_salmon',
+  'cooked_cod',
+  'bread',
+  'baked_potato',
+  'golden_carrot',
+  'apple',
+] as const;
+const AUTO_WITHDRAW_MATERIALS: ReadonlyArray<{ match: (name: string) => boolean; targetInv: number; maxTake: number }> = [
+  { match: (n) => n === 'torch', targetInv: 8, maxTake: 8 },
+  { match: (n) => n === 'iron_ingot', targetInv: 8, maxTake: 8 },
+  { match: (n) => n === 'coal' || n === 'charcoal', targetInv: 12, maxTake: 8 },
+  { match: (n) => n.endsWith('_log'), targetInv: 8, maxTake: 8 },
+  { match: (n) => n.endsWith('_planks'), targetInv: 16, maxTake: 16 },
+  { match: (n) => n === 'stick', targetInv: 8, maxTake: 8 },
+  { match: (n) => n === 'cobblestone', targetInv: 16, maxTake: 16 },
+];
+
+function bestTierIndex(bot: Bot, ordered: readonly string[]): number {
+  for (let i = 0; i < ordered.length; i += 1) {
+    const item = ordered[i];
+    if (item && countItem(bot, item) > 0) return i;
+  }
+  return ordered.length;
+}
+
+function selectAutoWithdrawPlan(
+  bot: Bot,
+  chestItems: any[],
+): Array<{ name: string; type: number; count: number }> {
+  const byName = new Map<string, { type: number; total: number }>();
+  for (const it of chestItems) {
+    const name = bare(it?.name);
+    const count = typeof it?.count === 'number' && Number.isFinite(it.count) ? it.count : 0;
+    if (!name || count <= 0 || typeof it?.type !== 'number') continue;
+    const prev = byName.get(name);
+    if (prev) prev.total += count;
+    else byName.set(name, { type: it.type, total: count });
+  }
+  const plan: Array<{ name: string; type: number; count: number }> = [];
+  const plannedNames = new Set<string>();
+  const tryAdd = (name: string, desired: number): void => {
+    if (desired <= 0 || plannedNames.has(name)) return;
+    const avail = byName.get(name);
+    if (!avail || avail.total <= 0) return;
+    const count = Math.min(desired, avail.total);
+    if (count <= 0) return;
+    plan.push({ name, type: avail.type, count });
+    plannedNames.add(name);
+  };
+
+  // 1. Essential combat & gathering gear (upgrade only if chest beats owned tier)
+  for (const ladder of [AUTO_WITHDRAW_SWORDS, AUTO_WITHDRAW_PICKAXES, AUTO_WITHDRAW_AXES]) {
+    const ownedIdx = bestTierIndex(bot, ladder);
+    for (let i = 0; i < ownedIdx; i += 1) {
+      const candidate = ladder[i];
+      if (candidate && byName.has(candidate)) {
+        tryAdd(candidate, 1);
+        break;
+      }
+    }
+  }
+  if (countItem(bot, 'shield') < 1) {
+    tryAdd('shield', 1);
+  }
+
+  // 2. Food if low (< 4 edible items)
+  const ownedFood = AUTO_WITHDRAW_FOODS.reduce((sum, name) => sum + countItem(bot, name), 0);
+  if (ownedFood < 4) {
+    let need = 8 - ownedFood;
+    for (const foodName of AUTO_WITHDRAW_FOODS) {
+      if (need <= 0) break;
+      const avail = byName.get(foodName);
+      if (avail && avail.total > 0) {
+        const take = Math.min(need, avail.total);
+        tryAdd(foodName, take);
+        need -= take;
+      }
+    }
+  }
+
+  // 3. Survival materials (cap at 5 total distinct entries so we never strip the whole chest)
+  for (const rule of AUTO_WITHDRAW_MATERIALS) {
+    if (plan.length >= 6) break;
+    let matchedName: string | null = null;
+    for (const name of byName.keys()) {
+      if (rule.match(name)) {
+        matchedName = name;
+        break;
+      }
+    }
+    if (!matchedName) continue;
+    const owned = countItem(bot, matchedName);
+    if (owned >= rule.targetInv) continue;
+    tryAdd(matchedName, Math.min(rule.maxTake, rule.targetInv - owned));
+  }
+  return plan;
+}
+
+function countContainerItem(container: any, itemName: string): number {
+  const items: any[] = container?.containerItems?.() ?? container?.items?.() ?? [];
+  return items
+    .filter((i: any) => bare(i?.name) === itemName)
+    .reduce((sum: number, i: any) => sum + (Number(i.count) || 0), 0);
+}
+
 export const chestSkill: SkillDefinition<{
   action?: 'inspect' | 'deposit' | 'withdraw';
   item?: string;
@@ -513,7 +742,8 @@ export const chestSkill: SkillDefinition<{
 }> = {
   id: 'chest',
   title: 'Use nearby chest',
-  description: 'Inspect, deposit into, or withdraw from a nearby chest/barrel and return a fresh container snapshot.',
+  description:
+    'Inspect, deposit into, or withdraw from a nearby chest/barrel and return a fresh container snapshot. Pass action=withdraw with item=auto (or omitted) to take needed survival gear/materials automatically.',
   paramsSchema: CHEST_SCHEMA,
   estimatedMs: 3000,
   interruptible: true,
@@ -525,13 +755,13 @@ export const chestSkill: SkillDefinition<{
     const action = bound.value.action ?? 'inspect';
     const item = typeof bound.value.item === 'string' ? bare(bound.value.item) : '';
     const maxDistance = typeof bound.value.maxDistance === 'number' ? bound.value.maxDistance : 12;
-    if ((action === 'deposit' || action === 'withdraw') && !item) {
-      return { ok: false, reasons: [`chest ${action} requires an item name`] };
+    if (action === 'deposit' && !item) {
+      return { ok: false, reasons: ['chest deposit requires an item name'] };
     }
     if (action === 'deposit' && countItem(ctx.bot, item) < 1) {
       return { ok: false, reasons: [`no ${item} in inventory to deposit`] };
     }
-    const chests = findNearbyBlocks(ctx.bot, (name) => CHEST_BLOCKS.has(name), maxDistance, 4);
+    const chests = findNearbyBlocks(ctx.bot, (name) => isChestBlockName(name), maxDistance, 4);
     if (chests.length === 0) {
       return { ok: false, reasons: ['no chest or barrel found nearby'] };
     }
@@ -546,7 +776,7 @@ export const chestSkill: SkillDefinition<{
     const requested = typeof bound.value.count === 'number' ? bound.value.count : 1;
     const maxDistance = typeof bound.value.maxDistance === 'number' ? bound.value.maxDistance : 12;
 
-    const chests = findNearbyBlocks(ctx.bot, (name) => CHEST_BLOCKS.has(name), maxDistance, 4);
+    const chests = findNearbyBlocks(ctx.bot, (name) => isChestBlockName(name), maxDistance, 4);
     if (chests.length === 0) return { ok: false, reason: 'no chest or barrel found nearby', effectState: 'known' };
     const chestBlock = chests[0];
     await moveNear(ctx, chestBlock.position, 3, signal);
@@ -577,15 +807,35 @@ export const chestSkill: SkillDefinition<{
         };
       }
 
-      const beforeInv = countItem(ctx.bot, itemName);
       if (action === 'deposit') {
+        if (!itemName) return { ok: false, reason: 'chest deposit requires an item name', effectState: 'known' };
+        const beforeInv = countItem(ctx.bot, itemName);
+        const beforeChest = countContainerItem(container, itemName);
         const stack = (bot.inventory?.items?.() ?? []).find((i: any) => bare(i?.name) === itemName);
         if (!stack) return { ok: false, reason: `no ${itemName} in inventory`, effectState: 'known' };
         const toMove = Math.min(requested, beforeInv);
         mutated = true;
         await tracked(ctx, 'chest.deposit', container.deposit(stack.type, null, toMove));
-        const afterInv = countItem(ctx.bot, itemName);
-        const moved = Math.max(0, beforeInv - afterInv);
+        let moved = Math.max(
+          0,
+          beforeInv - countItem(ctx.bot, itemName),
+          countContainerItem(container, itemName) - beforeChest,
+        );
+        if (moved === 0 && !signal.aborted) {
+          await sleepAbortable(80, signal);
+          moved = Math.max(
+            0,
+            beforeInv - countItem(ctx.bot, itemName),
+            countContainerItem(container, itemName) - beforeChest,
+          );
+        }
+        const snapshot = summarizeContainer(container);
+        try {
+          container.close?.();
+          container = null;
+        } catch {
+          // ignore
+        }
         return {
           ok: moved > 0,
           effectState: 'known',
@@ -596,13 +846,63 @@ export const chestSkill: SkillDefinition<{
             item: itemName,
             moved,
             position: { x: chestBlock.position.x, y: chestBlock.position.y, z: chestBlock.position.z },
-            snapshot: summarizeContainer(container),
+            snapshot,
           },
         };
       }
 
-      // withdraw
+      // withdraw (either auto essentials or explicit item)
       const chestItems: any[] = container.containerItems?.() ?? container.items?.() ?? [];
+      if (!itemName || itemName === 'auto') {
+        const autoPlan = selectAutoWithdrawPlan(ctx.bot, chestItems);
+        const taken: Array<{ name: string; count: number }> = [];
+        let totalMoved = 0;
+        for (const entry of autoPlan) {
+          ensureNotAborted(signal);
+          const beforeEach = countItem(ctx.bot, entry.name);
+          const beforeChestEach = countContainerItem(container, entry.name);
+          mutated = true;
+          try {
+            await tracked(ctx, 'chest.withdraw', container.withdraw(entry.type, null, entry.count));
+          } catch {
+            continue;
+          }
+          const movedEach = Math.max(
+            0,
+            countItem(ctx.bot, entry.name) - beforeEach,
+            beforeChestEach - countContainerItem(container, entry.name),
+          );
+          if (movedEach > 0) {
+            taken.push({ name: entry.name, count: movedEach });
+            totalMoved += movedEach;
+          }
+        }
+        const snapshot = summarizeContainer(container);
+        try {
+          container.close?.();
+          container = null;
+        } catch {
+          // ignore
+        }
+        if (totalMoved > 0 && !signal.aborted) {
+          await sleepAbortable(60, signal);
+        }
+        return {
+          ok: true,
+          effectState: 'known',
+          metrics: { moved: totalMoved },
+          data: {
+            action,
+            item: 'auto',
+            taken,
+            moved: totalMoved,
+            position: { x: chestBlock.position.x, y: chestBlock.position.y, z: chestBlock.position.z },
+            snapshot,
+          },
+        };
+      }
+
+      const beforeInv = countItem(ctx.bot, itemName);
       const chestStack = chestItems.find((i: any) => bare(i?.name) === itemName);
       if (!chestStack) {
         return {
@@ -623,8 +923,32 @@ export const chestSkill: SkillDefinition<{
       const toMove = Math.min(requested, available);
       mutated = true;
       await tracked(ctx, 'chest.withdraw', container.withdraw(chestStack.type, null, toMove));
-      const afterInv = countItem(ctx.bot, itemName);
-      const moved = Math.max(0, afterInv - beforeInv);
+      // MC 1.21.6 may sync player inventory slots only after window packet/close;
+      // check both chest delta and inventory delta so valid withdrawals never false-fail.
+      let moved = Math.max(
+        0,
+        countItem(ctx.bot, itemName) - beforeInv,
+        available - countContainerItem(container, itemName),
+      );
+      if (moved === 0 && !signal.aborted) {
+        await sleepAbortable(80, signal);
+        moved = Math.max(
+          0,
+          countItem(ctx.bot, itemName) - beforeInv,
+          available - countContainerItem(container, itemName),
+        );
+      }
+      const snapshot = summarizeContainer(container);
+      try {
+        container.close?.();
+        container = null;
+      } catch {
+        // ignore
+      }
+      if (!signal.aborted) {
+        await sleepAbortable(60, signal);
+        moved = Math.max(moved, countItem(ctx.bot, itemName) - beforeInv);
+      }
       return {
         ok: moved > 0,
         effectState: 'known',
@@ -635,7 +959,7 @@ export const chestSkill: SkillDefinition<{
           item: itemName,
           moved,
           position: { x: chestBlock.position.x, y: chestBlock.position.y, z: chestBlock.position.z },
-          snapshot: summarizeContainer(container),
+          snapshot,
         },
       };
     } catch (err) {
@@ -664,13 +988,14 @@ export const chestSkill: SkillDefinition<{
 
 const SMELT_SCHEMA = paramsSchema(
   {
+    action: { type: 'string', enum: ['smelt', 'start', 'collect'], default: 'smelt' },
     input: { type: 'string', minLength: 1, maxLength: 128 },
     count: integerSchema(1, 64, 1),
     fuel: { type: 'string', minLength: 1, maxLength: 128 },
-    maxDistance: integerSchema(4, 24, 12),
+    maxDistance: integerSchema(4, 32, 12),
     waitMs: integerSchema(500, 120_000, 30_000),
   },
-  ['input'],
+  [],
 );
 const bindSmelt = compileParams(SMELT_SCHEMA);
 
@@ -688,15 +1013,17 @@ function findFuelStack(bot: Bot, preferred?: string): any | null {
 }
 
 export const smeltSkill: SkillDefinition<{
-  input: string;
+  action?: 'smelt' | 'start' | 'collect';
+  input?: string;
   count?: number;
   fuel?: string;
   maxDistance?: number;
   waitMs?: number;
 }> = {
   id: 'smelt',
-  title: 'Smelt items in furnace',
-  description: 'Load fuel and input items into a nearby furnace, wait for smelting, and collect the output.',
+  title: 'Smelt, start async smelting, or collect furnace output',
+  description:
+    'Load fuel and input items into a nearby furnace and wait to collect (action=smelt), load and return immediately so bot can do other work while smelting (action=start), or collect already-smelted output (action=collect).',
   paramsSchema: SMELT_SCHEMA,
   estimatedMs: 12_000,
   interruptible: true,
@@ -705,8 +1032,19 @@ export const smeltSkill: SkillDefinition<{
   preconditions(ctx, params) {
     const bound = bindSmelt(params ?? {});
     if (!bound.ok) return { ok: false, reasons: bound.reasons };
-    const input = bare(bound.value.input);
+    const action = bound.value.action === 'collect' ? 'collect' : bound.value.action === 'start' ? 'start' : 'smelt';
     const maxDistance = typeof bound.value.maxDistance === 'number' ? bound.value.maxDistance : 12;
+    const furnaces = findNearbyBlocks(ctx.bot, (name) => FURNACE_BLOCKS.has(name), maxDistance, 4);
+    if (furnaces.length === 0) {
+      return { ok: false, reasons: ['no furnace found nearby'] };
+    }
+    if (action === 'collect') {
+      return { ok: true, reasons: [] };
+    }
+    if (typeof bound.value.input !== 'string' || !bound.value.input.trim()) {
+      return { ok: false, reasons: ['input is required when action is smelt or start'] };
+    }
+    const input = bare(bound.value.input);
     if (countItem(ctx.bot, input) < 1) {
       return { ok: false, reasons: [`no ${input} in inventory to smelt`] };
     }
@@ -714,24 +1052,24 @@ export const smeltSkill: SkillDefinition<{
     if (!fuel) {
       return { ok: false, reasons: ['no fuel available in inventory'] };
     }
-    const furnaces = findNearbyBlocks(ctx.bot, (name) => FURNACE_BLOCKS.has(name), maxDistance, 4);
-    if (furnaces.length === 0) {
-      return { ok: false, reasons: ['no furnace found nearby'] };
-    }
     return { ok: true, reasons: [] };
   },
   async run(ctx, params, signal): Promise<SkillRunResult> {
     ensureNotAborted(signal);
     const bound = bindSmelt(params ?? {});
     if (!bound.ok) return { ok: false, reason: bound.reasons.join('; '), effectState: 'known' };
-    const inputName = bare(bound.value.input);
-    const requested = typeof bound.value.count === 'number' ? bound.value.count : 1;
+    const action = bound.value.action === 'collect' ? 'collect' : bound.value.action === 'start' ? 'start' : 'smelt';
     const maxDistance = typeof bound.value.maxDistance === 'number' ? bound.value.maxDistance : 12;
     const waitMs = typeof bound.value.waitMs === 'number' ? bound.value.waitMs : 30_000;
 
     const furnaces = findNearbyBlocks(ctx.bot, (name) => FURNACE_BLOCKS.has(name), maxDistance, 4);
     if (furnaces.length === 0) return { ok: false, reason: 'no furnace found nearby', effectState: 'known' };
     const furnaceBlock = furnaces[0];
+    const furnacePos = {
+      x: Math.floor(furnaceBlock.position.x),
+      y: Math.floor(furnaceBlock.position.y),
+      z: Math.floor(furnaceBlock.position.z),
+    };
     await moveNear(ctx, furnaceBlock.position, 3, signal);
     ensureNotAborted(signal);
 
@@ -739,6 +1077,67 @@ export const smeltSkill: SkillDefinition<{
     if (typeof bot.openFurnace !== 'function') {
       return { ok: false, reason: 'openFurnace unavailable', effectState: 'known' };
     }
+
+    if (action === 'collect') {
+      let furnace: any = null;
+      try {
+        furnace = await tracked(ctx, 'smelt.open', bot.openFurnace(furnaceBlock));
+        ensureNotAborted(signal);
+        // Wait briefly for window slot sync, or a few seconds if actively smelting.
+        const syncDeadline = Date.now() + Math.min(waitMs, 1500);
+        let outputItem: any = furnace.outputItem?.() ?? null;
+        while ((!outputItem || (outputItem.count ?? 0) <= 0) && Date.now() < syncDeadline && !signal.aborted) {
+          await sleepAbortable(100, signal);
+          outputItem = furnace.outputItem?.() ?? null;
+        }
+        if ((!outputItem || (outputItem.count ?? 0) <= 0) && (furnace.inputItem?.()?.count ?? 0) > 0 && (furnace.fuel ?? 0) > 0) {
+          const smeltDeadline = Date.now() + Math.min(waitMs, 10_000);
+          while ((!outputItem || (outputItem.count ?? 0) <= 0) && Date.now() < smeltDeadline && !signal.aborted) {
+            await sleepAbortable(250, signal);
+            outputItem = furnace.outputItem?.() ?? null;
+          }
+        }
+        if (!outputItem || (outputItem.count ?? 0) <= 0) {
+          return {
+            ok: false,
+            reason: 'furnace_output_empty',
+            effectState: 'known',
+            retrySafe: true,
+            data: { action: 'collect', produced: 0 },
+          };
+        }
+        const outName = bare(outputItem.name);
+        const beforeOut = countItem(ctx.bot, outName);
+        await tracked(ctx, 'smelt.takeOutput', furnace.takeOutput());
+        const afterOut = countItem(ctx.bot, outName);
+        const produced = Math.max(outputItem.count ?? 0, afterOut - beforeOut);
+        return {
+          ok: true,
+          effectState: 'known',
+          metrics: { produced },
+          data: { action: 'collect', output: outName, produced, position: furnacePos },
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          reason: err instanceof Error ? err.message : String(err),
+          effectState: 'unknown',
+          retrySafe: false,
+        };
+      } finally {
+        try {
+          furnace?.close?.();
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (typeof bound.value.input !== 'string' || !bound.value.input.trim()) {
+      return { ok: false, reason: 'input is required when action is smelt', effectState: 'known' };
+    }
+    const inputName = bare(bound.value.input);
+    const requested = typeof bound.value.count === 'number' ? bound.value.count : 1;
 
     const inputStack = (bot.inventory?.items?.() ?? []).find((i: any) => bare(i?.name) === inputName);
     const fuelStack = findFuelStack(ctx.bot, typeof bound.value.fuel === 'string' ? bound.value.fuel : undefined);
@@ -756,6 +1155,25 @@ export const smeltSkill: SkillDefinition<{
       loaded = true;
       await tracked(ctx, 'smelt.putFuel', furnace.putFuel(fuelStack.type, null, fuelCount));
       await tracked(ctx, 'smelt.putInput', furnace.putInput(inputStack.type, null, inputCount));
+
+      // Async start mode: load fuel + input and return immediately so the bot can
+      // do other work while a short-term commitment tracks when to come back and collect.
+      if (action === 'start') {
+        const estimatedReadySec = Math.max(10, inputCount * 10);
+        return {
+          ok: true,
+          effectState: 'known',
+          metrics: { loaded: inputCount },
+          data: {
+            action: 'started',
+            input: inputName,
+            count: inputCount,
+            fuel: bare(fuelStack.name),
+            estimatedReadySec,
+            position: furnacePos,
+          },
+        };
+      }
 
       const deadline = Date.now() + waitMs;
       let outputItem: any = null;
@@ -778,7 +1196,14 @@ export const smeltSkill: SkillDefinition<{
           ok: true,
           effectState: 'known',
           metrics: { produced },
-          data: { input: inputName, output: outName, produced, fuel: bare(fuelStack.name) },
+          data: {
+            action: 'smelt',
+            input: inputName,
+            output: outName,
+            produced,
+            fuel: bare(fuelStack.name),
+            position: furnacePos,
+          },
         };
       }
       return {

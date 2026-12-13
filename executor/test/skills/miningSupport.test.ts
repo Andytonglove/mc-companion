@@ -21,6 +21,7 @@ import {
   requiresSurfaceSafety,
   requiresTool,
   scanSurfaceCandidates,
+  shouldAllowMiningScaffold,
   tryPlaceStepDownBlock,
   unequipMismatchedHand,
 } from '../../src/skills/miningSupport.js';
@@ -376,4 +377,30 @@ test('exposed ores on cave slopes below feet are allowed while stone downward sh
     radius: 16,
   });
   assert.equal(oreCheck.ok, true);
+});
+
+test('shouldAllowMiningScaffold and applyCollectBlockMovements enable bounded safe scaffolding for high ores', () => {
+  const harness = createFakeBot({ position: { x: 80, y: 16, z: 196 } });
+  const anyBot = harness.bot as any;
+  anyBot.collectBlock = { movements: null };
+
+  assert.equal(shouldAllowMiningScaffold(harness.bot, { x: 80, y: 16, z: 196 }), false);
+  assert.equal(shouldAllowMiningScaffold(harness.bot, { x: 80, y: 17, z: 196 }), false);
+  assert.equal(shouldAllowMiningScaffold(harness.bot, { x: 80, y: 19, z: 196 }), true);
+  assert.equal(shouldAllowMiningScaffold(harness.bot, { x: 80, y: 23, z: 196 }), true);
+  assert.equal(shouldAllowMiningScaffold(harness.bot, { x: 80, y: 25, z: 196 }), false);
+
+  const mov = applyCollectBlockMovements(harness.bot, {
+    allowScaffold: true,
+    excludeScaffoldNames: ['cobblestone'],
+  });
+  assert.ok(mov);
+  assert.equal(mov.allow1by1towers, true);
+  assert.equal(mov.maxDropDown, 3);
+  assert.equal((mov as any).placeCost, 10);
+  const cobbleId = anyBot.registry?.blocksByName?.cobblestone?.id;
+  const dirtId = anyBot.registry?.blocksByName?.dirt?.id;
+  assert.ok(Array.isArray(mov.scafoldingBlocks) && mov.scafoldingBlocks.length > 0);
+  if (typeof cobbleId === 'number') assert.ok(!mov.scafoldingBlocks.includes(cobbleId));
+  if (typeof dirtId === 'number') assert.ok(mov.scafoldingBlocks.includes(dirtId));
 });

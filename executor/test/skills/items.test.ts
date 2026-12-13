@@ -257,3 +257,35 @@ test('give_item: raw collect packet pickupItemCount counts without entityGone', 
   assert.equal(result.ok, true);
   assert.equal((result.data as any).deliveredCount, 1);
 });
+
+test('give_item: confirms delivery when MC 1.21.6 entitySpawn arrives before entityUpdate metadata', async () => {
+  const harness = createFakeBot({ inventory: [{ name: 'iron_sword', count: 1 }] });
+  const swordId = registry.itemsByName['iron_sword'].id;
+  // Override bot.toss to mimic 1.21.6 split packets:
+  // 1) entitySpawn with empty metadata -> 2) entityUpdate with metadata[8] slot -> 3) playerCollect + entityGone
+  harness.bot.toss = async (itemType: number, _metadata: number | null, count = 1) => {
+    harness.removeItem('iron_sword', count);
+    const entity: any = {
+      id: 9001,
+      name: 'item',
+      type: 'object',
+      position: { ...harness.bot.entity.position },
+      metadata: [],
+    };
+    harness.bot.entities[entity.id] = entity;
+    harness.emitter.emit('entitySpawn', entity);
+    setTimeout(() => {
+      entity.metadata = [];
+      entity.metadata[8] = { present: true, itemId: itemType || swordId, itemCount: count };
+      harness.emitter.emit('entityUpdate', entity);
+    }, 5);
+    setTimeout(() => {
+      harness.emitter.emit('playerCollect', hostEntity(harness), entity);
+      harness.emitter.emit('entityGone', entity);
+      delete harness.bot.entities[entity.id];
+    }, 15);
+  };
+  const result = await giveItemSkill.run(makeCtx(harness.bot), { item: 'iron_sword' }, new AbortController().signal);
+  assert.equal(result.ok, true);
+  assert.equal((result.data as any).deliveredCount, 1);
+});

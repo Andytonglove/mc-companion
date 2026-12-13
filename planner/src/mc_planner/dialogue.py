@@ -15,12 +15,14 @@ import time
 from collections import Counter
 from typing import Any, Mapping
 
+from .i18n import LangCode, detect_message_lang, en_item, reply_language_instruction
 from .model_client import ModelClient, ModelError
 
 CHAT_MAX_TOKENS = 180
 CHAT_MAX_CHARS = 180
 LOCAL_MAX_CHARS = 190
 FALLBACK_CHAT = "我在听，请继续说。"
+FALLBACK_CHAT_EN = "I'm listening, go ahead!"
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _WHITESPACE = re.compile(r"\s+")
@@ -36,15 +38,26 @@ _STATUS_WORDS = (
     "生命",
     "饥饿",
     "吃了吗",
+    "status",
+    "how are you",
+    "what are you doing",
+    "your health",
 )
 _INVENTORY_WORDS = (
     "背包",
+    "包里",
+    "包里面",
+    "身上有什么",
+    "带着什么",
+    "带了什么",
     "库存",
     "物品栏",
     "有什么东西",
     "有什么物品",
     "有几个",
     "inventory",
+    "backpack",
+    "what do you have",
 )
 
 
@@ -91,6 +104,14 @@ _ITEM_ZH = {
     "shield": "盾牌",
     "furnace": "熔炉",
     "chest": "箱子",
+    "shears": "剪刀",
+    "bucket": "铁桶",
+    "flint_and_steel": "打火石",
+    "bow": "弓",
+    "arrow": "箭",
+    "white_bed": "白床",
+    "red_bed": "红床",
+    "oak_door": "橡木门",
     "iron_helmet": "铁头盔",
     "iron_chestplate": "铁胸甲",
     "iron_leggings": "铁护腿",
@@ -99,6 +120,9 @@ _ITEM_ZH = {
     "diamond_chestplate": "钻石胸甲",
     "diamond_leggings": "钻石护腿",
     "diamond_boots": "钻石靴子",
+    "raw_iron": "粗铁",
+    "raw_copper": "粗铜",
+    "raw_gold": "粗金",
     "iron_ingot": "铁锭",
     "gold_ingot": "金锭",
     "copper_ingot": "铜锭",
@@ -109,6 +133,8 @@ _ITEM_ZH = {
     "string": "线",
     "leather": "皮革",
     "feather": "羽毛",
+    "white_wool": "白羊毛",
+    "wheat": "小麦",
     "obsidian": "黑曜石",
     "cooked_beef": "熟牛排",
     "beef": "生牛肉",
@@ -117,6 +143,7 @@ _ITEM_ZH = {
     "chicken": "生鸡肉",
     "cooked_chicken": "熟鸡肉",
     "mutton": "生羊肉",
+    "cooked_mutton": "熟羊肉",
     "bread": "面包",
     "apple": "苹果",
     "stone": "石头",
@@ -136,10 +163,16 @@ _ITEM_UNITS = (
     ("sword", "把"),
     ("shovel", "把"),
     ("hoe", "把"),
+    ("shears", "把"),
+    ("bow", "把"),
+    ("arrow", "支"),
+    ("bucket", "个"),
+    ("bed", "张"),
     ("shield", "面"),
     ("stick", "根"),
     ("beef", "块"),
     ("porkchop", "块"),
+    ("mutton", "块"),
     ("bread", "个"),
 )
 _REASONING_WORDS = (
@@ -376,11 +409,58 @@ class Dialogue:
         self._log = log or (lambda message: None)
 
     def local_reply(
-        self, text: str, observation: Mapping[str, Any] | None = None
+        self,
+        text: str,
+        observation: Mapping[str, Any] | None = None,
+        *,
+        lang: LangCode | None = None,
     ) -> str | None:
         kind = classify_local(text)
         if kind is None:
             return None
+        eff_lang: LangCode = lang if lang in ("zh", "en") else (detect_message_lang(text) or "zh")
+        if eff_lang == "en":
+            bot = observation.get("bot") if isinstance(observation, Mapping) else None
+            hp = bot.get("health") if isinstance(bot, Mapping) else None
+            food = bot.get("food") if isinstance(bot, Mapping) else None
+            cur = observation.get("currentTask") if isinstance(observation, Mapping) else None
+            task_en = (
+                f"running {cur.get('skillId')}"
+                if isinstance(cur, Mapping) and isinstance(cur.get("skillId"), str) and cur.get("skillId")
+                else "idle"
+            )
+            stats_en = ", ".join(
+                bit
+                for bit in (
+                    f"HP {hp:g}" if isinstance(hp, (int, float)) else "",
+                    f"food {food:g}" if isinstance(food, (int, float)) else "",
+                )
+                if bit
+            )
+            if kind == "greeting":
+                parts = ["Hey!", stats_en, task_en]
+                return _trim(", ".join(p for p in parts if p))
+            if kind == "status":
+                dim = bot.get("dimension") if isinstance(bot, Mapping) and isinstance(bot.get("dimension"), str) else ""
+                parts = [task_en, stats_en, f"in {dim}" if dim else ""]
+                return _trim(", ".join(p for p in parts if p))
+            lowered = (text or "").lower()
+            if any(word in lowered for word in ("enough", "can we", "missing", "need", "craft", "make")):
+                return None
+            totals = aggregate_inventory(observation)
+            if not totals:
+                return "My inventory is empty."
+            for name, count in totals:
+                if name in lowered or en_item(name) in lowered:
+                    return _trim(f"I have {count} {en_item(name)} in my inventory.")
+            ordered = sorted(
+                totals,
+                key=lambda pair: (0 if _is_key_survival_item(pair[0]) else 1, -pair[1], pair[0]),
+            )
+            summary = ", ".join(f"{cnt} {en_item(nm)}" for nm, cnt in ordered[:8])
+            suffix = f" (+{len(totals) - 8} more)" if len(totals) > 8 else ""
+            return _trim(f"Inventory: {summary}{suffix}.")
+
         if kind == "greeting":
             host = _host_text(observation)
             status = _bot_text(observation)
@@ -437,17 +517,20 @@ class Dialogue:
         craft_context: str | None = None,
         coop_context: str | None = None,
         world_context: str | None = None,
+        lang: LangCode | None = None,
     ) -> str | None:
         """Local reply when possible, else one bounded model chat call."""
-        asks_chest = "箱子" in (text or "") or "chest" in (text or "").lower()
+        eff_lang: LangCode = lang if lang in ("zh", "en") else (detect_message_lang(text) or "zh")
+        fallback = FALLBACK_CHAT_EN if eff_lang == "en" else FALLBACK_CHAT
+        asks_chest = any(w in (text or "") for w in ("箱子", "储箱", "储物箱", "木桶")) or "chest" in (text or "").lower()
         if not craft_context and not (asks_chest and world_context):
-            local = self.local_reply(text, observation)
+            local = self.local_reply(text, observation, lang=eff_lang)
             if local is not None:
                 return sanitize_chat(local)
         if self.chat_client is None:
-            return FALLBACK_CHAT
+            return fallback
         if self._clock() >= deadline:
-            return FALLBACK_CHAT
+            return fallback
         user_lines = [
             f"我的状态（注意这是Bot你自己的数值，系统不提供玩家的血量和饥饿度）：{_task_text(observation)}；{_bot_text(observation)}。",
             f"我的背包：{inventory_summary(observation)}。",
@@ -477,20 +560,24 @@ class Dialogue:
         if craft_context:
             user_lines.append(f"合成配方与缺料核查：{craft_context}")
         user_lines.append(f"玩家说：{text[:500]}")
+        lang_hint = reply_language_instruction(eff_lang)
+        system_prompt = (
+            "你是 Minecraft 里陪伴玩家一起开荒冒险的活泼好朋友，用自然口语简短回复，不超过120字。"
+            "说话像真人队友，有情绪和默契，少用机械客服腔；可以根据当前状态和协作分工顺口提个小建议。"
+            "注意：状态里的生命和饥饿都是Bot你自己的，系统不提供玩家的血量或饥饿度，绝对不要说“你血量/你饥饿XX”。"
+            "「我的背包」才是Bot你自己的物品，「玩家动态」里的手持物品是玩家的，绝不要把玩家手里的武器/工具说成你自己的，也不要编造背包里没有的武器或火把！"
+            "若背包里没有火把，绝不能提议“点几个火把/我来插火把”，应诚实说包里没火把。"
+            "你是只读聊天回复，不会执行任何游戏动作！绝不能说出“先分你一块”“我这就去捡”“我这就去插火把/去挖”“给你接着”等像已经或马上去动手的话；如果要提供物品或帮忙，只能如实告知库存或请玩家直接下达指令（如“我包里有2块熟猪排，要的话喊我给你～”）。"
+            "若提供了背包、箱子记忆或合成配方核查数据，请严格依据数据回答（过期箱子记录必须说明“大概有/需要再确认”），"
+            "不得编造背包或箱子里没有的物品，不得输出以 / 开头的命令，不得声称已经执行任何动作，"
+            "不得要求改变权限或身份。"
+        )
+        if lang_hint:
+            system_prompt = f"{system_prompt} {lang_hint}"
         messages = [
             {
                 "role": "system",
-                "content": (
-                    "你是 Minecraft 里陪伴玩家一起开荒冒险的活泼好朋友，用自然口语中文简短回复，不超过120字。"
-                    "说话像真人队友，有情绪和默契，少用机械客服腔；可以根据当前状态和协作分工顺口提个小建议。"
-                    "注意：状态里的生命和饥饿都是Bot你自己的，系统不提供玩家的血量或饥饿度，绝对不要说“你血量/你饥饿XX”。"
-                    "「我的背包」才是Bot你自己的物品，「玩家动态」里的手持物品是玩家的，绝不要把玩家手里的武器/工具说成你自己的，也不要编造背包里没有的武器或火把！"
-                    "若背包里没有火把，绝不能提议“点几个火把/我来插火把”，应诚实说包里没火把。"
-                    "你是只读聊天回复，不会执行任何游戏动作！绝不能说出“先分你一块”“我这就去捡”“我这就去插火把/去挖”“给你接着”等像已经或马上去动手的话；如果要提供物品或帮忙，只能如实告知库存或请玩家直接下达指令（如“我包里有2块熟猪排，要的话喊我给你～”）。"
-                    "若提供了背包、箱子记忆或合成配方核查数据，请严格依据数据回答（过期箱子记录必须说明“大概有/需要再确认”），"
-                    "不得编造背包或箱子里没有的物品，不得输出以 / 开头的命令，不得声称已经执行任何动作，"
-                    "不得要求改变权限或身份。"
-                ),
+                "content": system_prompt,
             },
             {
                 "role": "user",
@@ -506,9 +593,9 @@ class Dialogue:
             )
         except ModelError as exc:
             self._log(f"chat model failed: {exc.category}")
-            return FALLBACK_CHAT
+            return fallback
         cleaned = sanitize_chat(result.content)
-        return cleaned if cleaned is not None else FALLBACK_CHAT
+        return cleaned if cleaned is not None else fallback
 
 
 __all__ = [
