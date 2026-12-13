@@ -90,6 +90,12 @@ const rconClient = new RconClient(RCON);
 const rcon = (command) => rconClient.send(command);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const clamp = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
+const HAZARD_BLOCK_SET = new Set([
+  'lava', 'flowing_lava', 'fire', 'soul_fire', 'magma_block',
+  'cactus', 'sweet_berry_bush', 'water', 'flowing_water', 'campfire', 'soul_campfire',
+]);
+const WATER_BLOCK_SET = new Set(['water', 'flowing_water']);
+const LETHAL_LIQUID_SET = new Set(['lava', 'flowing_lava', 'fire', 'soul_fire', 'magma_block']);
 
 const bots = {};
 const disconnectedBots = new Set();
@@ -108,6 +114,11 @@ const eatingFood = Object.fromEntries(ALL_BOTS.map((key) => [key, false]));
 const eatingStartStep = Object.fromEntries(ALL_BOTS.map((key) => [key, -1]));
 const eatingStartFood = Object.fromEntries(ALL_BOTS.map((key) => [key, 20]));
 const recentDamage = Object.fromEntries(ALL_BOTS.map((key) => [key, 0]));
+const shieldBlocked = Object.fromEntries(ALL_BOTS.map((key) => [key, false]));
+const maxFallY = Object.fromEntries(ALL_BOTS.map((key) => [key, SPAWN_Y]));
+const pendingFallHeight = Object.fromEntries(ALL_BOTS.map((key) => [key, 0]));
+const pendingFallSteps = Object.fromEntries(ALL_BOTS.map((key) => [key, 0]));
+const prevStepY = Object.fromEntries(ALL_BOTS.map((key) => [key, SPAWN_Y]));
 const mobState = {};
 
 let roster = normalizeRoster({});
@@ -116,6 +127,9 @@ let activePlayerKeys = playerIdsOf(roster);
 let activeMobKeys = mobIdsOf(roster);
 let hadMobsPrev = false;
 let hadTerrainPrev = false;
+let hadDeepTerrainPrev = false;
+let activeTerrainMode = 'flat';
+let shieldMode = 'off';
 let naturalRegenEnabled = false;
 let learner = roster.learner;
 let recentDealtByTeam = { A: 0, B: 0 };
@@ -133,7 +147,7 @@ for (const key of ALL_BOTS) {
   const bot = mineflayer.createBot({
     host: '127.0.0.1',
     port: PORT,
-    version: '1.21.6',
+    version: process.env.MC_VERSION?.trim() || '1.21.6',
     username: NAME[key],
     auth: 'offline',
     respawn: true,
@@ -150,9 +164,29 @@ for (const key of ALL_BOTS) {
   });
   bot.on('spawn', () => { disconnectedBots.delete(key); });
   bot.on('death', () => { deaths[key] += 1; console.error(NAME[key], 'died'); });
+  bot.on('physicsTick', () => {
+    if (key === 'A1') lastPhysicsAt = Date.now();
+    const pos = bot.entity?.position;
+    if (!pos) return;
+    if (Boolean(bot.entity?.isInWater) || isPosInWaterBlock(bot, pos)) {
+      maxFallY[key] = pos.y;
+      pendingFallHeight[key] = 0;
+      pendingFallSteps[key] = 0;
+      return;
+    }
+    if (!bot.entity?.onGround) {
+      if (pos.y > maxFallY[key]) maxFallY[key] = pos.y;
+    } else {
+      const dropH = maxFallY[key] - pos.y;
+      if (dropH >= 3.0) {
+        pendingFallHeight[key] = Math.max(pendingFallHeight[key], dropH);
+        pendingFallSteps[key] = 3;
+      }
+      maxFallY[key] = pos.y;
+    }
+  });
   bots[key] = bot;
 }
-bots.A1.on('physicsTick', () => { lastPhysicsAt = Date.now(); });
 
 function assertActiveConnected(keys = activeKeys) {
   const dropped = keys.filter((key) => disconnectedBots.has(key));
@@ -301,7 +335,7 @@ async function clearMobs() {
   for (const key of Object.keys(mobState)) delete mobState[key];
   try {
     await rcon(`kill @e[tag=${MOB_TAG_PREFIX}_mob]`);
-    await rcon(`execute positioned ${ARENA_X} ${SPAWN_Y} 0 run kill @e[type=!player,distance=..24]`);
+    await rcon(`execute positioned ${ARENA_X} ${SPAWN_Y} 0 run kill @e[type=!player,distance=..28]`);
   } catch {}
 }
 
@@ -354,14 +388,15 @@ async function spawnMobs(spots, healths, options = {}) {
     }
     usedIds.add(ent.id);
     const spot = spots[key];
-    await rcon(`tp @e[tag=${tag},limit=1] ${spot.x} ${SPAWN_Y} ${spot.z}`);
+    const spotY = Number.isFinite(Number(spot.y)) ? Number(spot.y) : SPAWN_Y;
+    await rcon(`tp @e[tag=${tag},limit=1] ${spot.x} ${spotY} ${spot.z}`);
     await rcon(`data merge entity @e[tag=${tag},limit=1] {NoGravity:0b,NoAI:${mobStatic ? '1b' : '0b'}}`);
     const actualHp = parseRconFloat(await rcon(`data get entity @e[tag=${tag},limit=1] Health`)) ?? (healths[key] ?? 20);
     mobState[key] = {
       key, tag, kind, entityId: ent.id,
       health: actualHp, maxHealth: actualHp, alive: actualHp > 0,
     };
-    posCache.set(key, { pos: { x: spot.x, y: SPAWN_Y, z: spot.z }, at: Date.now() });
+    posCache.set(key, { pos: { x: spot.x, y: spotY, z: spot.z }, at: Date.now() });
   }
   await waitTicks(2);
 }
@@ -592,11 +627,6 @@ function hasEdibleFood(bot) {
   return false;
 }
 
-const HAZARD_BLOCK_SET = new Set([
-  'lava', 'flowing_lava', 'fire', 'soul_fire', 'magma_block',
-  'cactus', 'sweet_berry_bush', 'water', 'flowing_water', 'campfire', 'soul_campfire',
-]);
-
 function blockNameAt(bot, x, y, z) {
   try {
     const pos = makeVec({ x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) }, 0);
@@ -617,6 +647,65 @@ function solidAtXYZ(bot, x, y, z) {
   } catch {
     return false;
   }
+}
+
+function isPosInWaterBlock(bot, pos) {
+  if (!bot || !pos) return false;
+  const baseY = Math.floor(pos.y + 0.05);
+  const sx = Math.floor(pos.x);
+  const sz = Math.floor(pos.z);
+  return WATER_BLOCK_SET.has(blockNameAt(bot, sx, baseY, sz))
+    || WATER_BLOCK_SET.has(blockNameAt(bot, sx, baseY + 1, sz));
+}
+
+function isKeyInWater(key) {
+  const bot = bots[key];
+  const pos = posCache.get(key)?.pos ?? bot?.entity?.position ?? null;
+  if (!bot || !pos) return false;
+  return Boolean(bot.entity?.isInWater) || isPosInWaterBlock(bot, pos);
+}
+
+/**
+ * Deterministic 10Hz Safe Action Shield matching `executor/src/rl/nvnPolicyCombat.ts:probeCombatDirectionHazard`.
+ * Probes 0.85..1.55 blocks along the requested horizontal displacement vector and rejects
+ * lethal liquids, stepping from dry land into water, or walking off a >= 3-block cliff drop.
+ */
+function probeCombatDirectionHazard(bot, selfPos, dirX, dirZ, opts) {
+  const len = Math.hypot(dirX, dirZ);
+  if (len < 1e-4) return 'safe';
+  const ux = dirX / len;
+  const uz = dirZ / len;
+  const baseY = Math.floor(selfPos.y + 0.05);
+  for (const dist of [0.85, 1.55]) {
+    const tx = Math.floor(selfPos.x + ux * dist);
+    const tz = Math.floor(selfPos.z + uz * dist);
+    const feet = blockNameAt(bot, tx, baseY, tz);
+    const head = blockNameAt(bot, tx, baseY + 1, tz);
+    const below1 = blockNameAt(bot, tx, baseY - 1, tz);
+    const below2 = blockNameAt(bot, tx, baseY - 2, tz);
+    if (LETHAL_LIQUID_SET.has(feet) || LETHAL_LIQUID_SET.has(head) || LETHAL_LIQUID_SET.has(below1)) {
+      return 'liquid';
+    }
+    if (!opts.inWaterSelf) {
+      if (
+        WATER_BLOCK_SET.has(feet)
+        || WATER_BLOCK_SET.has(head)
+        || WATER_BLOCK_SET.has(below1)
+        || (!solidAtXYZ(bot, tx, baseY - 1, tz) && WATER_BLOCK_SET.has(below2))
+      ) {
+        return 'liquid';
+      }
+      if (
+        opts.hasFloorUnderSelf
+        && !solidAtXYZ(bot, tx, baseY - 1, tz)
+        && !solidAtXYZ(bot, tx, baseY - 2, tz)
+        && !solidAtXYZ(bot, tx, baseY - 3, tz)
+      ) {
+        return 'cliff';
+      }
+    }
+  }
+  return 'safe';
 }
 
 /**
@@ -898,16 +987,86 @@ function seededRng(seed) {
   };
 }
 
-async function clearArenaTerrain() {
+async function clearArenaTerrain(deep = false) {
   const x0 = ARENA_X;
-  await rcon(`fill ${x0 - 11} 79 -11 ${x0 + 11} 79 11 minecraft:stone`);
-  await rcon(`fill ${x0 - 11} 80 -11 ${x0 + 11} 84 11 minecraft:air`);
+  if (deep) {
+    await rcon(`fill ${x0 - 11} 68 -11 ${x0 + 11} 79 11 minecraft:stone`);
+    await rcon(`fill ${x0 - 11} 80 -11 ${x0 + 11} 86 11 minecraft:air`);
+  } else {
+    await rcon(`fill ${x0 - 11} 79 -11 ${x0 + 11} 79 11 minecraft:stone`);
+    await rcon(`fill ${x0 - 11} 80 -11 ${x0 + 11} 84 11 minecraft:air`);
+  }
 }
 
 function isNearAnySpot(wx, wz, spots, minDist = 2.0) {
   for (const spot of Object.values(spots ?? {})) {
     if (!spot) continue;
     if (Math.hypot(wx - spot.x, wz - spot.z) < minDist) return true;
+  }
+  return false;
+}
+
+/**
+ * Compute spawn-safe excavation strips along the 4 sides of the [-11, 11] arena
+ * so every spawn spot stays >= 2.5 blocks from any cliff or deep-water edge.
+ */
+function safeHazardStrips(x0, spots) {
+  const all = Object.values(spots ?? {}).filter(Boolean);
+  const minX = all.length > 0 ? Math.min(...all.map((s) => s.x)) : x0 - 4;
+  const maxX = all.length > 0 ? Math.max(...all.map((s) => s.x)) : x0 + 4;
+  const minZ = all.length > 0 ? Math.min(...all.map((s) => s.z)) : -1.5;
+  const maxZ = all.length > 0 ? Math.max(...all.map((s) => s.z)) : 1.5;
+
+  const westMax = Math.min(x0 - 7, Math.floor(minX - 3.5));
+  const eastMin = Math.max(x0 + 7, Math.ceil(maxX + 2.5));
+  const northMax = Math.min(-5, Math.floor(minZ - 3.5));
+  const southMin = Math.max(5, Math.ceil(maxZ + 2.5));
+
+  const strips = {};
+  if (westMax >= x0 - 11) {
+    strips.west = { x1: x0 - 11, x2: westMax, z1: -11, z2: 11 };
+  }
+  if (eastMin <= x0 + 11) {
+    strips.east = { x1: eastMin, x2: x0 + 11, z1: -11, z2: 11 };
+  }
+  if (northMax >= -11) {
+    strips.north = { x1: x0 - 11, x2: x0 + 11, z1: -11, z2: northMax };
+  }
+  if (southMin <= 11) {
+    strips.south = { x1: x0 - 11, x2: x0 + 11, z1: southMin, z2: 11 };
+  }
+  return strips;
+}
+
+function pickHazardSides(x0, spots, strips, rand, allowTwo = true) {
+  const aSpot = spots?.A1 ?? Object.values(spots ?? {}).find((s) => s?.team === 'A') ?? null;
+  const backSide = aSpot && aSpot.x > x0 ? 'east' : 'west';
+  const sideOrder = [];
+  const flankCandidates = ['north', 'south'].filter((s) => Boolean(strips[s]));
+  const chosenFlank = flankCandidates.length > 0
+    ? flankCandidates[Math.floor(rand() * flankCandidates.length)]
+    : null;
+
+  if (strips[backSide] && rand() < 0.7) {
+    sideOrder.push(backSide);
+    if (allowTwo && chosenFlank && rand() < 0.65) {
+      sideOrder.push(chosenFlank);
+    }
+  } else if (chosenFlank) {
+    sideOrder.push(chosenFlank);
+    if (allowTwo && strips[backSide] && rand() < 0.65) {
+      sideOrder.push(backSide);
+    }
+  } else {
+    const avail = Object.keys(strips);
+    if (avail.length > 0) sideOrder.push(avail[Math.floor(rand() * avail.length)]);
+  }
+  return sideOrder;
+}
+
+function pointInAnyRect(x, z, rects) {
+  for (const r of rects) {
+    if (x >= r.x1 && x <= r.x2 && z >= r.z1 && z <= r.z2) return true;
   }
   return false;
 }
@@ -986,15 +1145,174 @@ async function applyArenaTerrain(mode, spots, seed) {
       await rcon(`fill ${hx} 79 ${hz} ${hx + 1} 79 ${hz} ${hazardBlock}`);
       break;
     }
+    return;
+  }
+
+  if (mode === 'cliff') {
+    // Open 10-block cliff drop (y=70..79 carved to air over solid y=69 stone floor -> ~7 HP fall damage, no climb back).
+    const strips = safeHazardStrips(x0, spots);
+    const chosenSides = pickHazardSides(x0, spots, strips, rand, true);
+    const carvedRects = [];
+    for (const side of chosenSides) {
+      const r = strips[side];
+      if (!r) continue;
+      await rcon(`fill ${r.x1} 70 ${r.z1} ${r.x2} 79 ${r.z2} minecraft:air`);
+      carvedRects.push(r);
+    }
+    // Add 1 narrow cliff promontory / bridge spur (3-4 blocks wide, jutting 2-3 blocks over the first cliff edge)
+    if (chosenSides.length > 0 && rand() < 0.75) {
+      const primary = chosenSides[0];
+      const r = strips[primary];
+      const spurW = ri(2, 3);
+      if (primary === 'west') {
+        const cz = ri(-3, 3);
+        const sx1 = Math.max(r.x1, r.x2 - 2);
+        await rcon(`fill ${sx1} 79 ${cz - 1} ${r.x2} 79 ${cz + spurW - 1} minecraft:stone`);
+      } else if (primary === 'east') {
+        const cz = ri(-3, 3);
+        const sx2 = Math.min(r.x2, r.x1 + 2);
+        await rcon(`fill ${r.x1} 79 ${cz - 1} ${sx2} 79 ${cz + spurW - 1} minecraft:stone`);
+      } else if (primary === 'north') {
+        const cx = x0 + ri(-3, 3);
+        const sz1 = Math.max(r.z1, r.z2 - 2);
+        await rcon(`fill ${cx - 1} 79 ${sz1} ${cx + spurW - 1} 79 ${r.z2} minecraft:stone`);
+      } else if (primary === 'south') {
+        const cx = x0 + ri(-3, 3);
+        const sz2 = Math.min(r.z2, r.z1 + 2);
+        await rcon(`fill ${cx - 1} 79 ${r.z1} ${cx + spurW - 1} 79 ${sz2} minecraft:stone`);
+      }
+    }
+    // 1-2 small rock boulders on safe plateau for LOS/cover variety
+    const nRocks = ri(1, 2);
+    for (let i = 0; i < nRocks; i += 1) {
+      for (let tries = 0; tries < 12; tries += 1) {
+        const px = x0 + ri(-6, 6);
+        const pz = ri(-4, 4);
+        if (pointInAnyRect(px, pz, carvedRects)) continue;
+        if (isNearAnySpot(px + 0.5, pz + 0.5, spots, 2.3)) continue;
+        await rcon(`fill ${px} 80 ${pz} ${px} 81 ${pz} minecraft:cobblestone`);
+        break;
+      }
+    }
+    return;
+  }
+
+  if (mode === 'riverbank') {
+    // 3-block deep river channel (y=77..79 minecraft:water over y=76 solid stone) with 2 shallow exit steps.
+    const strips = safeHazardStrips(x0, spots);
+    const chosenSides = pickHazardSides(x0, spots, strips, rand, true);
+    const waterRects = [];
+    for (const side of chosenSides) {
+      const r = strips[side];
+      if (!r) continue;
+      await rcon(`fill ${r.x1} 77 ${r.z1} ${r.x2} 79 ${r.z2} minecraft:water`);
+      waterRects.push({ side, ...r });
+    }
+    // Place 2 shallow 1-block-deep exit steps along the primary shoreline (y=77..78 stone, y=79 water)
+    if (waterRects.length > 0) {
+      const primary = waterRects[0];
+      const offsets = [-4, 3];
+      for (const off of offsets) {
+        if (primary.side === 'west') {
+          const z1 = clamp(off, -10, 8);
+          await rcon(`fill ${primary.x2} 77 ${z1} ${primary.x2} 78 ${z1 + 2} minecraft:stone`);
+        } else if (primary.side === 'east') {
+          const z1 = clamp(off, -10, 8);
+          await rcon(`fill ${primary.x1} 77 ${z1} ${primary.x1} 78 ${z1 + 2} minecraft:stone`);
+        } else if (primary.side === 'north') {
+          const x1 = x0 + clamp(off, -9, 7);
+          await rcon(`fill ${x1} 77 ${primary.z2} ${x1 + 2} 78 ${primary.z2} minecraft:stone`);
+        } else if (primary.side === 'south') {
+          const x1 = x0 + clamp(off, -9, 7);
+          await rcon(`fill ${x1} 77 ${primary.z1} ${x1 + 2} 78 ${primary.z1} minecraft:stone`);
+        }
+      }
+    }
+    // 1-2 riverbank boulders on dry land
+    const nRocks = ri(1, 2);
+    for (let i = 0; i < nRocks; i += 1) {
+      for (let tries = 0; tries < 12; tries += 1) {
+        const px = x0 + ri(-6, 6);
+        const pz = ri(-4, 4);
+        if (pointInAnyRect(px, pz, waterRects)) continue;
+        if (isNearAnySpot(px + 0.5, pz + 0.5, spots, 2.3)) continue;
+        await rcon(`fill ${px} 80 ${pz} ${px} 81 ${pz} minecraft:cobblestone`);
+        break;
+      }
+    }
+    return;
+  }
+
+  if (mode === 'outpost_slope') {
+    // Stepped 2-3 tier outpost terrace (y=80..82) + 2 two-block cover pillars + 1 open 8-block cliff drop (y=72..79 air over y=71 stone).
+    const strips = safeHazardStrips(x0, spots);
+    const chosenSides = pickHazardSides(x0, spots, strips, rand, false);
+    const cliffSide = chosenSides[0] ?? null;
+    const carvedRects = [];
+    if (cliffSide && strips[cliffSide]) {
+      const r = strips[cliffSide];
+      await rcon(`fill ${r.x1} 72 ${r.z1} ${r.x2} 79 ${r.z2} minecraft:air`);
+      carvedRects.push(r);
+    }
+
+    // Place stepped terrace strictly on dry land opposite the cliff
+    let t1;
+    if (cliffSide === 'north') {
+      t1 = { x1: x0 - 4, x2: x0 + 4, z1: 1, z2: 7 };
+    } else if (cliffSide === 'south') {
+      t1 = { x1: x0 - 4, x2: x0 + 4, z1: -7, z2: -1 };
+    } else if (cliffSide === 'west') {
+      t1 = { x1: x0 - 2, x2: x0 + 5, z1: -4, z2: 4 };
+    } else if (cliffSide === 'east') {
+      t1 = { x1: x0 - 5, x2: x0 + 2, z1: -4, z2: 4 };
+    } else {
+      t1 = { x1: x0 - 3, x2: x0 + 3, z1: -3, z2: 3 };
+    }
+    const t2 = { x1: t1.x1 + 1, x2: t1.x2 - 1, z1: t1.z1 + 1, z2: t1.z2 - 1 };
+    const hasT3 = rand() < 0.65 && (t2.x2 - t2.x1 >= 2) && (t2.z2 - t2.z1 >= 2);
+    const t3 = hasT3 ? { x1: t2.x1 + 1, x2: t2.x2 - 1, z1: t2.z1 + 1, z2: t2.z2 - 1 } : null;
+
+    await rcon(`fill ${t1.x1} 80 ${t1.z1} ${t1.x2} 80 ${t1.z2} minecraft:cobblestone`);
+    await rcon(`fill ${t2.x1} 81 ${t2.z1} ${t2.x2} 81 ${t2.z2} minecraft:stone_bricks`);
+    if (t3) {
+      await rcon(`fill ${t3.x1} 82 ${t3.z1} ${t3.x2} 82 ${t3.z2} minecraft:stone_bricks`);
+    }
+
+    const surfaceTopAt = (bx, bz) => {
+      if (t3 && bx >= t3.x1 && bx <= t3.x2 && bz >= t3.z1 && bz <= t3.z2) return 82;
+      if (bx >= t2.x1 && bx <= t2.x2 && bz >= t2.z1 && bz <= t2.z2) return 81;
+      if (bx >= t1.x1 && bx <= t1.x2 && bz >= t1.z1 && bz <= t1.z2) return 80;
+      return 79;
+    };
+
+    // Elevate any spawn spot that overlaps the terrace so nobody spawns suffocating inside stone
+    for (const spot of Object.values(spots ?? {})) {
+      if (!spot) continue;
+      const topY = surfaceTopAt(Math.floor(spot.x), Math.floor(spot.z));
+      spot.y = topY + 1;
+    }
+
+    // 2 two-block cover pillars (oak_log) for breaking pillager/skeleton LOS
+    for (let i = 0; i < 2; i += 1) {
+      for (let tries = 0; tries < 14; tries += 1) {
+        const px = x0 + ri(-5, 5);
+        const pz = ri(-5, 5);
+        if (pointInAnyRect(px, pz, carvedRects)) continue;
+        if (isNearAnySpot(px + 0.5, pz + 0.5, spots, 2.3)) continue;
+        const baseY = surfaceTopAt(px, pz) + 1;
+        await rcon(`fill ${px} ${baseY} ${pz} ${px} ${baseY + 1} ${pz} minecraft:oak_log`);
+        break;
+      }
+    }
   }
 }
 
 async function setupArena() {
   const x0 = ARENA_X;
   await rcon(`forceload add ${x0 - 12} -12 ${x0 + 12} 12`);
-  await rcon(`fill ${x0 - 12} 78 -12 ${x0 + 12} 78 12 minecraft:stone`);
-  await rcon(`fill ${x0 - 12} 79 -12 ${x0 + 12} 79 12 minecraft:stone`);
-  await rcon(`fill ${x0 - 12} 80 -12 ${x0 + 12} 84 12 minecraft:air`);
+  await rcon(`fill ${x0 - 12} 66 -12 ${x0 + 12} 66 12 minecraft:bedrock`);
+  await rcon(`fill ${x0 - 12} 67 -12 ${x0 + 12} 79 12 minecraft:stone`);
+  await rcon(`fill ${x0 - 12} 80 -12 ${x0 + 12} 86 12 minecraft:air`);
   await rcon('time set midnight');
   await rcon('gamerule doDaylightCycle false');
   await rcon('gamerule keepInventory true');
@@ -1006,8 +1324,9 @@ function clearControls(key) {
   const bot = bots[key];
   shieldRaised[key] = false;
   eatingFood[key] = false;
+  shieldBlocked[key] = false;
   if (!bot) return;
-  for (const state of ['forward', 'back', 'left', 'right', 'jump', 'sprint']) {
+  for (const state of ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak']) {
     try { bot.setControlState(state, false); } catch {}
   }
   try { bot.deactivateItem(); } catch {}
@@ -1110,6 +1429,7 @@ async function reset(options = {}) {
   teamTermination = Boolean(options.teamTermination ?? false);
   cooperationRewardEnabled = Boolean(options.cooperationReward ?? false);
   includeA2Obs = Boolean(options.includeA2Obs ?? false);
+  shieldMode = String(options.shieldMode ?? 'off').toLowerCase() === 'live' ? 'live' : 'off';
   stepCount = 0;
   recentDealtByTeam = { A: 0, B: 0 };
   selectedTargetName = null;
@@ -1117,9 +1437,11 @@ async function reset(options = {}) {
     await setupArena();
     arenaReady = true;
     hadTerrainPrev = false;
+    hadDeepTerrainPrev = false;
   } else if (hadTerrainPrev) {
-    await clearArenaTerrain();
+    await clearArenaTerrain(hadDeepTerrainPrev);
     hadTerrainPrev = false;
+    hadDeepTerrainPrev = false;
   }
 
   // 0. clear mobs from previous episode (or stray mobs whenever mobs are active)
@@ -1150,27 +1472,37 @@ async function reset(options = {}) {
     flankSpawn: Boolean(options.flankSpawn),
   });
   const terrainMode = String(options.terrainMode ?? 'flat').toLowerCase();
-  if (terrainMode === 'micro' || terrainMode === 'cave') {
+  activeTerrainMode = terrainMode;
+  const DEEP_TERRAIN_MODES = new Set(['cliff', 'riverbank', 'outpost_slope']);
+  if (terrainMode === 'micro' || terrainMode === 'cave' || DEEP_TERRAIN_MODES.has(terrainMode)) {
     await applyArenaTerrain(terrainMode, spots, options.terrainSeed ?? Date.now());
     hadTerrainPrev = true;
+    hadDeepTerrainPrev = DEEP_TERRAIN_MODES.has(terrainMode);
     await waitTicks(2);
   }
   for (const key of activePlayerKeys) {
     const spot = spots[key];
-    await rcon(`spawnpoint ${NAME[key]} ${spot.x} ${SPAWN_Y} ${spot.z}`);
+    const spotY = Number.isFinite(Number(spot.y)) ? Number(spot.y) : SPAWN_Y;
+    await rcon(`spawnpoint ${NAME[key]} ${spot.x} ${spotY} ${spot.z}`);
+    // Zero accumulated FallDistance from a mid-fall episode end so `/tp` landing never kills on reset.
+    await rcon(`effect give ${NAME[key]} minecraft:slow_falling 2 0 true`);
+    await rcon(`effect give ${NAME[key]} minecraft:resistance 2 4 true`);
   }
   for (const key of activePlayerKeys) {
     const spot = spots[key];
-    await rcon(`tp ${NAME[key]} ${spot.x} ${SPAWN_Y} ${spot.z}`);
+    const spotY = Number.isFinite(Number(spot.y)) ? Number(spot.y) : SPAWN_Y;
+    await rcon(`tp ${NAME[key]} ${spot.x} ${spotY} ${spot.z}`);
   }
   await waitTicks(3);
+  for (const key of activePlayerKeys) await ensureAlive(key);
   await refreshPositions(activePlayerKeys);
   // Chunk load / teleport can miss on a fresh arena; re-issue once and verify.
   for (const key of activePlayerKeys) {
     const spot = spots[key];
+    const spotY = Number.isFinite(Number(spot.y)) ? Number(spot.y) : SPAWN_Y;
     const pos = posCache.get(key)?.pos;
     if (!pos || Math.abs(pos.x - spot.x) > 6 || Math.abs(pos.z - spot.z) > 6) {
-      await rcon(`tp ${NAME[key]} ${spot.x} ${SPAWN_Y} ${spot.z}`);
+      await rcon(`tp ${NAME[key]} ${spot.x} ${spotY} ${spot.z}`);
     }
   }
   await waitTicks(2);
@@ -1200,6 +1532,12 @@ async function reset(options = {}) {
     attackIssued[key] = false;
     attackTarget[key] = null;
     recentDamage[key] = 0;
+    shieldBlocked[key] = false;
+    const curY = posCache.get(key)?.pos?.y ?? bots[key]?.entity?.position?.y ?? SPAWN_Y;
+    maxFallY[key] = curY;
+    prevStepY[key] = curY;
+    pendingFallHeight[key] = 0;
+    pendingFallSteps[key] = 0;
   }
   const deadAfterHeal = activePlayerKeys.filter((key) => healthOf(key) <= 0);
   if (deadAfterHeal.length > 0) {
@@ -1209,6 +1547,13 @@ async function reset(options = {}) {
   const alive = aliveMap();
   const teamHP = Object.fromEntries(activeKeys.map((key) => [key, healthOf(key)]));
   const mask = targetMaskFor(roster, learner, alive);
+  const inWaterByBot = Object.fromEntries(activePlayerKeys.map((key) => [key, isKeyInWater(key)]));
+  const selfYByBot = Object.fromEntries(activePlayerKeys.map((key) => [
+    key,
+    Number(posCache.get(key)?.pos?.y ?? bots[key]?.entity?.position?.y ?? SPAWN_Y),
+  ]));
+  const fallDamageByBot = Object.fromEntries(activePlayerKeys.map((key) => [key, 0]));
+  const shieldBlockedByBot = Object.fromEntries(activePlayerKeys.map((key) => [key, false]));
   return {
     obs: obsFor(learner, selectedTargetName),
     entities: entitiesFor(learner),
@@ -1235,6 +1580,16 @@ async function reset(options = {}) {
       teacherAction: scriptedTeacherAction(learner),
       teacherActionA2: teacherActionA2(),
       alive,
+      terrainMode: activeTerrainMode,
+      shieldMode,
+      inWater: Boolean(inWaterByBot[learner]),
+      fallDamage: 0,
+      shieldBlocked: false,
+      selfY: selfYByBot[learner] ?? SPAWN_Y,
+      inWaterByBot,
+      fallDamageByBot,
+      shieldBlockedByBot,
+      selfYByBot,
     },
   };
 }
@@ -1259,12 +1614,6 @@ async function applyAction(key, action, targetName) {
     const aim = makeVec(targetPos, Math.min(0.55 * (targetEntity?.height ?? 1.8), 1.8));
     if (aim) { try { await bot.lookAt(aim, true); } catch {} }
   }
-  bot.setControlState('forward', forward === 1);
-  bot.setControlState('back', forward === 2);
-  bot.setControlState('left', strafe === 1);
-  bot.setControlState('right', strafe === 2);
-  bot.setControlState('jump', jump === 1);
-  bot.setControlState('sprint', sprint === 1);
   // Preserve shield across consecutive steps without re-sending activateItem,
   // which would reset Minecraft's 5-tick shield-raise windup delay every step.
   const hasOffhandShield = Boolean(equipmentOf(key).shield);
@@ -1306,10 +1655,80 @@ async function applyAction(key, action, targetName) {
   } else if (!eatingFood[key] && use === 2 && !effectiveShield) {
     try { bot.deactivateItem(); } catch {}
   }
-  // Do not let sprint conflict with active offhand eating.
-  if (eatingFood[key]) {
-    bot.setControlState('sprint', false);
+
+  let safeFwd = forward;
+  let safeStrafe = strafe;
+  let blockedByCliff = false;
+  let wantJump = jump === 1;
+  let wantSprint = sprint === 1 && !eatingFood[key];
+  shieldBlocked[key] = false;
+
+  if (shieldMode === 'live') {
+    const selfPos = bot.entity.position ?? posCache.get(key)?.pos;
+    let inWaterSelf = Boolean(bot.entity?.isInWater);
+    if (selfPos && typeof bot.blockAt === 'function') {
+      const baseY = Math.floor(selfPos.y + 0.05);
+      const sx = Math.floor(selfPos.x);
+      const sz = Math.floor(selfPos.z);
+      if (!inWaterSelf) {
+        inWaterSelf = WATER_BLOCK_SET.has(blockNameAt(bot, sx, baseY, sz))
+          || WATER_BLOCK_SET.has(blockNameAt(bot, sx, baseY + 1, sz));
+      }
+      const hasFloorUnderSelf = solidAtXYZ(bot, sx, baseY - 1, sz) || solidAtXYZ(bot, sx, baseY - 2, sz);
+      const effYaw = Number(bot.entity.yaw ?? 0);
+      const fwdX = -Math.sin(effYaw);
+      const fwdZ = -Math.cos(effYaw);
+      const rightX = -fwdZ;
+      const rightZ = fwdX;
+      const probeOpts = { inWaterSelf, hasFloorUnderSelf };
+
+      if (safeFwd !== 0) {
+        const fSign = safeFwd === 1 ? 1 : -1;
+        const hazard = probeCombatDirectionHazard(bot, selfPos, fwdX * fSign, fwdZ * fSign, probeOpts);
+        if (hazard !== 'safe') {
+          safeFwd = 0;
+          if (hazard === 'cliff') blockedByCliff = true;
+        }
+      }
+      if (safeStrafe !== 0) {
+        const sSign = safeStrafe === 2 ? 1 : -1;
+        const hazard = probeCombatDirectionHazard(bot, selfPos, rightX * sSign, rightZ * sSign, probeOpts);
+        if (hazard !== 'safe') {
+          safeStrafe = 0;
+          if (hazard === 'cliff') blockedByCliff = true;
+        }
+      }
+      if (safeFwd !== 0 && safeStrafe !== 0) {
+        const fSign = safeFwd === 1 ? 1 : -1;
+        const sSign = safeStrafe === 2 ? 1 : -1;
+        const hazard = probeCombatDirectionHazard(
+          bot,
+          selfPos,
+          fwdX * fSign + rightX * sSign,
+          fwdZ * fSign + rightZ * sSign,
+          probeOpts,
+        );
+        if (hazard !== 'safe') {
+          safeFwd = 0;
+          if (hazard === 'cliff') blockedByCliff = true;
+        }
+      }
+    }
+    if (inWaterSelf && safeFwd === 2) {
+      safeFwd = 0;
+    }
+    shieldBlocked[key] = (safeFwd !== forward) || (safeStrafe !== strafe) || blockedByCliff;
+    wantJump = inWaterSelf || (!blockedByCliff && jump === 1);
+    wantSprint = sprint === 1 && safeFwd === 1 && !effectiveShield && !eatingFood[key] && !blockedByCliff && !inWaterSelf;
   }
+
+  bot.setControlState('forward', safeFwd === 1);
+  bot.setControlState('back', safeFwd === 2);
+  bot.setControlState('left', safeStrafe === 1);
+  bot.setControlState('right', safeStrafe === 2);
+  bot.setControlState('jump', wantJump);
+  bot.setControlState('sneak', blockedByCliff);
+  bot.setControlState('sprint', wantSprint);
   if (attack === 1 && targetPos && targetEntity) {
     const tick = stepCount * ACTION_TICKS;
     const attackPos = makeVec(targetPos, 0) ?? targetPos;
@@ -1473,8 +1892,14 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null, a
     attackIssued[key] = false;
     attackTarget[key] = null;
     recentDamage[key] = 0;
+    if (!isMobId(roster, key)) {
+      shieldBlocked[key] = false;
+    }
   }
   await refreshPositions(activeKeys);
+  for (const key of activePlayerKeys) {
+    prevStepY[key] = Number(posCache.get(key)?.pos?.y ?? bots[key]?.entity?.position?.y ?? SPAWN_Y);
+  }
   const before = snapshotHealth();
   const learnerController = roster.controllers[learner] ?? 'learner';
   const actionMap = (actionsMap && typeof actionsMap === 'object') ? actionsMap : {};
@@ -1525,6 +1950,32 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null, a
   const damageAlly = roster.A.filter((key) => key !== learner).reduce((sum, key) => sum + (drops[key] ?? 0), 0);
   recentDealtByTeam = { A: damageEnemies, B: damageSelf + damageAlly };
   for (const key of activeKeys) recentDamage[key] = drops[key] ?? 0;
+
+  const inWaterByBot = {};
+  const selfYByBot = {};
+  const fallDamageByBot = {};
+  const shieldBlockedByBot = {};
+  for (const key of activePlayerKeys) {
+    const inW = isKeyInWater(key);
+    const curY = Number(posCache.get(key)?.pos?.y ?? bots[key]?.entity?.position?.y ?? SPAWN_Y);
+    inWaterByBot[key] = inW;
+    selfYByBot[key] = curY;
+    shieldBlockedByBot[key] = Boolean(shieldBlocked[key]);
+    let fallDmg = 0;
+    const drop = drops[key] ?? 0;
+    const estDropH = Math.max(pendingFallHeight[key], !inW ? (maxFallY[key] - curY) : 0);
+    if (drop > 0 && !inW && estDropH >= 3.0 && curY <= prevStepY[key] + 0.15) {
+      const cap = Math.max(1, Math.ceil(estDropH - 2.5));
+      fallDmg = Math.min(drop, cap);
+      pendingFallHeight[key] = 0;
+      pendingFallSteps[key] = 0;
+      maxFallY[key] = curY;
+    } else if (pendingFallSteps[key] > 0) {
+      pendingFallSteps[key] -= 1;
+      if (pendingFallSteps[key] <= 0) pendingFallHeight[key] = 0;
+    }
+    fallDamageByBot[key] = fallDmg;
+  }
 
   const alive = aliveMap();
   const aTeamWiped = teamWiped(roster, alive, 'A');
@@ -1590,6 +2041,16 @@ async function step(action, actionA2 = null, actionB1 = null, actionB2 = null, a
         const pos = posCache.get(key)?.pos ?? null;
         return [key, pos ? [pos.x, pos.y, pos.z] : null];
       })),
+      terrainMode: activeTerrainMode,
+      shieldMode,
+      inWater: Boolean(inWaterByBot[learner]),
+      fallDamage: Number(fallDamageByBot[learner] ?? 0),
+      shieldBlocked: Boolean(shieldBlockedByBot[learner]),
+      selfY: Number(selfYByBot[learner] ?? SPAWN_Y),
+      inWaterByBot,
+      fallDamageByBot,
+      shieldBlockedByBot,
+      selfYByBot,
     },
   };
 }

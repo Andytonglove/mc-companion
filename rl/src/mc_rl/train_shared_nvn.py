@@ -35,6 +35,7 @@ from mc_rl.entity_pointer import (
     masks_from_slot,
     obs_to_tokens_v2,
     obs_to_tokens_v3,
+    pool_spatial_sectors,
     split_spatial_tail,
 )
 from mc_rl.mappo import (
@@ -73,8 +74,9 @@ class EntityValueNet(nn.Module):
             spatial_grid=self.spatial_grid,
             spatial_channels=self.spatial_channels if self.spatial_grid > 0 else SPATIAL_CHANNELS,
         )
+        sector_dim = 13 * self.spatial_channels if self.spatial_grid > 0 else 0
         self.head = nn.Sequential(
-            nn.Linear(hidden + 5, hidden),
+            nn.Linear(hidden + 5 + sector_dim, hidden),
             nn.GELU(),
             nn.Linear(hidden, 1),
         )
@@ -97,7 +99,10 @@ class EntityValueNet(nn.Module):
         )
         if team_stats.ndim == 1:
             team_stats = team_stats.unsqueeze(0)
-        return self.head(torch.cat([emb, team_stats], dim=-1))
+        parts = [emb, team_stats]
+        if self.spatial_grid > 0 and spatial is not None:
+            parts.append(pool_spatial_sectors(spatial, self.spatial_grid))
+        return self.head(torch.cat(parts, dim=-1))
 
 
 def parse_size_list(spec: str) -> list[tuple[int, int]]:
@@ -341,6 +346,120 @@ def food_sustain_shaping(
     return float(bonus)
 
 
+HAZARD_TERRAIN_MODES = frozenset(("cliff", "riverbank", "outpost_slope"))
+
+
+def hazard_terrain_shaping(
+    *,
+    terrain_mode: str,
+    in_water_prev: bool,
+    in_water_now: bool,
+    fall_damage: float,
+    self_y: float,
+    shield_blocked: bool,
+    shield_mode: str = "off",
+    cliff_dropped_already: bool = False,
+    water_exit_cooldown: int = 0,
+    obs: np.ndarray | None = None,
+    act: np.ndarray | list[int] | None = None,
+    spatial_grid: int = 11,
+    spatial_channels: int = SPATIAL_CHANNELS,
+    fall_damage_coef: float = 0.35,
+    cliff_drop_penalty: float = 1.50,
+    water_step_penalty: float = 0.04,
+    water_exit_bonus: float = 0.25,
+    shield_block_penalty: float = 0.03,
+    hazard_step_penalty: float = 0.08,
+    hazard_lip_penalty: float = 0.04,
+    hazard_away_bonus: float = 0.03,
+    cliff_y_threshold: float = 76.5,
+) -> tuple[float, bool, int]:
+    """Phase 5 hazard-terrain shaping (strictly 0.0 outside cliff/riverbank/outpost_slope).
+
+    Combines true physical outcomes (fall damage, first cliff-bottom drop, water dwell/exit,
+    shield block) with zero-delay ego-grid (`ch4: hazard`) directional awareness so the
+    `SpatialGridEncoder` learns immediately not to backpedal or strafe into cliffs/water
+    and not to hug the 1-block cliff lip (eliminating knockback drops and shield-clipping).
+
+    Returns ``(bonus, new_cliff_dropped_already, new_water_exit_cooldown)``.
+    """
+    mode = str(terrain_mode or "flat").lower()
+    cd = max(0, int(water_exit_cooldown) - 1)
+    dropped = bool(cliff_dropped_already)
+    if mode not in HAZARD_TERRAIN_MODES:
+        return 0.0, dropped, cd
+
+    bonus = 0.0
+    if fall_damage > 0.0 and fall_damage_coef > 0.0:
+        bonus -= float(fall_damage_coef) * float(fall_damage)
+    if (not dropped) and float(self_y) < float(cliff_y_threshold) and cliff_drop_penalty > 0.0:
+        bonus -= float(cliff_drop_penalty)
+        dropped = True
+    if in_water_now:
+        if water_step_penalty > 0.0:
+            bonus -= float(water_step_penalty)
+    elif in_water_prev and cd == 0 and water_exit_bonus > 0.0:
+        bonus += float(water_exit_bonus)
+        cd = 30
+    if str(shield_mode).lower() == "live" and shield_blocked and shield_block_penalty > 0.0:
+        bonus -= float(shield_block_penalty)
+
+    # Zero-delay ego-grid hazard awareness (dry-land steps above cliff bottom)
+    if (
+        (not in_water_now)
+        and float(self_y) >= float(cliff_y_threshold)
+        and obs is not None
+        and act is not None
+        and int(spatial_grid) >= 5
+        and int(spatial_channels) >= 5
+    ):
+        g = int(spatial_grid)
+        sc = int(spatial_channels)
+        tail_len = sc * g * g
+        obs_arr = np.asarray(obs, dtype=np.float32).reshape(-1)
+        if obs_arr.shape[0] >= tail_len:
+            haz = obs_arr[-tail_len:].reshape(sc, g, g)[4]
+            c = g // 2
+            haz_ahead = bool(haz[max(0, c - 2):c, max(0, c - 1):min(g, c + 2)].max() > 0.5)
+            haz_behind = bool(haz[c + 1:min(g, c + 3), max(0, c - 1):min(g, c + 2)].max() > 0.5)
+            haz_left = bool(haz[max(0, c - 1):min(g, c + 2), max(0, c - 2):c].max() > 0.5)
+            haz_right = bool(haz[max(0, c - 1):min(g, c + 2), c + 1:min(g, c + 3)].max() > 0.5)
+            on_lip = bool(haz[max(0, c - 1):min(g, c + 2), max(0, c - 1):min(g, c + 2)].max() > 0.5)
+
+            fwd_act = int(act[1]) if len(act) > 1 else 0
+            strf_act = int(act[2]) if len(act) > 2 else 0
+
+            stepped_into_haz = False
+            if fwd_act == 1 and haz_ahead:
+                bonus -= float(hazard_step_penalty)
+                stepped_into_haz = True
+            elif fwd_act == 2 and haz_behind:
+                bonus -= float(hazard_step_penalty)
+                stepped_into_haz = True
+            if strf_act == 1 and haz_left:
+                bonus -= float(hazard_step_penalty)
+                stepped_into_haz = True
+            elif strf_act == 2 and haz_right:
+                bonus -= float(hazard_step_penalty)
+                stepped_into_haz = True
+
+            if on_lip and hazard_lip_penalty > 0.0:
+                bonus -= float(hazard_lip_penalty)
+
+            # Non-farmable inland escape bonus (< hazard_lip_penalty + hazard_step_penalty)
+            if (not stepped_into_haz) and hazard_away_bonus > 0.0:
+                escaped = (
+                    (haz_behind and fwd_act == 1 and not haz_ahead)
+                    or (haz_ahead and fwd_act == 2 and not haz_behind)
+                    or (haz_left and strf_act == 2 and not haz_right)
+                    or (haz_right and strf_act == 1 and not haz_left)
+                )
+                if escaped:
+                    bonus += float(hazard_away_bonus)
+
+    return float(bonus), dropped, cd
+
+
 def parse_terrain_mix(spec: str) -> list[tuple[str, float]]:
     """Parse ``'flat:0.3,micro:0.5,cave:0.2'`` into normalized ``[(mode, prob), ...]``."""
     s = str(spec or "").strip()
@@ -429,6 +548,7 @@ def load_shared_policy(
     role_film: bool = False,
     spatial_grid: int = 0,
     spatial_channels: int = SPATIAL_CHANNELS,
+    spatial_nav_skip: bool = False,
 ) -> tuple[RecurrentEntityPointerPolicy, dict]:
     ck = torch.load(init, map_location="cpu")
     ck_se_sz = int(ck.get("self_equip_size", 0))
@@ -436,6 +556,7 @@ def load_shared_policy(
     use_film = bool(role_film or ck.get("role_film", False))
     sg = int(spatial_grid or ck.get("spatial_grid", 0))
     sc = int(spatial_channels if sg > 0 else ck.get("spatial_channels", 0))
+    use_nav_skip = bool(spatial_nav_skip or ck.get("spatial_nav_skip", False)) and sg > 0
     model = RecurrentEntityPointerPolicy(
         hidden=int(ck.get("hidden", 128)),
         heads=4,
@@ -447,6 +568,7 @@ def load_shared_policy(
         role_film=use_film,
         spatial_grid=sg,
         spatial_channels=sc if sg > 0 else SPATIAL_CHANNELS,
+        spatial_nav_skip=use_nav_skip,
     )
     sd = ck.get("state_dict", ck)
     model_sd = model.state_dict()
@@ -495,12 +617,13 @@ def save_shared_policy(model: RecurrentEntityPointerPolicy, out_path: Path, *, e
         "role_film": model.role_film,
         "spatial_grid": model.spatial_grid,
         "spatial_channels": model.spatial_channels,
+        "spatial_nav_skip": model.use_spatial_nav_skip,
     }, out_path)
 
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--init", required=True)
+    p.add_argument("--init", "--resume", dest="init", required=True)
     p.add_argument("--kl-ref", default="", help="Optional frozen KL reference checkpoint (defaults to --init)")
     p.add_argument("--ports", default="8930,8931,8932,8933")
     p.add_argument("--sizes", default="2v2,3v3,4v4", help="Comma-separated team sizes sampled across shards")
@@ -514,7 +637,20 @@ def main() -> int:
     p.add_argument("--self-equip", action="store_true", help="Enable self-equipment/self-state obs and shield action masking")
     p.add_argument("--self-equip-size", type=int, default=0, help="Explicit self_equip vector width (e.g. 4 for legacy v3, 12 for full terrain/food/defensive state)")
     p.add_argument("--spatial-grid", type=int, default=0, help="Optional 2.5D ego-centric spatial grid size (e.g. 11 for 9x11x11 Voxel-as-Channels + entity overlay)")
-    p.add_argument("--terrain-mix", default="", help="Optional terrainMode mix for 1vN mob episodes, e.g. 'flat:0.2,micro:0.55,cave:0.25'")
+    p.add_argument("--spatial-nav-skip", action="store_true", help="Attach zero-init directional ego-sector SpatialNavSkip residual head directly onto fwd/strafe/jump/sprint logits")
+    p.add_argument("--freeze-backbone-nav", action="store_true", help="Freeze all base policy weights and train ONLY the hazard-gated SpatialNavSkip expert (zero forgetting on non-hazard states)")
+    p.add_argument("--lock-nav-jmp-spr", action="store_true", help="Zero and freeze jump/sprint output rows [6:10] of SpatialNavSkip so only fwd/back and strafe are modulated")
+    p.add_argument("--terrain-mix", default="", help="Optional terrainMode mix for 1vN mob episodes, e.g. 'flat:0.25,micro:0.10,cave:0.10,cliff:0.20,riverbank:0.20,outpost_slope:0.15'")
+    p.add_argument("--hazard-shaping", action="store_true", help="Enable Phase 5 cliff/water/shield-block reward shaping on cliff/riverbank/outpost_slope episodes")
+    p.add_argument("--shield-mode", choices=("off", "live"), default="off", help="Safe Action Shield mode passed to nvn-bridge.mjs (off=Stage 1, live=Stage 2)")
+    p.add_argument("--fall-damage-coef", type=float, default=0.35, help="Penalty per HP of fall damage on hazard terrains")
+    p.add_argument("--cliff-drop-penalty", type=float, default=1.50, help="One-shot penalty on first cliff-bottom drop (selfY < 76.5) per episode")
+    p.add_argument("--water-step-penalty", type=float, default=0.04, help="Per-step penalty while in water on hazard terrains")
+    p.add_argument("--water-exit-bonus", type=float, default=0.25, help="One-shot bonus on climbing out of water (30-step cooldown)")
+    p.add_argument("--shield-block-penalty", type=float, default=0.03, help="Per-step penalty when Safe Action Shield blocks movement (shield-mode=live)")
+    p.add_argument("--hazard-step-penalty", type=float, default=0.08, help="Zero-delay penalty for stepping toward adjacent ch4=1 cliff/water cells")
+    p.add_argument("--hazard-lip-penalty", type=float, default=0.04, help="Per-step penalty for hugging within 1 block of a cliff/water lip")
+    p.add_argument("--hazard-away-bonus", type=float, default=0.03, help="Small non-farmable bonus for stepping inland away from adjacent hazard")
     p.add_argument("--food-coef", type=float, default=0.0, help="Safe in-combat food eating & healing shaping coef (Stage 2)")
     p.add_argument("--unlock-use", action="store_true", help="Re-initialize collapsed 'use' head (index 6) and release it from KL anchor for food eating exploration")
     p.add_argument("--resume-use", action="store_true", help="Keep existing 'use' head weights (no re-init) while keeping 10x LR and KL anchor on (0,1,2,4,5)")
@@ -529,7 +665,7 @@ def main() -> int:
     p.add_argument("--init-hp-range", default="", help="Optional Domain Randomization initial Team-A HP range 'lo,hi' (e.g. '12,20')")
     p.add_argument("--init-hp-prob", type=float, default=0.0, help="Probability per episode of sampling randomized initial Team-A HP from --init-hp-range")
     p.add_argument("--flank-spawn-prob", type=float, default=0.0, help="Probability per 1vN mob episode of spawning mobs in a semi-flanked arc around A1")
-    p.add_argument("--steps", type=int, default=20480, help="Total environment steps across all parallel shards")
+    p.add_argument("--steps", "--total-steps", dest="steps", type=int, default=20480, help="Total environment steps across all parallel shards")
     p.add_argument("--rollout", type=int, default=512, help="Total environment steps per update")
     p.add_argument("--epochs", type=int, default=4)
     p.add_argument("--seq-len", type=int, default=16)
@@ -566,16 +702,17 @@ def main() -> int:
     se_size = int(a.self_equip_size) if int(a.self_equip_size) > 0 else (SELF_EQUIP_SIZE if a.self_equip else 0)
     actor, init_meta = load_shared_policy(
         a.init, num_roles=a.num_roles, self_equip_size=se_size, role_film=a.role_film,
-        spatial_grid=int(a.spatial_grid),
+        spatial_grid=int(a.spatial_grid), spatial_nav_skip=bool(a.spatial_nav_skip),
     )
     se_size = actor.self_equip_size
     sg_size = actor.spatial_grid
     use_film = actor.role_film
+    use_nav_skip = actor.use_spatial_nav_skip
     ego_centric = bool(init_meta.get("ego_centric", True))
     ref_path = a.kl_ref.strip() or a.init
     ref, _ = load_shared_policy(
         ref_path, num_roles=a.num_roles, self_equip_size=se_size, role_film=use_film,
-        spatial_grid=sg_size,
+        spatial_grid=sg_size, spatial_nav_skip=use_nav_skip,
     )
     ref.eval()
     for q in ref.parameters():
@@ -618,9 +755,27 @@ def main() -> int:
     critic = EntityValueNet(
         hidden=actor.hidden, heads=4, self_equip_size=se_size, spatial_grid=sg_size,
     )
-    # Give newly attached spatial_encoder 5x LR and unlocked use head 10x LR (since use is masked
-    # on non-food/full-hunger steps and only receives gradients on ~20-25% of steps).
+    if a.freeze_backbone_nav:
+        if actor.spatial_nav_skip is None:
+            raise SystemExit("--freeze-backbone-nav requires --spatial-nav-skip and --spatial-grid > 0")
+        for name_p, param in actor.named_parameters():
+            param.requires_grad_(name_p.startswith("spatial_nav_skip."))
+    if a.lock_nav_jmp_spr and actor.spatial_nav_skip is not None:
+        out_lin = actor.spatial_nav_skip.net[-1]
+        if out_lin.out_features > 6:
+            with torch.no_grad():
+                out_lin.weight[6:].zero_()
+                out_lin.bias[6:].zero_()
+            w_mask = torch.ones_like(out_lin.weight)
+            w_mask[6:] = 0.0
+            b_mask = torch.ones_like(out_lin.bias)
+            b_mask[6:] = 0.0
+            out_lin.weight.register_hook(lambda g: g * w_mask.to(g.device))
+            out_lin.bias.register_hook(lambda g: g * b_mask.to(g.device))
+    # Give newly attached spatial_encoder 5x LR, spatial_nav_skip 15x LR (or 1x when frozen-backbone),
+    # and unlocked use head 10x LR.
     spatial_params = []
+    nav_skip_params = []
     use_params = []
     base_params = []
     for name_p, param in actor.named_parameters():
@@ -628,13 +783,19 @@ def main() -> int:
             continue
         if (a.unlock_use or a.resume_use) and name_p.startswith("action_heads.6."):
             use_params.append(param)
+        elif name_p.startswith("spatial_nav_skip."):
+            nav_skip_params.append(param)
         elif sg_size > 0 and "spatial_encoder" in name_p:
             spatial_params.append(param)
         else:
             base_params.append(param)
-    param_groups = [{"params": base_params, "lr": a.lr}]
+    param_groups = []
+    if base_params:
+        param_groups.append({"params": base_params, "lr": a.lr})
     if spatial_params:
         param_groups.append({"params": spatial_params, "lr": a.lr * 5.0})
+    if nav_skip_params:
+        param_groups.append({"params": nav_skip_params, "lr": a.lr if a.freeze_backbone_nav else a.lr * 15.0})
     if use_params:
         param_groups.append({"params": use_params, "lr": a.lr * 10.0})
     opt_actor = torch.optim.Adam(param_groups)
@@ -663,7 +824,7 @@ def main() -> int:
     opps_per_env = [
         load_shared_policy(
             a.init, num_roles=a.num_roles, self_equip_size=se_size, role_film=use_film,
-            spatial_grid=sg_size,
+            spatial_grid=sg_size, spatial_nav_skip=use_nav_skip,
         )[0].eval()
         for _ in range(num_envs)
     ]
@@ -713,7 +874,7 @@ def main() -> int:
                 b_learners = False
                 b_behavior = entry["behavior"]
             else:
-                opps_per_env[env_idx].load_state_dict(entry["a1"])
+                opps_per_env[env_idx].load_state_dict(entry["a1"], strict=False)
                 for k in b_keys:
                     controllers[k] = "learner"
                 b_learners = True
@@ -756,12 +917,13 @@ def main() -> int:
             **({"healths": healths} if healths else {}),
             **({"flankSpawn": True} if flank_spawn else {}),
             **({"terrainMode": terrain_mode, "terrainSeed": int(seed)} if terrain_mode != "flat" else {}),
+            "shieldMode": a.shield_mode,
             "distance": spawn_dist,
             "teamTermination": True,
             "cooperationReward": True,
             "randomSides": True,
         }
-        return opts, a_keys, b_keys, b_learners, opp_idx, seed
+        return opts, a_keys, b_keys, b_learners, opp_idx, seed, terrain_mode
 
     try:
         specs = [prepare_reset(e, a.seed + e * 10000) for e in range(num_envs)]
@@ -779,6 +941,11 @@ def main() -> int:
         b_keys_list = [s[2] for s in specs]
         b_learners_list = [s[3] for s in specs]
         opp_idx_list = [s[4] for s in specs]
+        terrain_mode_list = [s[6] for s in specs]
+        hazard_state = [
+            {k: {"in_water": bool((info_list[e].get("inWaterByBot") or {}).get(k, False)), "cliff_dropped": False, "water_exit_cd": 0} for k in a_keys_list[e]}
+            for e in range(num_envs)
+        ]
         hA = [{k: actor.zero_hidden(1) for k in a_keys_list[e]} for e in range(num_envs)]
         hB = [{k: opps_per_env[e].zero_hidden(1) for k in b_keys_list[e]} for e in range(num_envs)]
 
@@ -790,6 +957,9 @@ def main() -> int:
             streams: dict[tuple[int, int, str], dict] = {}
             ep_counter = [0] * num_envs
             ep_wins = ep_losses = ep_draws = 0
+            haz_ep_total = haz_ep_drops = 0
+            haz_steps_total = haz_water_steps = 0
+            tot_a_steps = tot_sblk_steps = 0
             all_acts_log = []
             role_probs_log = []
             team_pair_obs: list[tuple[np.ndarray, np.ndarray]] = []
@@ -893,8 +1063,54 @@ def main() -> int:
                         taken_coef=a.taken_coef,
                     )
                     r_by_key = dict(zip(a_keys, rewards))
+                    in_water_map = ninfo.get("inWaterByBot") or {}
+                    fall_dmg_map = ninfo.get("fallDamageByBot") or {}
+                    shield_blk_map = ninfo.get("shieldBlockedByBot") or {}
+                    self_y_map = ninfo.get("selfYByBot") or {}
+                    tmode_e = str(ninfo.get("terrainMode") or terrain_mode_list[e] or "flat").lower()
                     for ak, st in active_sids_this_step[e]:
                         r_val = r_by_key[ak]
+                        hs = hazard_state[e].setdefault(ak, {"in_water": False, "cliff_dropped": False, "water_exit_cd": 0})
+                        in_w_now = bool(in_water_map.get(ak, ninfo.get("inWater") if ak == "A1" else False))
+                        sh_blk = bool(shield_blk_map.get(ak, ninfo.get("shieldBlocked") if ak == "A1" else False))
+                        f_dmg = float(fall_dmg_map.get(ak, ninfo.get("fallDamage", 0.0) if ak == "A1" else 0.0))
+                        sy = float(self_y_map.get(ak, ninfo.get("selfY", 80.0) if ak == "A1" else 80.0))
+                        tot_a_steps += 1
+                        if sh_blk:
+                            tot_sblk_steps += 1
+                        if tmode_e in HAZARD_TERRAIN_MODES:
+                            haz_steps_total += 1
+                            if in_w_now:
+                                haz_water_steps += 1
+                        if a.hazard_shaping:
+                            h_bonus, new_dropped, new_cd = hazard_terrain_shaping(
+                                terrain_mode=tmode_e,
+                                in_water_prev=bool(hs["in_water"]),
+                                in_water_now=in_w_now,
+                                fall_damage=f_dmg,
+                                self_y=sy,
+                                shield_blocked=sh_blk,
+                                shield_mode=a.shield_mode,
+                                cliff_dropped_already=bool(hs["cliff_dropped"]),
+                                water_exit_cooldown=int(hs["water_exit_cd"]),
+                                obs=st["obs"][-1],
+                                act=st["act"][-1],
+                                spatial_grid=sg_size,
+                                fall_damage_coef=a.fall_damage_coef,
+                                cliff_drop_penalty=a.cliff_drop_penalty,
+                                water_step_penalty=a.water_step_penalty,
+                                water_exit_bonus=a.water_exit_bonus,
+                                shield_block_penalty=a.shield_block_penalty,
+                                hazard_step_penalty=a.hazard_step_penalty,
+                                hazard_lip_penalty=a.hazard_lip_penalty,
+                                hazard_away_bonus=a.hazard_away_bonus,
+                            )
+                            r_val += h_bonus
+                            hs["cliff_dropped"] = new_dropped
+                            hs["water_exit_cd"] = new_cd
+                        elif sy < 76.5:
+                            hs["cliff_dropped"] = True
+                        hs["in_water"] = in_w_now
                         if not done and not dead_after.get(ak):
                             if a.approach_coef > 0.0 or a.far_shield_penalty > 0.0:
                                 r_val += approach_and_shield_shaping(
@@ -932,6 +1148,10 @@ def main() -> int:
                     obs_list[e] = nobs; info_list[e] = ninfo
                     total_env_steps += 1
                     if done:
+                        if tmode_e in HAZARD_TERRAIN_MODES:
+                            haz_ep_total += 1
+                            if any(bool(hazard_state[e].get(ak, {}).get("cliff_dropped")) for ak in a_keys):
+                                haz_ep_drops += 1
                         won = bool(ninfo.get("won"))
                         lost = bool(ninfo.get("lost"))
                         if won:
@@ -960,6 +1180,11 @@ def main() -> int:
                         obs_list[e] = rob; info_list[e] = rinf
                         a_keys_list[e] = sp[1]; b_keys_list[e] = sp[2]
                         b_learners_list[e] = sp[3]; opp_idx_list[e] = sp[4]
+                        terrain_mode_list[e] = sp[6]
+                        hazard_state[e] = {
+                            k: {"in_water": bool((rinf.get("inWaterByBot") or {}).get(k, False)), "cliff_dropped": False, "water_exit_cd": 0}
+                            for k in sp[1]
+                        }
                         hA[e] = {k: actor.zero_hidden(1) for k in sp[1]}
                         hB[e] = {k: opps_per_env[e].zero_hidden(1) for k in sp[2]}
 
@@ -1041,10 +1266,11 @@ def main() -> int:
                         cond_ent = -(rp_c * rp_c.log()).sum(dim=-1).mean()
                         role_div_loss = a.role_div_coef * (a.role_cond_ent_coef * cond_ent - marg_ent)
                     a_loss = -surr.mean() - a.ent_coef * ent_seq.mean() + a.kl_coef * kl_mean + role_div_loss
-                    opt_actor.zero_grad()
-                    a_loss.backward()
-                    torch.nn.utils.clip_grad_norm_(actor.parameters(), 0.5)
-                    opt_actor.step()
+                    if a_loss.requires_grad:
+                        opt_actor.zero_grad()
+                        a_loss.backward()
+                        torch.nn.utils.clip_grad_norm_(actor.parameters(), 0.5)
+                        opt_actor.step()
 
                 # Unsupervised within-team role orthogonality: encourage concurrent teammates
                 # to specialize into complementary latent roles without any hand-assigned labels.
@@ -1065,10 +1291,11 @@ def main() -> int:
                     m_ent = -(m_p * m_p.log()).sum()
                     c_ent = -(p_both * p_both.log()).sum(dim=-1).mean()
                     repel_loss = a.role_repel_coef * (dot_loss + 0.5 * c_ent - 0.5 * m_ent)
-                    opt_actor.zero_grad()
-                    repel_loss.backward()
-                    torch.nn.utils.clip_grad_norm_(actor.parameters(), 0.5)
-                    opt_actor.step()
+                    if repel_loss.requires_grad:
+                        opt_actor.zero_grad()
+                        repel_loss.backward()
+                        torch.nn.utils.clip_grad_norm_(actor.parameters(), 0.5)
+                        opt_actor.step()
 
             update += 1
             if (not warmup) and a.pool_update_every > 0 and update % a.pool_update_every == 0:
@@ -1097,12 +1324,19 @@ def main() -> int:
             role_sep = round(float(np.mean(role_sep_log)), 3) if role_sep_log else 0.0
             mean_ret = round(float(ret_cat.mean()), 2)
             mode = "warmup" if warmup else "train"
+            haz_drop_rate = round(haz_ep_drops / max(haz_ep_total, 1), 3) if haz_ep_total > 0 else 0.0
+            haz_water_rate = round(haz_water_steps / max(haz_steps_total, 1), 3) if haz_steps_total > 0 else 0.0
+            sblk_rate = round(tot_sblk_steps / max(tot_a_steps, 1), 3) if tot_a_steps > 0 else 0.0
             rec = {
                 "update": update, "mode": mode, "total_env_steps": total_env_steps,
                 "agent_samples": int(len(ret_cat)), "mean_ret": mean_ret,
                 "ep_w": ep_wins, "ep_l": ep_losses, "ep_d": ep_draws,
                 "tactics": tac, "role_mean": role_mean,
                 "role_cond_ent": role_cond_ent, "role_sep": role_sep,
+                "hazard": {
+                    "ep": haz_ep_total, "drop_rate": haz_drop_rate,
+                    "water_rate": haz_water_rate, "shield_blk": sblk_rate,
+                },
                 "pool": len(pool), "sps": round(total_env_steps / max(elapsed, 1e-6), 2),
             }
             with open(metrics_path, "a") as mf:
@@ -1111,6 +1345,7 @@ def main() -> int:
                 f"update {update} ({mode}) env_steps {total_env_steps} samples {len(ret_cat)} "
                 f"ret {mean_ret:.1f} ep {ep_wins}W/{ep_losses}L/{ep_draws}D "
                 f"bck={tac['bck']:.2f} shld={tac['shld']:.2f} spr={tac['spr']:.2f} jmp={tac['jmp']:.2f} strf={tac['strf']:.2f} use={tac['use']:.2f} "
+                f"haz_drop={haz_drop_rate:.2f} water={haz_water_rate:.2f} sblk={sblk_rate:.2f} "
                 f"roles={role_mean} r_ent={role_cond_ent:.2f} r_sep={role_sep:.2f} pool {len(pool)} sps {rec['sps']}",
                 flush=True,
             )

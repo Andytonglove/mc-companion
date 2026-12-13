@@ -524,10 +524,65 @@ export function buildLiveNvnPayload(bot: Bot, opts: BuildPayloadOptions): BuiltL
   };
 }
 
+const WATER_BLOCK_SET = new Set(['water', 'flowing_water']);
+const LETHAL_LIQUID_SET = new Set(['lava', 'flowing_lava', 'fire', 'soul_fire', 'magma_block']);
+
+type CombatHazardKind = 'safe' | 'cliff' | 'liquid';
+
+/**
+ * Deterministic 10Hz Safe Action Shield for combat movement.
+ * Probes 0.85..1.55 blocks along the requested horizontal displacement vector
+ * and rejects steps into lava/fire, stepping from dry land into water, or
+ * walking off a >= 3-block cliff drop.
+ */
+export function probeCombatDirectionHazard(
+  bot: Bot,
+  selfPos: { x: number; y: number; z: number },
+  dirX: number,
+  dirZ: number,
+  opts: { inWaterSelf: boolean; hasFloorUnderSelf: boolean },
+): CombatHazardKind {
+  const len = Math.hypot(dirX, dirZ);
+  if (len < 1e-4) return 'safe';
+  const ux = dirX / len;
+  const uz = dirZ / len;
+  const baseY = Math.floor(selfPos.y + 0.05);
+  for (const dist of [0.85, 1.55]) {
+    const tx = Math.floor(selfPos.x + ux * dist);
+    const tz = Math.floor(selfPos.z + uz * dist);
+    const feet = blockNameAt(bot, tx, baseY, tz);
+    const head = blockNameAt(bot, tx, baseY + 1, tz);
+    const below1 = blockNameAt(bot, tx, baseY - 1, tz);
+    const below2 = blockNameAt(bot, tx, baseY - 2, tz);
+    if (LETHAL_LIQUID_SET.has(feet) || LETHAL_LIQUID_SET.has(head) || LETHAL_LIQUID_SET.has(below1)) {
+      return 'liquid';
+    }
+    if (!opts.inWaterSelf) {
+      if (
+        WATER_BLOCK_SET.has(feet) ||
+        WATER_BLOCK_SET.has(head) ||
+        WATER_BLOCK_SET.has(below1) ||
+        (!solidAt(bot, tx, baseY - 1, tz) && WATER_BLOCK_SET.has(below2))
+      ) {
+        return 'liquid';
+      }
+      if (
+        opts.hasFloorUnderSelf &&
+        !solidAt(bot, tx, baseY - 1, tz) &&
+        !solidAt(bot, tx, baseY - 2, tz) &&
+        !solidAt(bot, tx, baseY - 3, tz)
+      ) {
+        return 'cliff';
+      }
+    }
+  }
+  return 'safe';
+}
+
 /** Releases all movement keys and lowers the shield / stops eating; safe to call multiple times. */
 export function clearNvnCombatControls(bot: Bot, state?: NvnCombatBodyState): void {
   const anyBot = bot as any;
-  for (const ctrl of ['forward', 'back', 'left', 'right', 'jump', 'sprint']) {
+  for (const ctrl of ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak']) {
     try {
       anyBot.setControlState?.(ctrl, false);
     } catch {
@@ -658,22 +713,86 @@ export async function applyNvnCombatAction(
     }
   }
 
+  // Safe Action Shield: inspect horizontal movement axes against cliffs (>=3 drop),
+  // lava/fire, and stepping from dry land into water before applying controls.
+  let safeFwd = fwd;
+  let safeStrafe = strafe;
+  let blockedByCliff = false;
+  let inWaterSelf = Boolean(anyBot.entity?.isInWater);
+  const selfPos = anyBot.entity?.position;
+  if (selfPos && typeof anyBot.blockAt === 'function') {
+    const baseY = Math.floor(selfPos.y + 0.05);
+    const sx = Math.floor(selfPos.x);
+    const sz = Math.floor(selfPos.z);
+    if (!inWaterSelf) {
+      inWaterSelf =
+        WATER_BLOCK_SET.has(blockNameAt(bot, sx, baseY, sz)) ||
+        WATER_BLOCK_SET.has(blockNameAt(bot, sx, baseY + 1, sz));
+    }
+    const hasFloorUnderSelf =
+      solidAt(bot, sx, baseY - 1, sz) || solidAt(bot, sx, baseY - 2, sz);
+    const yaw = Number(anyBot.entity?.yaw ?? built.payload.selfYaw ?? 0);
+    const fwdX = -Math.sin(yaw);
+    const fwdZ = -Math.cos(yaw);
+    const rightX = -fwdZ;
+    const rightZ = fwdX;
+    const probeOpts = { inWaterSelf, hasFloorUnderSelf };
+
+    if (safeFwd !== 0) {
+      const fSign = safeFwd === 1 ? 1 : -1;
+      const hazard = probeCombatDirectionHazard(bot, selfPos, fwdX * fSign, fwdZ * fSign, probeOpts);
+      if (hazard !== 'safe') {
+        safeFwd = 0;
+        if (hazard === 'cliff') blockedByCliff = true;
+      }
+    }
+    if (safeStrafe !== 0) {
+      const sSign = safeStrafe === 2 ? 1 : -1;
+      const hazard = probeCombatDirectionHazard(bot, selfPos, rightX * sSign, rightZ * sSign, probeOpts);
+      if (hazard !== 'safe') {
+        safeStrafe = 0;
+        if (hazard === 'cliff') blockedByCliff = true;
+      }
+    }
+    if (safeFwd !== 0 && safeStrafe !== 0) {
+      const fSign = safeFwd === 1 ? 1 : -1;
+      const sSign = safeStrafe === 2 ? 1 : -1;
+      const hazard = probeCombatDirectionHazard(
+        bot,
+        selfPos,
+        fwdX * fSign + rightX * sSign,
+        fwdZ * fSign + rightZ * sSign,
+        probeOpts,
+      );
+      if (hazard !== 'safe') {
+        safeFwd = 0;
+        if (hazard === 'cliff') blockedByCliff = true;
+      }
+    }
+  }
+  if (inWaterSelf && safeFwd === 2) {
+    // Never backpedal blindly deeper into water during combat.
+    safeFwd = 0;
+  }
+
   // Wilderness terrain assist: jump over 1-block obstacles in any active movement
   // direction (forward/back/left/right) or when climbing toward an elevated target.
-  const obstacleAhead = fwd === 1 && (built.payload.raw[29] ?? 0) > 0.5;
-  const obstacleLeft = strafe === 1 && (built.payload.raw[30] ?? 0) > 0.5;
-  const obstacleRight = strafe === 2 && (built.payload.raw[31] ?? 0) > 0.5;
-  const obstacleBack = fwd === 2 && (built.payload.raw[32] ?? 0) > 0.5;
+  const obstacleAhead = safeFwd === 1 && (built.payload.raw[29] ?? 0) > 0.5;
+  const obstacleLeft = safeStrafe === 1 && (built.payload.raw[30] ?? 0) > 0.5;
+  const obstacleRight = safeStrafe === 2 && (built.payload.raw[31] ?? 0) > 0.5;
+  const obstacleBack = safeFwd === 2 && (built.payload.raw[32] ?? 0) > 0.5;
   const obstacleBlocked = obstacleAhead || obstacleLeft || obstacleRight || obstacleBack;
-  const stepUpNeeded = Boolean(targetRec && targetRec.dy > 0.6 && targetRec.distance < 4.5 && fwd === 1);
-  const wantJump = jmp === 1 || obstacleBlocked || stepUpNeeded;
+  const stepUpNeeded = Boolean(targetRec && targetRec.dy > 0.6 && targetRec.distance < 4.5 && safeFwd === 1);
+  // Jumping near a cliff edge overrides Minecraft's sneak edge-lock, so disable jump when cliff-blocked.
+  const wantJump = inWaterSelf || (!blockedByCliff && (jmp === 1 || obstacleBlocked || stepUpNeeded));
 
-  anyBot.setControlState?.('forward', fwd === 1);
-  anyBot.setControlState?.('back', fwd === 2);
-  anyBot.setControlState?.('left', strafe === 1);
-  anyBot.setControlState?.('right', strafe === 2);
+  anyBot.setControlState?.('forward', safeFwd === 1);
+  anyBot.setControlState?.('back', safeFwd === 2);
+  anyBot.setControlState?.('left', safeStrafe === 1);
+  anyBot.setControlState?.('right', safeStrafe === 2);
   anyBot.setControlState?.('jump', wantJump);
-  anyBot.setControlState?.('sprint', spr === 1 && fwd === 1 && !wantShield && !state.eatingFood);
+  anyBot.setControlState?.('sneak', blockedByCliff);
+  anyBot.setControlState?.('sprint', spr === 1 && safeFwd === 1 && !wantShield && !state.eatingFood && !blockedByCliff && !inWaterSelf);
 
   let attackedEntityId: number | null = null;
   const eyeToCenterDist = targetRec

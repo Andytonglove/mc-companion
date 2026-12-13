@@ -1,0 +1,397 @@
+[
+  {
+    "name": "cliff_1v2_sword_z_sk",
+    "a_size": 1,
+    "learners": 1,
+    "b_players": 0,
+    "b_mobs": [
+      "zombie",
+      "skeleton"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "sword",
+    "b_gear": "default",
+    "terrain_mode": "cliff",
+    "shield_mode": "off",
+    "episodes": 50,
+    "wins": 50,
+    "losses": 0,
+    "draws": 0,
+    "win_rate": 1.0,
+    "avg_steps": 62.3,
+    "avg_damage_dealt": 40.0,
+    "avg_damage_taken": 7.0,
+    "fall_drop_rate": 0.32,
+    "avg_fall_damage": 1.1,
+    "water_step_rate": 0.0,
+    "shield_block_rate": 0.0,
+    "surrounded_rate": 0.091,
+    "tactics": {
+      "back": 0.308,
+      "strafe": 0.869,
+      "shield": 0.0,
+      "jump": 0.897,
+      "sprint": 0.943,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "sword",
+        "r0": 0.489,
+        "shld": 0.0,
+        "bck": 0.308,
+        "strf": 0.869,
+        "surrounded": 0.091,
+        "avg_dist": 3.69,
+        "avg_taken": 7.0
+      }
+    },
+    "seed_start": 1900000
+  },
+  {
+    "name": "cliff_1v2_stone_pillager_z",
+    "a_size": 1,
+    "learners": 1,
+    "b_players": 0,
+    "b_mobs": [
+      "pillager",
+      "zombie"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "stone_noshield",
+    "b_gear": "default",
+    "terrain_mode": "cliff",
+    "shield_mode": "off",
+    "episodes": 50,
+    "wins": 49,
+    "losses": 1,
+    "draws": 0,
+    "win_rate": 0.98,
+    "avg_steps": 74.2,
+    "avg_damage_dealt": 43.67,
+    "avg_damage_taken": 7.14,
+    "fall_drop_rate": 0.0,
+    "avg_fall_damage": 0.0,
+    "water_step_rate": 0.0,
+    "shield_block_rate": 0.0,
+    "surrounded_rate": 0.122,
+    "tactics": {
+      "back": 0.374,
+      "strafe": 0.906,
+      "shield": 0.0,
+      "jump": 0.931,
+      "sprint": 0.961,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "stone_noshield",
+        "r0": 0.502,
+        "shld": 0.0,
+        "bck": 0.374,
+        "strf": 0.906,
+        "surrounded": 0.122,
+        "avg_dist": 3.58,
+        "avg_taken": 7.14
+      }
+    },
+    "seed_start": 1901000
+  },
+  {
+    "name": "cliff_1v3_sword_pack",
+    "a_size": 1,
+    "learners": 1,
+    "b_players": 0,
+    "b_mobs": [
+      "zombie",
+      "zombie",
+      "skeleton"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "sword",
+    "b_gear": "default",
+    "terrain_mode": "cliff",
+    "shield_mode": "off",
+    "episodes": 50,
+    "wins": 40,
+    "losses": 9,
+    "draws": 1,
+    "win_rate": 0.8,
+    "avg_steps": 91.5,
+    "avg_damage_dealt": 56.95,
+    "avg_damage_taken": 11.56,
+    "fall_drop_rate": 0.22,
+    "avg_fall_damage": 0.62,
+    "water_step_rate": 0.0,
+    "shield_block_rate": 0.0,
+    "surrounded_rate": 0.174,
+    "tactics": {
+      "back": 0.379,
+      "strafe": 0.871,
+      "shield": 0.0,
+      "jump": 0.887,
+      "sprint": 0.92,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "sword",
+        "r0": 0.414,
+        "shld": 0.0,
+        "bck": 0.379,
+        "strf": 0.871,
+        "surrounded": 0.174,
+        "avg_dist": 3.69,
+        "avg_taken": 11.56
+      }
+    },
+    "seed_start": 1902000
+  },
+  {
+    "name": "river_1v2_sword_z_sk",
+    "a_size": 1,
+    "learners": 1,
+    "b_players": 0,
+    "b_mobs": [
+      "zombie",
+      "skeleton"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "sword",
+    "b_gear": "default",
+    "terrain_mode": "riverbank",
+    "shield_mode": "off",
+    "episodes": 50,
+    "wins": 50,
+    "losses": 0,
+    "draws": 0,
+    "win_rate": 1.0,
+    "avg_steps": 64.9,
+    "avg_damage_dealt": 40.0,
+    "avg_damage_taken": 5.72,
+    "fall_drop_rate": 0.1,
+    "avg_fall_damage": 0.0,
+    "water_step_rate": 0.0,
+    "shield_block_rate": 0.0,
+    "surrounded_rate": 0.077,
+    "tactics": {
+      "back": 0.298,
+      "strafe": 0.896,
+      "shield": 0.0,
+      "jump": 0.905,
+      "sprint": 0.942,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "sword",
+        "r0": 0.535,
+        "shld": 0.0,
+        "bck": 0.298,
+        "strf": 0.896,
+        "surrounded": 0.077,
+        "avg_dist": 3.83,
+        "avg_taken": 5.72
+      }
+    },
+    "seed_start": 1903000
+  },
+  {
+    "name": "river_1v2_stone_pillager_z",
+    "a_size": 1,
+    "learners": 1,
+    "b_players": 0,
+    "b_mobs": [
+      "pillager",
+      "zombie"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "stone_noshield",
+    "b_gear": "default",
+    "terrain_mode": "riverbank",
+    "shield_mode": "off",
+    "episodes": 50,
+    "wins": 49,
+    "losses": 1,
+    "draws": 0,
+    "win_rate": 0.98,
+    "avg_steps": 72.2,
+    "avg_damage_dealt": 43.92,
+    "avg_damage_taken": 6.22,
+    "fall_drop_rate": 0.0,
+    "avg_fall_damage": 0.0,
+    "water_step_rate": 0.0166,
+    "shield_block_rate": 0.0,
+    "surrounded_rate": 0.125,
+    "tactics": {
+      "back": 0.376,
+      "strafe": 0.922,
+      "shield": 0.0,
+      "jump": 0.941,
+      "sprint": 0.973,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "stone_noshield",
+        "r0": 0.51,
+        "shld": 0.0,
+        "bck": 0.376,
+        "strf": 0.922,
+        "surrounded": 0.125,
+        "avg_dist": 3.55,
+        "avg_taken": 6.22
+      }
+    },
+    "seed_start": 1904000
+  },
+  {
+    "name": "river_1v3_stone_food",
+    "a_size": 1,
+    "learners": 1,
+    "b_players": 0,
+    "b_mobs": [
+      "zombie",
+      "zombie",
+      "skeleton"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "stone_food",
+    "b_gear": "default",
+    "terrain_mode": "riverbank",
+    "shield_mode": "off",
+    "episodes": 50,
+    "wins": 30,
+    "losses": 20,
+    "draws": 0,
+    "win_rate": 0.6,
+    "avg_steps": 104.0,
+    "avg_damage_dealt": 51.08,
+    "avg_damage_taken": 10.47,
+    "fall_drop_rate": 0.1,
+    "avg_fall_damage": 0.0,
+    "water_step_rate": 0.0308,
+    "shield_block_rate": 0.0,
+    "surrounded_rate": 0.171,
+    "tactics": {
+      "back": 0.378,
+      "strafe": 0.916,
+      "shield": 0.0,
+      "jump": 0.914,
+      "sprint": 0.953,
+      "use": 0.482
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "stone_food",
+        "r0": 0.45,
+        "shld": 0.0,
+        "bck": 0.378,
+        "strf": 0.916,
+        "surrounded": 0.171,
+        "avg_dist": 3.8,
+        "avg_taken": 10.47
+      }
+    },
+    "seed_start": 1905000
+  },
+  {
+    "name": "outpost_1v2_stone_pillagers",
+    "a_size": 1,
+    "learners": 1,
+    "b_players": 0,
+    "b_mobs": [
+      "pillager",
+      "pillager"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "stone_noshield",
+    "b_gear": "default",
+    "terrain_mode": "outpost_slope",
+    "shield_mode": "off",
+    "episodes": 50,
+    "wins": 44,
+    "losses": 6,
+    "draws": 0,
+    "win_rate": 0.88,
+    "avg_steps": 95.5,
+    "avg_damage_dealt": 46.36,
+    "avg_damage_taken": 9.32,
+    "fall_drop_rate": 0.02,
+    "avg_fall_damage": 0.22,
+    "water_step_rate": 0.0,
+    "shield_block_rate": 0.0,
+    "surrounded_rate": 0.131,
+    "tactics": {
+      "back": 0.264,
+      "strafe": 0.95,
+      "shield": 0.0,
+      "jump": 0.971,
+      "sprint": 0.988,
+      "use": 0.0
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "stone_noshield",
+        "r0": 0.607,
+        "shld": 0.0,
+        "bck": 0.264,
+        "strf": 0.95,
+        "surrounded": 0.131,
+        "avg_dist": 3.63,
+        "avg_taken": 9.32
+      }
+    },
+    "seed_start": 1906000
+  },
+  {
+    "name": "outpost_1v3_sword_mixed",
+    "a_size": 1,
+    "learners": 1,
+    "b_players": 0,
+    "b_mobs": [
+      "pillager",
+      "zombie",
+      "creeper"
+    ],
+    "b_behavior": "standard",
+    "a_gear": "sword_food",
+    "b_gear": "default",
+    "terrain_mode": "outpost_slope",
+    "shield_mode": "off",
+    "episodes": 50,
+    "wins": 40,
+    "losses": 9,
+    "draws": 1,
+    "win_rate": 0.8,
+    "avg_steps": 56.7,
+    "avg_damage_dealt": 61.63,
+    "avg_damage_taken": 11.89,
+    "fall_drop_rate": 0.02,
+    "avg_fall_damage": 0.29,
+    "water_step_rate": 0.0,
+    "shield_block_rate": 0.0,
+    "surrounded_rate": 0.154,
+    "tactics": {
+      "back": 0.256,
+      "strafe": 0.92,
+      "shield": 0.0,
+      "jump": 0.941,
+      "sprint": 0.972,
+      "use": 0.346
+    },
+    "per_bot": {
+      "A1": {
+        "gear": "sword_food",
+        "r0": 0.565,
+        "shld": 0.0,
+        "bck": 0.256,
+        "strf": 0.92,
+        "surrounded": 0.154,
+        "avg_dist": 3.89,
+        "avg_taken": 11.89
+      }
+    },
+    "seed_start": 1907000
+  }
+]

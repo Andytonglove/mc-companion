@@ -419,3 +419,52 @@ test('Stage 2: 2.5D 11x11 terrainGrid encoding and use-head food eating with mel
   assert.equal(deactivateCalls, 1);
   assert.equal(bot.heldItem.name, 'iron_sword', 'must re-equip best melee weapon after canceling eat');
 });
+
+test('applyNvnCombatAction: Safe Action Shield blocks cliff backpedal and dry-to-water entry while preserving safe strafe', async () => {
+  const harness = createFakeBot({ position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: 'iron_sword', count: 1 }] });
+  const bot: any = harness.bot;
+  bot.entity.yaw = 0; // facing North (-Z): back is +Z, left is -X, right is +X
+  // Build stone floor under bot and to the left (-X), cliff drop to the rear (+Z), water to the right (+X).
+  for (let x = -3; x <= 0; x += 1) {
+    harness.setBlock('stone', { x, y: 63, z: 0 });
+    harness.setBlock('stone', { x, y: 63, z: -1 });
+    harness.setBlock('stone', { x, y: 63, z: -2 });
+  }
+  harness.setBlock('water', { x: 1, y: 63, z: 0 });
+  harness.setBlock('water', { x: 2, y: 63, z: 0 });
+  // Rear (+Z = 1, 2) has NO solid blocks at y=63, 62, 61 -> >=3 block cliff drop!
+
+  const controls: Record<string, boolean> = {};
+  bot.setControlState = (k: string, v: boolean) => { controls[k] = v; };
+  // Keep yaw at 0 when lookAt is called
+  bot.lookAt = async () => {};
+
+  const pillager = harness.spawnEntity({ name: 'pillager', position: { x: 0.5, y: 64, z: -4 } });
+  const state = createNvnCombatBodyState();
+  const built = buildLiveNvnPayload(bot, {
+    hostPlayer: 'Host',
+    allowedHostiles: new Set(HOSTILE_WHITELIST),
+    anchor: { x: 0.5, y: 64, z: 0.5 },
+    radius: 16,
+    state,
+  });
+
+  // 1. Policy outputs back=2 + left=1 + jump=1 -> cliff blocks `back` & `jump` & enables `sneak`, while safe `left` stays active!
+  await applyNvnCombatAction(bot, [1, 2, 1, 0, 0, 1, 0, 0], built, state, { now: 1000 });
+  assert.equal(controls.back, false, 'backpedal off cliff must be blocked');
+  assert.equal(controls.left, true, 'safe lateral strafe along edge must stay enabled');
+  assert.equal(controls.jump, false, 'jump near cliff edge must be cancelled');
+  assert.equal(controls.sneak, true, 'sneak edge-lock must engage when cliff-blocked');
+
+  // 2. Policy outputs right=2 toward water -> blocked before stepping into river!
+  await applyNvnCombatAction(bot, [1, 0, 2, 0, 0, 0, 0, 0], built, state, { now: 1100 });
+  assert.equal(controls.right, false, 'strafing from dry land into water must be blocked');
+  assert.equal(controls.sneak, false);
+
+  // 3. Policy outputs forward=1 onto solid ground -> allowed normally!
+  await applyNvnCombatAction(bot, [1, 1, 0, 0, 0, 0, 1, 0], built, state, { now: 1200 });
+  assert.equal(controls.forward, true);
+  assert.equal(controls.sprint, true);
+  assert.equal(controls.sneak, false);
+  assert.ok(pillager.id > 0);
+});

@@ -181,6 +181,88 @@ class SpatialGridEncoder(nn.Module):
         return self.out_proj(torch.cat([g_max, g_avg, center], dim=-1))
 
 
+def pool_spatial_sectors(grid: torch.Tensor, grid_size: int = SPATIAL_GRID_SIZE) -> torch.Tensor:
+    """Pool 13 explicit ego-centric sectors (center, near/far 4-way, 4 near diagonals) -> (B, 13 * C)."""
+    if grid.ndim == 3:
+        grid = grid.unsqueeze(0)
+    g = int(grid_size)
+    c = g // 2
+    s_center = grid[:, :, c, c]
+    s_ahead_n = grid[:, :, max(0, c - 2):c, max(0, c - 1):min(g, c + 2)].amax(dim=(2, 3))
+    s_behind_n = grid[:, :, c + 1:min(g, c + 3), max(0, c - 1):min(g, c + 2)].amax(dim=(2, 3))
+    s_left_n = grid[:, :, max(0, c - 1):min(g, c + 2), max(0, c - 2):c].amax(dim=(2, 3))
+    s_right_n = grid[:, :, max(0, c - 1):min(g, c + 2), c + 1:min(g, c + 3)].amax(dim=(2, 3))
+
+    s_ahead_f = grid[:, :, 0:max(1, c - 2), max(0, c - 2):min(g, c + 3)].amax(dim=(2, 3))
+    s_behind_f = grid[:, :, min(g - 1, c + 3):g, max(0, c - 2):min(g, c + 3)].amax(dim=(2, 3))
+    s_left_f = grid[:, :, max(0, c - 2):min(g, c + 3), 0:max(1, c - 2)].amax(dim=(2, 3))
+    s_right_f = grid[:, :, max(0, c - 2):min(g, c + 3), min(g - 1, c + 3):g].amax(dim=(2, 3))
+
+    s_fl = grid[:, :, max(0, c - 2):c, max(0, c - 2):c].amax(dim=(2, 3))
+    s_fr = grid[:, :, max(0, c - 2):c, c + 1:min(g, c + 3)].amax(dim=(2, 3))
+    s_bl = grid[:, :, c + 1:min(g, c + 3), max(0, c - 2):c].amax(dim=(2, 3))
+    s_br = grid[:, :, c + 1:min(g, c + 3), c + 1:min(g, c + 3)].amax(dim=(2, 3))
+
+    return torch.cat([
+        s_center,
+        s_ahead_n, s_behind_n, s_left_n, s_right_n,
+        s_ahead_f, s_behind_f, s_left_f, s_right_f,
+        s_fl, s_fr, s_bl, s_br,
+    ], dim=-1)
+
+
+class SpatialNavSkip(nn.Module):
+    """Left-right equivariant, ±2-block hazard-gated directional residual expert onto (fwd/back, strafe).
+
+    Consumes all 9 channels (terrain + enemy melee/ranged/creeper + ally) across 13 explicit
+    ego-centric sectors, averages predictions with the horizontally mirrored grid (swapping L<->R
+    strafe logits) for exact geometric equivariance, and gates outputs by whether any `ch4: hazard`
+    cell lies within the inner ±2-block (5x5) danger zone around the bot.
+    - Outside ±2 blocks of hazard (including all flat/micro arenas): output is strictly 0.0 ->
+      mathematically zero forgetting on Solo-Kite-v2 combat/kiting/eating.
+    - Inside ±2 blocks of cliff/water/lava: exact mirror-symmetric steering away from hazards
+      before touching the 1.55-block Safe Action Shield.
+    """
+
+    def __init__(self, in_channels: int = SPATIAL_CHANNELS, grid_size: int = SPATIAL_GRID_SIZE, hidden: int = 128):
+        super().__init__()
+        self.in_channels = int(in_channels)
+        self.grid_size = int(grid_size)
+        self.num_sectors = 13
+        in_dim = self.num_sectors * self.in_channels
+        self.net = nn.Sequential(
+            nn.Linear(in_dim, 96),
+            nn.GELU(),
+            nn.Linear(96, 64),
+            nn.GELU(),
+            nn.Linear(64, 6),  # 3 (fwd/back) + 3 (strafe: none, left, right)
+        )
+        nn.init.zeros_(self.net[-1].weight)
+        nn.init.zeros_(self.net[-1].bias)
+
+    def _sector_pool(self, grid: torch.Tensor) -> torch.Tensor:
+        return pool_spatial_sectors(grid, self.grid_size)
+
+    def forward(
+        self, grid: torch.Tensor, h_act: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if grid.ndim == 3:
+            grid = grid.unsqueeze(0)
+        sec_orig = pool_spatial_sectors(grid, self.grid_size)
+        sec_flip = pool_spatial_sectors(torch.flip(grid, dims=[-1]), self.grid_size)
+        out_orig = self.net(sec_orig)
+        out_flip = self.net(sec_flip)
+
+        # Exact left-right equivariance: fwd invariant, strafe swaps left(4) <-> right(5)
+        d_fwd = 0.5 * (out_orig[:, 0:3] + out_flip[:, 0:3])
+        d_strf = 0.5 * (out_orig[:, 3:6] + out_flip[:, [3, 5, 4]])
+
+        c = self.grid_size // 2
+        r = min(2, c)
+        haz_gate = grid[:, 4, c - r:c + r + 1, c - r:c + r + 1].amax(dim=(1, 2)).clamp(0.0, 1.0).unsqueeze(-1)
+        return haz_gate * d_fwd, haz_gate * d_strf
+
+
 class EntityAttentionEncoder(nn.Module):
     """Self token + entity tokens -> masked attention -> pooled embedding (+ optional 2.5D spatial CNN)."""
 
@@ -377,7 +459,8 @@ class RecurrentEntityPointerPolicy(nn.Module):
     def __init__(self, hidden: int = 128, heads: int = 4, dropout: float = 0.0,
                  obs_v2: bool = False, identity_size: int = 0, a2_adapter: bool = False,
                  num_roles: int = 0, self_equip_size: int = 0, role_film: bool = False,
-                 spatial_grid: int = 0, spatial_channels: int = SPATIAL_CHANNELS):
+                 spatial_grid: int = 0, spatial_channels: int = SPATIAL_CHANNELS,
+                 spatial_nav_skip: bool = False):
         super().__init__()
         self.hidden = hidden
         self.obs_v2 = bool(obs_v2)
@@ -386,6 +469,7 @@ class RecurrentEntityPointerPolicy(nn.Module):
         self.role_film = bool(role_film) and self.num_roles > 0
         self.spatial_grid = int(spatial_grid)
         self.spatial_channels = int(spatial_channels) if self.spatial_grid > 0 else 0
+        self.use_spatial_nav_skip = bool(spatial_nav_skip) and self.spatial_grid > 0
         self.a2_adapter = None
         if a2_adapter:
             self.a2_adapter = nn.Sequential(nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, hidden))
@@ -424,6 +508,10 @@ class RecurrentEntityPointerPolicy(nn.Module):
         self.rnn = nn.LSTMCell(hidden, hidden)
         self.target = PointerTargetHead(hidden)
         self.action_heads = nn.ModuleList([nn.Linear(hidden, n) for n in NON_TARGET_NVEC])
+        self.spatial_nav_skip = (
+            SpatialNavSkip(in_channels=self.spatial_channels, grid_size=self.spatial_grid, hidden=hidden)
+            if self.use_spatial_nav_skip else None
+        )
         self.critic = nn.Sequential(nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, 1))
 
     def zero_hidden(self, batch: int = 1, device=None):
@@ -474,6 +562,10 @@ class RecurrentEntityPointerPolicy(nn.Module):
             h_act = h * (1.0 + self.role_film_scale(role_ctx)) + self.role_film_shift(role_ctx)
         target_logits = self.target(h_act, tokens, target_mask)
         action_logits = [head(h_act) for head in self.action_heads]
+        if self.spatial_nav_skip is not None and spatial is not None:
+            d_fwd, d_strf = self.spatial_nav_skip(spatial, h_act)
+            action_logits[0] = action_logits[0] + d_fwd
+            action_logits[1] = action_logits[1] + d_strf
         # Mask out invalid shield=1 when self_equip[0] (has_shield) is 0.
         if self.self_equip_size > 0 and self_equip is not None:
             no_shield = (self_equip[:, 0] < 0.5).unsqueeze(-1)

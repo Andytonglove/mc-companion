@@ -37,6 +37,7 @@ def load_policy(path: str) -> tuple[RecurrentEntityPointerPolicy, dict]:
         role_film=bool(ck.get("role_film", False)),
         spatial_grid=sg,
         spatial_channels=sc if sg > 0 else 9,
+        spatial_nav_skip=bool(ck.get("spatial_nav_skip", False)),
     ).eval()
     model.load_state_dict(ck.get("state_dict", ck), strict=False)
     return model, ck
@@ -53,7 +54,7 @@ def nearest_living_enemy_dist(entities: list[dict]) -> float | None:
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--policy", default=str(ROOT / "artifacts/nvn-solo-kite-v2/policy.pt"))
+    p.add_argument("--policy", default=str(ROOT / "artifacts/nvn-solo-kite-v3/policy.pt"))
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8940)
     p.add_argument("--deterministic", action="store_true", default=True)
@@ -75,7 +76,8 @@ def main() -> int:
     print(
         f"LIVE POLICY READY {args.host}:{args.port} "
         f"policy={args.policy} obs_v2={obs_v2} ego={ego_centric} num_roles={model.num_roles} "
-        f"self_equip={self_equip_size} spatial_grid={spatial_grid}",
+        f"self_equip={self_equip_size} spatial_grid={spatial_grid} "
+        f"spatial_nav_skip={bool(meta.get('spatial_nav_skip', False))}",
         flush=True,
     )
 

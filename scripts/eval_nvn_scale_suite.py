@@ -60,6 +60,7 @@ def load_policy(path: str) -> tuple[RecurrentEntityPointerPolicy, dict]:
         role_film=bool(ck.get("role_film", False)),
         spatial_grid=sg,
         spatial_channels=sc if sg > 0 else 9,
+        spatial_nav_skip=bool(ck.get("spatial_nav_skip", False)),
     ).eval()
     model.load_state_dict(ck.get("state_dict", ck), strict=False)
     return model, ck
@@ -82,6 +83,8 @@ def eval_scale_suite(
     b_gear: str = "default",
     terrain_mode: str = "flat",
     init_a_hp: int | None = None,
+    shield_mode: str = "off",
+    random_sides: bool = True,
     out_path: Path,
 ) -> dict:
     if policy_path:
@@ -117,7 +120,12 @@ def eval_scale_suite(
     )
     w = l = d = 0
     rows = []
-    act_counts = {"total": 0, "back": 0, "strafe": 0, "shield": 0, "jump": 0, "sprint": 0, "use": 0, "surrounded": 0}
+    act_counts = {
+        "total": 0, "back": 0, "strafe": 0, "shield": 0, "jump": 0, "sprint": 0, "use": 0,
+        "surrounded": 0, "in_water": 0, "shield_blocked": 0,
+    }
+    fall_drop_eps = 0
+    total_fall_damage = 0.0
     per_bot_stats = {
         k: {
             "steps": 0, "shld": 0, "bck": 0, "strf": 0, "jmp": 0, "spr": 0, "use": 0,
@@ -145,16 +153,22 @@ def eval_scale_suite(
                 **({"botGear": bot_gear} if bot_gear else {}),
                 **({"terrainMode": terrain_mode, "terrainSeed": ep_seed} if terrain_mode != "flat" else {}),
                 **({"healths": {k: int(init_a_hp) for k in a_keys}} if init_a_hp is not None else {}),
+                "shieldMode": shield_mode,
                 "distance": 3.5 if not b_mobs else 4.0,
-                "randomSides": True,
+                "randomSides": bool(random_sides),
                 "teamTermination": True,
             }
             obs_map, info = env.reset(seed=ep_seed, options=opts)
             hiddens = {k: models[k][0].zero_hidden(1) for k in a_keys}
             dealt_ep = 0.0
             taken_ep = 0.0
+            fall_dmg_ep = 0.0
+            fell_drop_ep = False
+            water_steps_ep = 0
+            shield_blocked_ep = 0
             for t in range(240):
                 dead_map = info.get("dead", {}) or {}
+                living_a_before = [k for k in a_keys if not dead_map.get(k)]
                 act_map = {}
                 with torch.no_grad():
                     for k in a_keys:
@@ -197,12 +211,34 @@ def eval_scale_suite(
                                 ps["surrounded"] += 1
                 obs_map, _, term, trunc, info = env.step(act_map)
                 dmg_map = info.get("damageByBot") or {}
+                in_water_map = info.get("inWaterByBot") or {}
+                fall_dmg_map = info.get("fallDamageByBot") or {}
+                shield_blk_map = info.get("shieldBlockedByBot") or {}
+                self_y_map = info.get("selfYByBot") or {}
                 for k in a_keys:
                     per_bot_stats[k]["dmg_taken"] += float(dmg_map.get(k, 0.0))
+                for k in living_a_before:
+                    in_w = bool(in_water_map.get(k, info.get("inWater") if k == "A1" else False))
+                    sh_blk = bool(shield_blk_map.get(k, info.get("shieldBlocked") if k == "A1" else False))
+                    f_dmg = float(fall_dmg_map.get(k, info.get("fallDamage", 0.0) if k == "A1" else 0.0))
+                    sy = float(self_y_map.get(k, info.get("selfY", 80.0) if k == "A1" else 80.0))
+                    if in_w:
+                        act_counts["in_water"] += 1
+                        water_steps_ep += 1
+                    if sh_blk:
+                        act_counts["shield_blocked"] += 1
+                        shield_blocked_ep += 1
+                    if f_dmg > 0.0:
+                        fall_dmg_ep += f_dmg
+                    if sy < 76.5:
+                        fell_drop_ep = True
                 dealt_ep += float(info.get("damageEnemies", 0.0))
                 taken_ep += float(info.get("damageSelf", 0.0)) + float(info.get("damageAlly", 0.0))
                 if term or trunc:
                     break
+            if fell_drop_ep:
+                fall_drop_eps += 1
+            total_fall_damage += fall_dmg_ep
             if info.get("won"):
                 w += 1
             elif info.get("lost"):
@@ -214,6 +250,10 @@ def eval_scale_suite(
                 "won": bool(info.get("won")), "lost": bool(info.get("lost")),
                 "timeout": bool(info.get("timeout")),
                 "damage_dealt": round(dealt_ep, 2), "damage_taken": round(taken_ep, 2),
+                "fell_drop": bool(fell_drop_ep),
+                "fall_damage": round(fall_dmg_ep, 2),
+                "water_steps": int(water_steps_ep),
+                "shield_blocked_steps": int(shield_blocked_ep),
             })
     finally:
         env.close()
@@ -223,11 +263,16 @@ def eval_scale_suite(
         "name": name, "a_size": a_size, "learners": a_size,
         "b_players": b_players, "b_mobs": b_mobs, "b_behavior": b_behavior,
         "a_gear": a_gear, "b_gear": b_gear,
+        "terrain_mode": terrain_mode, "shield_mode": shield_mode,
         "episodes": episodes, "wins": w, "losses": l, "draws": d,
         "win_rate": round(w / max(episodes, 1), 4),
         "avg_steps": round(sum(r["steps"] for r in rows) / max(len(rows), 1), 1),
         "avg_damage_dealt": round(sum(r["damage_dealt"] for r in rows) / max(len(rows), 1), 2),
         "avg_damage_taken": round(sum(r["damage_taken"] for r in rows) / max(len(rows), 1), 2),
+        "fall_drop_rate": round(fall_drop_eps / max(episodes, 1), 4),
+        "avg_fall_damage": round(total_fall_damage / max(episodes, 1), 2),
+        "water_step_rate": round(act_counts["in_water"] / tot_a, 4),
+        "shield_block_rate": round(act_counts["shield_blocked"] / tot_a, 4),
         "surrounded_rate": round(act_counts["surrounded"] / tot_a, 3),
         "tactics": {
             "back": round(act_counts["back"] / tot_a, 3),
@@ -266,21 +311,41 @@ def main() -> int:
     p.add_argument("--episodes", type=int, default=50)
     p.add_argument(
         "--preset", "--suite", dest="preset",
-        choices=("scale", "asymmetric", "gear", "role", "solo_pack", "terrain_sustain"),
+        choices=("scale", "asymmetric", "gear", "role", "solo_pack", "terrain_sustain", "hazard_terrain"),
         default="scale",
     )
+    p.add_argument("--shield-mode", choices=("off", "live"), default="off")
+    p.add_argument("--random-sides", action="store_true", default=True)
     p.add_argument("--skip-existing", action="store_true", help="Reuse existing per-suite JSON files if already present")
     p.add_argument("--ports", default="8930,8931,8932,8933")
-    p.add_argument("--out-dir", required=True)
+    p.add_argument("--out-dir", default="")
+    p.add_argument("--out", default="", help="Optional summary JSON path (auto-derives per-suite dir if --out-dir omitted)")
     a = p.parse_args()
+
+    if not a.out_dir and not a.out:
+        p.error("one of --out-dir or --out is required")
+    summary_out_path = Path(a.out) if a.out else None
+    out_dir = Path(a.out_dir) if a.out_dir else (summary_out_path.parent / summary_out_path.stem)
 
     ports = [int(x.strip()) for x in a.ports.split(",") if x.strip()]
     wait_ports(ports, timeout=180.0)
-    out_dir = Path(a.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     print("SCALE EVAL CLUSTER READY", ports, flush=True)
 
-    if a.preset == "terrain_sustain":
+    if a.preset == "hazard_terrain":
+        # Fixed 1900000+ seed range: Phase 5 open cliffs, deep riverbanks, and outpost slopes with pillagers.
+        # Extended tuple: (name, a_sz, b_players, b_mobs, b_beh, a_gear, b_gear, seed, terrain_mode, init_a_hp)
+        suites = [
+            ("cliff_1v2_sword_z_sk", 1, 0, ["zombie", "skeleton"], "standard", "sword", "default", 1900000, "cliff", None),
+            ("cliff_1v2_stone_pillager_z", 1, 0, ["pillager", "zombie"], "standard", "stone_noshield", "default", 1901000, "cliff", None),
+            ("cliff_1v3_sword_pack", 1, 0, ["zombie", "zombie", "skeleton"], "standard", "sword", "default", 1902000, "cliff", None),
+            ("river_1v2_sword_z_sk", 1, 0, ["zombie", "skeleton"], "standard", "sword", "default", 1903000, "riverbank", None),
+            ("river_1v2_stone_pillager_z", 1, 0, ["pillager", "zombie"], "standard", "stone_noshield", "default", 1904000, "riverbank", None),
+            ("river_1v3_stone_food", 1, 0, ["zombie", "zombie", "skeleton"], "standard", "stone_food", "default", 1905000, "riverbank", 12),
+            ("outpost_1v2_stone_pillagers", 1, 0, ["pillager", "pillager"], "standard", "stone_noshield", "default", 1906000, "outpost_slope", None),
+            ("outpost_1v3_sword_mixed", 1, 0, ["pillager", "zombie", "creeper"], "standard", "sword_food", "default", 1907000, "outpost_slope", None),
+        ]
+    elif a.preset == "terrain_sustain":
         # Fixed 1800000+ seed range: micro wilderness terrain, cave corridors, and low-HP food sustain.
         # Extended tuple: (name, a_sz, b_players, b_mobs, b_beh, a_gear, b_gear, seed, terrain_mode, init_a_hp)
         suites = [
@@ -382,6 +447,7 @@ def main() -> int:
                         policy_path=a.policy or None, a1_path=a.a1 or None, a2_path=a.a2 or None,
                         b_behavior=beh, a_gear=ag, b_gear=bg,
                         terrain_mode=tmode, init_a_hp=ihp,
+                        shield_mode=a.shield_mode, random_sides=a.random_sides,
                         out_path=out_dir / f"{name}-{a.episodes}.json",
                     )
                 )
@@ -390,6 +456,25 @@ def main() -> int:
                 summary.append({k: v for k, v in r.items() if k != "rows"})
 
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
+    if summary_out_path is not None:
+        summary_out_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_out_path.write_text(json.dumps(summary, indent=2))
+    tot_eps = sum(int(r.get("episodes", 0)) for r in summary)
+    tot_wins = sum(int(r.get("wins", 0)) for r in summary)
+    tot_losses = sum(int(r.get("losses", 0)) for r in summary)
+    tot_draws = sum(int(r.get("draws", 0)) for r in summary)
+    if tot_eps > 0:
+        avg_fall_drop = sum(float(r.get("fall_drop_rate", 0.0)) * int(r.get("episodes", 0)) for r in summary) / tot_eps
+        avg_fall_dmg = sum(float(r.get("avg_fall_damage", 0.0)) * int(r.get("episodes", 0)) for r in summary) / tot_eps
+        avg_water = sum(float(r.get("water_step_rate", 0.0)) * int(r.get("episodes", 0)) for r in summary) / tot_eps
+        avg_sblk = sum(float(r.get("shield_block_rate", 0.0)) * int(r.get("episodes", 0)) for r in summary) / tot_eps
+        print(
+            f"SUMMARY preset={a.preset} shield={a.shield_mode} "
+            f"W/L/D={tot_wins}/{tot_losses}/{tot_draws} ({tot_wins / tot_eps:.4f}) "
+            f"fall_drop={avg_fall_drop:.4f} fall_dmg={avg_fall_dmg:.2f} "
+            f"water={avg_water:.4f} shield_blk={avg_sblk:.4f}",
+            flush=True,
+        )
     print("ALL_SCALE_DONE", flush=True)
     return 0
 
