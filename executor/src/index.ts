@@ -232,6 +232,28 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
 
   const chatHistory = new ChatHistory();
   const langTracker = new LanguageTracker();
+  const botReplyRing: Array<{ seq: number; ts: number; text: string; lang: string }> = [];
+  let botReplySeq = 0;
+  const MAX_BOT_REPLIES = 100;
+  const rawBotChat = typeof bot.chat === 'function' ? bot.chat.bind(bot) : (_text: string) => {};
+  const recordBotReply = (text: string): void => {
+    const trimmed = typeof text === 'string' ? text.trim() : '';
+    if (!trimmed || trimmed.startsWith('/')) return;
+    botReplySeq += 1;
+    botReplyRing.push({
+      seq: botReplySeq,
+      ts: Date.now(),
+      text: trimmed,
+      lang: langTracker.current(),
+    });
+    if (botReplyRing.length > MAX_BOT_REPLIES) {
+      botReplyRing.splice(0, botReplyRing.length - MAX_BOT_REPLIES);
+    }
+  };
+  (bot as any).chat = (message: string) => {
+    recordBotReply(message);
+    return rawBotChat(message);
+  };
   const selfFlags = new SelfFlags();
   const metrics = new Metrics();
   let scheduler!: TaskScheduler;
@@ -567,14 +589,11 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
   });
 
   const intentJudge = config.intentJudge;
-  bot.on('chat', (username: string, message: string, ...rest: any[]) => {
-    if (typeof username !== 'string' || typeof message !== 'string') return;
-    const translate = typeof rest[0] === 'string' ? rest[0] : undefined;
-    if (!isPlayerChatTranslate(translate, rest[1])) {
-      // System/whisper chat is context, not a trusted command route.
-      chatHistory.push(username, message);
-      return;
-    }
+  const handlePlayerMessage = (
+    username: string,
+    message: string,
+    source: 'chat' | 'voice' = 'chat',
+  ): void => {
     const self = username === bot.username;
     if (!self && username === config.hostPlayer) {
       langTracker.observe(message);
@@ -605,6 +624,7 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
               rule: routed.rule ?? null,
               taskId: routed.taskId ?? null,
               commandId: routed.commandId ?? null,
+              source,
             },
           });
         }
@@ -644,6 +664,7 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
       .then((verdict) => {
         log('intent judge verdict', {
           text: message,
+          source,
           route: verdict?.route ?? null,
           confidence: verdict ? Number(verdict.confidence.toFixed(3)) : null,
           latencyMs: Date.now() - startedAt,
@@ -651,6 +672,17 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
         route(verdict?.route ?? null);
       })
       .catch(() => route(null));
+  };
+
+  bot.on('chat', (username: string, message: string, ...rest: any[]) => {
+    if (typeof username !== 'string' || typeof message !== 'string') return;
+    const translate = typeof rest[0] === 'string' ? rest[0] : undefined;
+    if (!isPlayerChatTranslate(translate, rest[1])) {
+      // System/whisper chat is context, not a trusted command route.
+      chatHistory.push(username, message);
+      return;
+    }
+    handlePlayerMessage(username, message, 'chat');
   });
 
   const bridge = createPlannerBridge({
@@ -668,6 +700,29 @@ export async function startExecutor(config: ExecutorConfig = loadConfig()): Prom
       } catch (err) {
         return { ok: false, code: 'say_failed', reasons: [err instanceof Error ? err.message : String(err)] };
       }
+    },
+    voiceInput: ({ text, sender, echoToChat }) => {
+      const effectiveSender = sender || config.hostPlayer;
+      log('voice input received', { sender: effectiveSender, text });
+      if (echoToChat) {
+        try {
+          rawBotChat(`[${effectiveSender} 🎤] ${text}`);
+        } catch {
+          // ignore chat errors on disconnect
+        }
+      }
+      handlePlayerMessage(effectiveSender, text, 'voice');
+      return {
+        ok: true,
+        sender: effectiveSender,
+        text,
+        lang: langTracker.current(),
+      };
+    },
+    botReplies: (after, limit = 20) => {
+      const replies = botReplyRing.filter((entry) => entry.seq > after).slice(0, limit);
+      const nextCursor = replies.length > 0 ? replies[replies.length - 1]!.seq : Math.max(after, botReplySeq);
+      return { replies, nextCursor };
     },
     metrics,
     telemetry,

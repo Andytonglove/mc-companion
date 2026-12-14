@@ -19,10 +19,19 @@ test = [
   "pytest==8.3.4",
   "jsonschema==4.23.0",
 ]
+voice = [
+  "mlx-whisper>=0.4.2; sys_platform == 'darwin' and platform_machine == 'arm64'",
+  "faster-whisper>=1.1.0; sys_platform != 'darwin' or platform_machine != 'arm64'",
+  "sounddevice>=0.5.1",
+  "pynput>=1.7.7",
+  "numpy>=1.26.0",
+  "edge-tts>=7.0.0",
+]
 
 [project.scripts]
 mc-planner = "mc_planner.daemon:main"
 mc-planner-verify-model = "mc_planner.verify_model:main"
+mc-voice = "mc_planner.voice:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

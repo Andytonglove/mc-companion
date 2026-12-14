@@ -128,6 +128,28 @@ export interface SayOutcome {
   reasons?: string[];
 }
 
+export interface VoiceInputRequest {
+  text: string;
+  sender?: string;
+  echoToChat?: boolean;
+}
+
+export interface VoiceInputOutcome {
+  ok: boolean;
+  sender: string;
+  text: string;
+  lang?: string;
+  code?: string;
+  reasons?: string[];
+}
+
+export interface BotReplyEntry {
+  seq: number;
+  ts: number;
+  text: string;
+  lang: string;
+}
+
 export interface BridgeDeps {
   host: string;
   port: number;
@@ -137,6 +159,10 @@ export interface BridgeDeps {
   observation: () => Observation;
   skills: () => SkillDefinition<any>[];
   say: (text: string, messageId?: string) => Promise<SayOutcome>;
+  /** Optional voice-to-text command injection for `POST /voice`. */
+  voiceInput?: (req: VoiceInputRequest) => Promise<VoiceInputOutcome> | VoiceInputOutcome;
+  /** Optional outgoing bot chat ring for `GET /bot-replies` (used by TTS clients). */
+  botReplies?: (after: number, limit?: number) => { replies: BotReplyEntry[]; nextCursor: number };
   /** Optional when `scheduler.sessionId()` is authoritative. */
   sessionId?: () => string;
   /** Defaults to `scheduler.state().faults`. */
@@ -351,6 +377,8 @@ class HttpPlannerBridge implements PlannerBridge {
             return this.handleEvents(url);
           case 'signals':
             return this.handleSignals(url);
+          case 'bot-replies':
+            return this.handleBotReplies(url);
           case 'craft-check':
             return this.handleCraftCheck(url);
           default:
@@ -369,6 +397,8 @@ class HttpPlannerBridge implements PlannerBridge {
             return this.handleCancel(req);
           case 'say':
             return this.handleSay(req);
+          case 'voice':
+            return this.handleVoice(req);
           case 'candidates':
             return this.handleCandidates(req, url, true);
           default:
@@ -1187,6 +1217,85 @@ class HttpPlannerBridge implements PlannerBridge {
       ok: true,
       duplicate: outcome.duplicate ?? false,
       ...(messageId != null ? { messageId } : {}),
+    });
+  }
+
+  private async handleVoice(req: IncomingMessage): Promise<Reply> {
+    if (!this.deps.voiceInput) {
+      return {
+        status: 503,
+        body: errorBody('voice_unavailable', ['voice input handler is not configured']),
+      };
+    }
+    const raw = await readJsonBody(req, MAX_BODY_BYTES);
+    if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { status: 400, body: errorBody('invalid', ['body must be a JSON object']) };
+    }
+    const record = raw as Record<string, unknown>;
+    if (typeof record.text !== 'string' || record.text.trim().length === 0) {
+      return { status: 400, body: errorBody('invalid', ['text must be a non-empty string']) };
+    }
+    const text = record.text.trim();
+    if (text.length > 512) {
+      return { status: 400, body: errorBody('invalid', ['text must be <= 512 characters']) };
+    }
+    if (record.sender != null && (typeof record.sender !== 'string' || record.sender.trim().length === 0)) {
+      return { status: 400, body: errorBody('invalid', ['sender must be a non-empty string']) };
+    }
+    if (record.echoToChat != null && typeof record.echoToChat !== 'boolean') {
+      return { status: 400, body: errorBody('invalid', ['echoToChat must be a boolean']) };
+    }
+    const outcome = await this.deps.voiceInput({
+      text,
+      sender: typeof record.sender === 'string' ? record.sender.trim() : undefined,
+      echoToChat: typeof record.echoToChat === 'boolean' ? record.echoToChat : undefined,
+    });
+    if (!outcome.ok) {
+      return {
+        status: 400,
+        body: errorBody(outcome.code ?? 'voice_rejected', outcome.reasons ?? ['voice input rejected']),
+      };
+    }
+    return ok(200, {
+      ok: true,
+      accepted: true,
+      sender: outcome.sender,
+      text: outcome.text,
+      ...(outcome.lang ? { lang: outcome.lang } : {}),
+    });
+  }
+
+  private handleBotReplies(url: URL): Reply {
+    const afterRaw = url.searchParams.get('after');
+    let after = 0;
+    if (afterRaw != null) {
+      const parsed = parseNonNegativeInt(afterRaw);
+      if (parsed == null) {
+        return {
+          status: 400,
+          body: errorBody('invalid', ['after must be a safe non-negative integer']),
+        };
+      }
+      after = parsed;
+    }
+    let limit = 20;
+    const limitRaw = url.searchParams.get('limit');
+    if (limitRaw != null) {
+      const parsed = parseNonNegativeInt(limitRaw);
+      if (parsed == null || parsed < 1 || parsed > 100) {
+        return {
+          status: 400,
+          body: errorBody('invalid', ['limit must be an integer 1..100']),
+        };
+      }
+      limit = parsed;
+    }
+    const page = this.deps.botReplies
+      ? this.deps.botReplies(after, limit)
+      : { replies: [] as BotReplyEntry[], nextCursor: after };
+    return ok(200, {
+      replies: page.replies,
+      nextCursor: page.nextCursor,
     });
   }
 

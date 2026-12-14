@@ -1266,3 +1266,64 @@ test('GET /craft-check reports missing ingredients and recipes against live stoc
     },
   );
 });
+
+test('POST /voice validates payload and forwards to voiceInput handler', async () => {
+  await withBridge(async (_h, c) => {
+    const unconfigured = await c.post('/voice', { text: '过来' });
+    assert.equal(unconfigured.status, 503);
+  });
+
+  const received: Array<{ text: string; sender?: string; echoToChat?: boolean }> = [];
+  await withBridge(
+    async (_h, c) => {
+      const empty = await c.post('/voice', { text: '   ' });
+      assert.equal(empty.status, 400);
+
+      const okRes = await c.post('/voice', { text: '帮我挖点铁矿', echoToChat: true });
+      assert.equal(okRes.status, 200);
+      assert.equal(okRes.body.ok, true);
+      assert.equal(okRes.body.accepted, true);
+      assert.equal(okRes.body.sender, 'Owner');
+      assert.equal(okRes.body.text, '帮我挖点铁矿');
+      assert.deepEqual(received, [{ text: '帮我挖点铁矿', sender: undefined, echoToChat: true }]);
+    },
+    {
+      voiceInput: (req) => {
+        received.push(req);
+        return { ok: true, sender: req.sender ?? 'Owner', text: req.text, lang: 'zh' };
+      },
+    },
+  );
+});
+
+test('GET /bot-replies streams outgoing bot replies by cursor', async () => {
+  const ring = [
+    { seq: 1, ts: 1000, text: '收到', lang: 'zh' },
+    { seq: 2, ts: 2000, text: '挖好铁矿了', lang: 'zh' },
+  ];
+  await withBridge(
+    async (_h, c) => {
+      const bad = await c.get('/bot-replies?after=-1');
+      assert.equal(bad.status, 400);
+
+      const first = await c.get('/bot-replies?after=0&limit=1');
+      assert.equal(first.status, 200);
+      assert.equal(first.body.replies.length, 1);
+      assert.equal(first.body.replies[0].text, '收到');
+      assert.equal(first.body.nextCursor, 1);
+
+      const second = await c.get('/bot-replies?after=1&limit=10');
+      assert.equal(second.status, 200);
+      assert.equal(second.body.replies.length, 1);
+      assert.equal(second.body.replies[0].text, '挖好铁矿了');
+      assert.equal(second.body.nextCursor, 2);
+    },
+    {
+      botReplies: (after, limit = 20) => {
+        const replies = ring.filter((r) => r.seq > after).slice(0, limit);
+        const nextCursor = replies.length > 0 ? replies[replies.length - 1]!.seq : Math.max(after, 2);
+        return { replies, nextCursor };
+      },
+    },
+  );
+});
