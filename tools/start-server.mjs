@@ -20,6 +20,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DEFAULT_MC_VERSION, requiredJavaMajorForVersion } from './mc-versions.mjs';
+import { readEnvPath } from './platform.mjs';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const REQUIRED_JAVA_MAJOR = 21;
@@ -133,21 +134,41 @@ export function candidateJavaPaths({
       env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, 'Programs') : undefined,
     ].filter(Boolean);
     const vendors = [
+      ...(minMajor >= 25
+        ? [
+            ['Java', 'jdk-25'],
+            ['Eclipse Adoptium', 'jdk-25'],
+            ['Microsoft', 'jdk-25'],
+            ['Zulu', 'zulu-25'],
+            ['BellSoft', 'LibericaJDK-25'],
+            ['Amazon Corretto', 'jdk25'],
+          ]
+        : []),
       ['Java', 'jdk-21'],
       ['Java', 'jdk-22'],
       ['Java', 'jdk-23'],
+      ['Java', 'jdk-24'],
+      ['Java', 'jdk-25'],
       ['Eclipse Adoptium', 'jdk-21'],
       ['Eclipse Adoptium', 'jdk-22'],
       ['Eclipse Adoptium', 'jdk-23'],
+      ['Eclipse Adoptium', 'jdk-24'],
+      ['Eclipse Adoptium', 'jdk-25'],
       ['Microsoft', 'jdk-21'],
       ['Microsoft', 'jdk-22'],
       ['Microsoft', 'jdk-23'],
+      ['Microsoft', 'jdk-24'],
+      ['Microsoft', 'jdk-25'],
       ['Zulu', 'zulu-21'],
       ['Zulu', 'zulu-22'],
+      ['Zulu', 'zulu-24'],
+      ['Zulu', 'zulu-25'],
       ['BellSoft', 'LibericaJDK-21'],
       ['BellSoft', 'LibericaJDK-22'],
+      ['BellSoft', 'LibericaJDK-25'],
       ['Amazon Corretto', 'jdk21'],
       ['Amazon Corretto', 'jdk22'],
+      ['Amazon Corretto', 'jdk25'],
     ];
     for (const base of bases) {
       for (const [vendorDir, prefix] of vendors) {
@@ -171,9 +192,10 @@ export function candidateJavaPaths({
     push('/usr/bin/java', 'system');
   }
 
-  // PATH is always the final fallback.
+  // PATH is always the final fallback (Windows often uses mixed-case `Path`).
   const executable = platform === 'win32' ? 'java.exe' : 'java';
-  for (const dir of String(env.PATH ?? '').split(path.delimiter)) {
+  const pathDelimiter = platform === 'win32' ? ';' : ':';
+  for (const dir of readEnvPath(env).split(pathDelimiter)) {
     if (!dir) continue;
     const candidate = path.join(dir, executable);
     if (fs.existsSync(candidate)) push(candidate, 'PATH');

@@ -13,6 +13,7 @@
 import { spawn } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { terminateChild } from './platform.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const ENTRY = join(ROOT, 'executor', 'dist', 'src', 'index.js');
@@ -172,9 +173,7 @@ async function pollHostPresence() {
           console.error(
             `[executor-supervisor] host ${HOST_PLAYER} offline > ${Math.round(OFFLINE_GRACE_MS / 1000)}s -> disconnecting Companion`,
           );
-          try {
-            child.kill('SIGTERM');
-          } catch {}
+          terminateChild(child, 'SIGTERM');
         }
       } else if (!child && !standbyLogged) {
         standbyLogged = true;
@@ -192,7 +191,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     stopped = true;
     clearRestartTimer();
-    if (child) child.kill(signal);
+    if (child) terminateChild(child, signal);
     else process.exit(0);
   });
 }

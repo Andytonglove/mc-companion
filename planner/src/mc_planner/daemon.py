@@ -487,6 +487,14 @@ def main(
     transport: Any = None,
     env: Mapping[str, str] | None = None,
 ) -> int:
+    # Ensure UTF-8 console output on Windows (avoids GBK/CP936 UnicodeEncodeError).
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     parser = build_parser()
     options = parser.parse_args(argv)
     try:

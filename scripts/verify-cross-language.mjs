@@ -14,11 +14,12 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { terminateChild, venvPythonPath } from '../tools/platform.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const READY = join(tmpdir(), `mc-http-ready-${process.pid}.json`);
 const FIXTURE = join(ROOT, 'executor', 'dist', 'test', 'fixtures', 'coordinatorServer.js');
-const PYTHON = join(ROOT, 'planner', '.venv', 'bin', 'python');
+const PYTHON = venvPythonPath(join(ROOT, 'planner', '.venv'));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -55,7 +56,7 @@ async function main() {
     await sleep(100);
   }
   if (!existsSync(READY)) {
-    fixture.kill('SIGTERM');
+    terminateChild(fixture, 'SIGTERM');
     quote(['cross-language: fixture did not become ready', fixtureLog.trim().split('\n').slice(-8).join('\n')]);
     return 1;
   }
@@ -66,7 +67,7 @@ async function main() {
     baseUrl = '';
   }
   if (!baseUrl) {
-    fixture.kill('SIGTERM');
+    terminateChild(fixture, 'SIGTERM');
     quote(['cross-language: ready file has no baseUrl']);
     return 1;
   }
@@ -88,9 +89,9 @@ async function main() {
     });
   });
 
-  fixture.kill('SIGTERM');
+  terminateChild(fixture, 'SIGTERM');
   await sleep(200);
-  if (fixture.exitCode == null) fixture.kill('SIGKILL');
+  if (fixture.exitCode == null) terminateChild(fixture, 'SIGKILL');
   rmSync(READY, { force: true });
   return exitCode;
 }

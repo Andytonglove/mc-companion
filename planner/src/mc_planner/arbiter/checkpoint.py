@@ -246,7 +246,11 @@ class CheckpointStore:
                 handle.flush()
                 os.fsync(handle.fileno())
             try:
-                os.chmod(temp_path, 0o600)
+                try:
+                    if os.name != "nt":
+                        os.chmod(temp_path, 0o600)
+                except OSError:
+                    pass
             except OSError:  # pragma: no cover - best effort on exotic FS
                 pass
             os.replace(temp_path, self.path)

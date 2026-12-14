@@ -102,15 +102,71 @@ MC_INTENT_JUDGE_MODEL=Qwen/Qwen2.5-0.5B-Instruct MC_INTENT_JUDGE_THRESHOLD=0.45 
 MC_INTENT_JUDGE_TIMEOUT_MS=1500 MC_INTENT_JUDGE_ALL=false \
 node tools/start-executor.mjs
 
-# Terminal 5: Start Python Planner daemon
-cd planner && JEV_BASE_URL=http://127.0.0.1:8792 JEV_MODEL=Qwen/Qwen2.5-0.5B-Instruct \
+# Terminal 5: Start Python Planner daemon (cross-platform launcher)
+JEV_BASE_URL=http://127.0.0.1:8792 JEV_MODEL=Qwen/Qwen2.5-0.5B-Instruct \
 JEV_ENDPOINT=v1/systemone MC_JUDGE_MODE=shadow MC_SYSTEM1_MODE=active \
 MC_AUTONOMY=lively MC_PROACTIVE=1 MC_LANG=auto \
-.venv/bin/python -u -B -m mc_planner.daemon --base-url http://127.0.0.1:8766 \
-  --env-file .env --checkpoint runs/coordinator.json
+node tools/start-planner.mjs --checkpoint planner/runs/coordinator.json
+
+# Terminal 6 (optional): Push-to-Talk voice input + zero-latency local TTS
+HOST_PLAYER=YourUsername node tools/start-voice.mjs
 ```
 
 > `FOLLOW_HOST_PRESENCE=true` (enabled by default whenever `HOST_PLAYER` is set) keeps Companion on standby while you are offline and logs it in automatically when you join.
+
+### 3.5 Windows (PowerShell) Setup & Launch Guide
+
+All launchers (`tools/start-*.mjs`) and Python daemons support Windows 10/11 natively:
+- **Java discovery**: scans `JAVA_HOME`, `Program Files` vendors (Adoptium / Oracle / Microsoft / Zulu / Corretto JDK 21 & 25), and `Path`.
+- **Virtualenvs & UTF-8**: launchers automatically resolve `.venv\Scripts\python.exe` and enable `PYTHONUTF8=1`.
+- **Voice PTT + TTS**: installing `planner[voice]` on Windows automatically selects `faster-whisper` (CUDA `float16` on NVIDIA GPUs, `int8` on CPU) and built-in zero-latency Windows `SAPI5` speech synthesis (`--hotkey alt_r` or `--hotkey f8`).
+
+```powershell
+# 1) Install prerequisites (via winget)
+winget install EclipseAdoptium.Temurin.21.JDK OpenJS.NodeJS.LTS astral-sh.uv
+
+# 2) Install project dependencies (from repo root in PowerShell)
+cd executor; npm ci --cache ./.npm-cache; npm run typecheck; npm run build; cd ..
+
+uv venv planner\.venv --python 3.11
+uv pip install --python planner\.venv\Scripts\python.exe -e "planner[test]"
+# Optional Push-to-Talk voice stack (auto-selects faster-whisper on Windows):
+uv pip install --python planner\.venv\Scripts\python.exe -e "planner[voice]"
+if (!(Test-Path planner\.env)) { Copy-Item planner\.env.example planner\.env }
+
+uv venv rl\.venv --python 3.11
+uv pip install --python rl\.venv\Scripts\python.exe -r rl\requirements-resolved-cpu.txt
+uv pip install --python rl\.venv\Scripts\python.exe --no-build-isolation --no-deps -e rl
+
+# Optional local JEV router (--device auto selects CUDA or CPU)
+uv venv judge\.venv --python 3.11
+uv pip install --python judge\.venv\Scripts\python.exe -e "judge[so1]" pytest
+
+# 3) Setup server and launch each service in its own PowerShell tab
+node tools/setup-server.mjs --accept-eula
+
+# Tab 1: Dedicated Minecraft server
+node tools/start-server.mjs
+
+# Tab 2: Solo-Kite-v3 real-time combat policy server
+node tools/start-nvn-policy.mjs
+
+# Tab 3 (optional): Local JEV router
+node tools/start-judge.mjs --backend so1 --model Qwen/Qwen2.5-0.5B-Instruct --device auto --port 8792
+
+# Tab 4: Node Executor
+$env:HOST_PLAYER="YourUsername"; $env:MC_LANG="auto"; $env:MC_NVN_POLICY_PORT="8940"
+$env:MC_INTENT_JUDGE_URL="http://127.0.0.1:8792"; $env:MC_INTENT_JUDGE_MODEL="Qwen/Qwen2.5-0.5B-Instruct"
+node tools/start-executor.mjs
+
+# Tab 5: Python Proactive Planner
+$env:JEV_BASE_URL="http://127.0.0.1:8792"; $env:JEV_MODEL="Qwen/Qwen2.5-0.5B-Instruct"
+$env:JEV_ENDPOINT="v1/systemone"; $env:MC_SYSTEM1_MODE="active"; $env:MC_LANG="auto"
+node tools/start-planner.mjs
+
+# Tab 6 (optional): Push-to-Talk voice daemon
+$env:HOST_PLAYER="YourUsername"; node tools/start-voice.mjs
+```
 
 ### 4. Combat-Only Minimal Stack (3 Services)
 

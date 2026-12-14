@@ -335,7 +335,9 @@ export async function createLayout({
   let propertiesCreated = false;
   if (fs.existsSync(propertiesPath)) {
     password = readRconPasswordFromProperties(propertiesPath);
-    fs.chmodSync(propertiesPath, 0o600);
+    if (process.platform !== 'win32') {
+      try { fs.chmodSync(propertiesPath, 0o600); } catch {}
+    }
   } else {
     password = crypto.randomBytes(24).toString('base64url');
     fs.writeFileSync(propertiesPath, rlPropertiesText(password), { mode: 0o600 });

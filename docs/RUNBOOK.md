@@ -15,10 +15,10 @@
 
 | 组件 | 要求 | 用途 |
 |---|---|---|
-| **Java** | **21**（必须 major = 21） | Minecraft Java 1.21.6 官方服务端 |
-| **Node.js** | ≥ 20（推荐 22+） | `executor/` 与 `tools/` |
+| **Java** | **21**（`1.21.x`）或 **25**（`26.1`） | Minecraft Java 官方服务端 |
+| **Node.js** | ≥ 22 | `executor/` 与 `tools/` |
 | **Python** | 3.11 | `planner/`、`judge/`、`rl/` 各自独立 `.venv` |
-| **Minecraft 客户端** | Java Edition **1.21.6** | 玩家连接本机服务端（非 Bedrock） |
+| **Minecraft 客户端** | Java Edition **`1.21.6` – `26.1`** | 玩家连接本机服务端（非 Bedrock） |
 
 首次运行前依次初始化依赖（已完成可跳过）：
 
@@ -98,12 +98,70 @@ MC_INTENT_JUDGE_MODEL=Qwen/Qwen2.5-0.5B-Instruct MC_INTENT_JUDGE_THRESHOLD=0.45 
 MC_INTENT_JUDGE_TIMEOUT_MS=1500 MC_INTENT_JUDGE_ALL=false \
 node tools/start-executor.mjs
 
-# 终端 5：启动 Python Planner 守护进程（开启 System 1 本地 JEV 态势闸门 + System 2 主动协作大脑 + world.db 世界记忆）
-# 可选环境变量：MC_SYSTEM1_MODE=active|shadow|off（默认 off，建议 active），MC_AUTONOMY=lively|balanced|obedient（默认 lively），MC_PROACTIVE=1|0
-cd planner && JEV_BASE_URL=http://127.0.0.1:8792 JEV_MODEL=Qwen/Qwen2.5-0.5B-Instruct \
-JEV_ENDPOINT=v1/systemone MC_JUDGE_MODE=shadow MC_SYSTEM1_MODE=active MC_AUTONOMY=lively MC_PROACTIVE=1 \
-.venv/bin/python -u -B -m mc_planner.daemon --base-url http://127.0.0.1:8766 \
-  --env-file .env --checkpoint runs/coordinator.json
+# 终端 5：启动 Python Planner 守护进程（跨平台启动器，自动加载 planner/.venv 与 UTF-8）
+# 可选环境变量：MC_SYSTEM1_MODE=active|shadow|off（建议 active），MC_AUTONOMY=lively|balanced|obedient，MC_PROACTIVE=1|0
+JEV_BASE_URL=http://127.0.0.1:8792 JEV_MODEL=Qwen/Qwen2.5-0.5B-Instruct \
+JEV_ENDPOINT=v1/systemone MC_JUDGE_MODE=shadow MC_SYSTEM1_MODE=active \
+MC_AUTONOMY=lively MC_PROACTIVE=1 MC_LANG=auto \
+node tools/start-planner.mjs --checkpoint planner/runs/coordinator.json
+
+# 终端 6（可选）：启动按键说话（PTT）语音输入 + 本地低延迟 TTS 播报
+# 首次使用需先安装语音可选依赖：uv pip install --python planner/.venv/bin/python -e "planner[voice]"
+HOST_PLAYER=你的游戏ID node tools/start-voice.mjs
+```
+
+### 2.5 Windows（PowerShell）安装与启动指南
+
+所有启动脚本（`tools/start-*.mjs`）与 Python 模块均已原生适配 Windows 10/11：
+- **Java 自动发现**：自动扫描 `JAVA_HOME`、`Program Files`（Adoptium / Oracle / Microsoft / Zulu / Corretto JDK 21 & 25）与 `Path`；
+- **Python 虚拟环境**：启动器自动解析 `.venv\Scripts\python.exe` 并强制启用 `PYTHONUTF8=1`；
+- **本地语音（PTT + TTS）**：Windows 上安装 `planner[voice]` 会自动选用 `faster-whisper`（有 NVIDIA 显卡自动走 CUDA `float16`，无独显自动走 CPU `int8`）与零延迟原生 Windows `SAPI5` 语音播报（按住右 `Alt` 说话，松开发送并自动在 MC 聊天框显示 `<玩家 🎤> 文本`）。
+
+```powershell
+# 1) 安装基础工具（如尚未安装，可用 winget）
+winget install EclipseAdoptium.Temurin.21.JDK OpenJS.NodeJS.LTS astral-sh.uv
+
+# 2) 初始化各模块依赖（在仓库根目录 PowerShell 中运行）
+cd executor; npm ci --cache ./.npm-cache; npm run typecheck; npm run build; cd ..
+
+uv venv planner\.venv --python 3.11
+uv pip install --python planner\.venv\Scripts\python.exe -e "planner[test]"
+# 如需语音输入（自动装 faster-whisper + sounddevice + pynput）：
+uv pip install --python planner\.venv\Scripts\python.exe -e "planner[voice]"
+if (!(Test-Path planner\.env)) { Copy-Item planner\.env.example planner\.env }
+
+uv venv rl\.venv --python 3.11
+uv pip install --python rl\.venv\Scripts\python.exe -r rl\requirements-resolved-cpu.txt
+uv pip install --python rl\.venv\Scripts\python.exe --no-build-isolation --no-deps -e rl
+
+# 可选：本地 JEV 意图路由（--device auto 自动选 CUDA 或 CPU）
+uv venv judge\.venv --python 3.11
+uv pip install --python judge\.venv\Scripts\python.exe -e "judge[so1]" pytest
+
+# 3) 初始化服务端并按顺序在独立 PowerShell 窗口启动
+node tools/setup-server.mjs --accept-eula
+
+# 窗口 1：Minecraft 服务端
+node tools/start-server.mjs
+
+# 窗口 2：Solo-Kite-v3 战斗策略服务
+node tools/start-nvn-policy.mjs
+
+# 窗口 3（可选）：本地 JEV 路由（自动检测 CUDA/CPU；无模型可用 --backend rule）
+node tools/start-judge.mjs --backend so1 --model Qwen/Qwen2.5-0.5B-Instruct --device auto --port 8792
+
+# 窗口 4：Node Executor（将 YourUsername 改为你的游戏 ID）
+$env:HOST_PLAYER="YourUsername"; $env:MC_LANG="auto"; $env:MC_NVN_POLICY_PORT="8940"
+$env:MC_INTENT_JUDGE_URL="http://127.0.0.1:8792"; $env:MC_INTENT_JUDGE_MODEL="Qwen/Qwen2.5-0.5B-Instruct"
+node tools/start-executor.mjs
+
+# 窗口 5：Python Proactive Planner
+$env:JEV_BASE_URL="http://127.0.0.1:8792"; $env:JEV_MODEL="Qwen/Qwen2.5-0.5B-Instruct"
+$env:JEV_ENDPOINT="v1/systemone"; $env:MC_SYSTEM1_MODE="active"; $env:MC_LANG="auto"
+node tools/start-planner.mjs
+
+# 窗口 6（可选）：按键说话（默认按住右 Alt，若与游戏冲突可改 --hotkey f8）
+$env:HOST_PLAYER="YourUsername"; node tools/start-voice.mjs
 ```
 
 > 离线一键验证新版双人协作全链路（场景 B 开荒过夜 + 场景 A 下矿探洞 + 世界记忆 + Trace 回放）：

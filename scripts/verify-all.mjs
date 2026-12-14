@@ -13,13 +13,17 @@
  *   node scripts/verify-all.mjs --only executor # one suite
  *   node scripts/verify-all.mjs --skip-slow     # skip rl (torch import) and build
  */
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { npmCommand, venvPythonPath } from '../tools/platform.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const NPM = npmCommand();
+const PLANNER_PY = venvPythonPath(join(ROOT, 'planner', '.venv'));
+const JUDGE_PY = venvPythonPath(join(ROOT, 'judge', '.venv'));
+const RL_PY = venvPythonPath(join(ROOT, 'rl', '.venv'));
 
 const args = process.argv.slice(2);
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
@@ -30,42 +34,42 @@ const SUITES = [
   {
     name: 'executor:typecheck',
     cwd: join(ROOT, 'executor'),
-    cmd: 'npm',
+    cmd: NPM,
     args: ['run', 'typecheck'],
   },
   {
     name: 'executor:build',
     cwd: join(ROOT, 'executor'),
-    cmd: 'npm',
+    cmd: NPM,
     args: ['run', 'build'],
     slow: true,
   },
   {
     name: 'executor:tests',
     cwd: join(ROOT, 'executor'),
-    cmd: 'npm',
+    cmd: NPM,
     args: ['run', 'build:test'],
   },
   {
     name: 'executor:node-test',
     cwd: join(ROOT, 'executor'),
-    cmd: 'node',
+    cmd: process.execPath,
     args: ['--test', 'dist/test/*/*.test.js'],
     slow: true,
   },
   {
     name: 'planner:pytest',
     cwd: join(ROOT, 'planner'),
-    cmd: '.venv/bin/python',
+    cmd: PLANNER_PY,
     args: ['-B', '-m', 'pytest', 'tests', '-q', '-p', 'no:cacheprovider'],
     slow: true,
   },
-  ...(existsSync(join(ROOT, 'judge', '.venv', 'bin', 'python'))
+  ...(existsSync(JUDGE_PY)
     ? [
         {
           name: 'judge:pytest',
           cwd: join(ROOT, 'judge'),
-          cmd: '.venv/bin/python',
+          cmd: JUDGE_PY,
           args: ['-B', '-m', 'pytest', 'tests', '-q', '-p', 'no:cacheprovider'],
           slow: true,
         },
@@ -74,14 +78,14 @@ const SUITES = [
   {
     name: 'cross-language:http-chain',
     cwd: ROOT,
-    cmd: 'node',
+    cmd: process.execPath,
     args: ['scripts/verify-cross-language.mjs'],
     slow: true,
   },
   {
     name: 'rl:unittest',
     cwd: join(ROOT, 'rl'),
-    cmd: '.venv/bin/python',
+    cmd: RL_PY,
     args: ['-B', '-m', 'unittest', 'discover', '-s', 'tests', '-v'],
     env: { MPLCONFIGDIR: join(ROOT, 'rl', 'runs', 'mpl-cache'), PYTHONUNBUFFERED: '1' },
     slow: true,
@@ -89,7 +93,7 @@ const SUITES = [
   {
     name: 'rl:nvn-p0-pytest',
     cwd: join(ROOT, 'rl'),
-    cmd: '.venv/bin/python',
+    cmd: RL_PY,
     args: ['-B', '-m', 'pytest', 'tests/test_nvn_p0_fixes.py', '-q', '-p', 'no:cacheprovider'],
     env: { MPLCONFIGDIR: join(ROOT, 'rl', 'runs', 'mpl-cache'), PYTHONUNBUFFERED: '1' },
     slow: true,
@@ -97,25 +101,37 @@ const SUITES = [
   {
     name: 'tools:nvn-rules.test',
     cwd: ROOT,
-    cmd: 'node',
+    cmd: process.execPath,
     args: ['--test', 'tools/nvn-rules.test.mjs'],
   },
   {
     name: 'tools:rcon.test',
     cwd: ROOT,
-    cmd: 'node',
+    cmd: process.execPath,
     args: ['--test', 'tools/rcon.test.mjs'],
+  },
+  {
+    name: 'tools:platform.test',
+    cwd: ROOT,
+    cmd: process.execPath,
+    args: ['--test', 'tools/platform.test.mjs'],
+  },
+  {
+    name: 'tools:mc-versions.test',
+    cwd: ROOT,
+    cmd: process.execPath,
+    args: ['--test', 'tools/mc-versions.test.mjs'],
   },
   {
     name: 'tools:setup-rl-server.test',
     cwd: ROOT,
-    cmd: 'node',
+    cmd: process.execPath,
     args: ['tools/setup-rl-server.test.mjs'],
   },
   {
     name: 'tools:start-planner-dsh.test',
     cwd: ROOT,
-    cmd: 'node',
+    cmd: process.execPath,
     args: ['tools/start-planner-dsh.test.mjs'],
   },
 ];
@@ -140,8 +156,9 @@ function run(suite) {
     const started = Date.now();
     const child = spawn(suite.cmd, suite.args, {
       cwd: suite.cwd,
-      env: { ...process.env, ...(suite.env ?? {}) },
+      env: { ...process.env, PYTHONUTF8: '1', ...(suite.env ?? {}) },
       stdio: ['ignore', 'pipe', 'pipe'],
+      shell: process.platform === 'win32' && suite.cmd.toLowerCase().endsWith('.cmd'),
     });
     let out = '';
     let err = '';

@@ -61,6 +61,23 @@ class RuleBackend:
         return {"prompt_tokens": max(1, chars // 4), "completion_tokens": 0}
 
 
+def _resolve_torch_device(requested: str | None) -> str | None:
+    if not requested:
+        return None
+    if requested.strip().lower() != "auto":
+        return requested
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return "cuda"
+        if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+            return "mps"
+    except Exception:
+        pass
+    return "cpu"
+
+
 class So1Backend:
     """open-alternative-jev: typed decisions read from next-token logits.
 
@@ -72,7 +89,7 @@ class So1Backend:
 
     def __init__(self, model: str, *, device: str | None = None, mode: str = "separate") -> None:
         self.model = model
-        self.device = device
+        self.device = _resolve_torch_device(device)
         self.mode = mode
         self._decider: Any = None
         self._choice_cls: Any = None

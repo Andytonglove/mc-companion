@@ -537,7 +537,9 @@ export async function setupServer({
     fs.writeFileSync(propertiesPath, renderServerProperties(templateText, configBefore.password), { mode: 0o600 });
     log(`setup-server: re-rendered server.properties from the template; existing RCON password preserved in ${propertiesPath} (value not printed)`);
   } else {
-    fs.chmodSync(propertiesPath, 0o600);
+    if (process.platform !== 'win32') {
+      try { fs.chmodSync(propertiesPath, 0o600); } catch {}
+    }
     log(`setup-server: existing server.properties kept (no drift); RCON password preserved in ${propertiesPath} (value not printed)`);
   }
 
