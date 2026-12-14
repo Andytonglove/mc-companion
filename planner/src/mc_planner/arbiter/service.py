@@ -120,6 +120,19 @@ _CRAFT_INTENT_RE = re.compile(
 )
 
 
+MAX_AUTO_REPLANS = 3
+_RECOVERABLE_REPLAN_REASONS = (
+    "missing_materials",
+    "no_items",
+    "chest does not contain",
+    "no nearby crafting_table",
+    "no crafting_table",
+    "no furnace",
+    "no fuel",
+    "no_input",
+)
+
+
 def _mentioned_craft_target(text: str, goal: Any = None) -> tuple[str, int] | None:
     """Find a craftable item referenced in a crafting/recipe request.
 
@@ -1098,10 +1111,12 @@ class Coordinator:
                 return
             request_text = record.get("text") or command.text
             self.lang.observe(request_text)
+            # Record every host control request in dialogue history so both
+            # subsequent planning and read-only replies retain multi-turn context.
+            self.coop.add_turn("host", request_text, now=self._wall_clock())
             if self.config.proactive_enabled:
                 shortcut_reply = await self._try_handle_coop_shortcut(request_text)
                 if shortcut_reply is not None:
-                    self.coop.add_turn("host", request_text, now=self._wall_clock())
                     self.coop.add_turn("bot", shortcut_reply, now=self._wall_clock())
                     record["phase"] = PHASE_DONE
                     put_record(self.state, record)
@@ -1126,7 +1141,7 @@ class Coordinator:
                     observation=observation,
                     query_text=request_text,
                     now=self._wall_clock(),
-                    max_chars=320,
+                    max_chars=480,
                 )
                 if world_ctx:
                     summary = f"{summary}\n世界记忆：{world_ctx}"
@@ -1149,7 +1164,31 @@ class Coordinator:
             if craft_target is not None:
                 craft_check = await self._fetch_craft_check(craft_target[0], craft_target[1])
                 if craft_check is not None:
-                    summary = f"{summary}\n合成核查：{_format_craft_check_context(craft_check)}"
+                    craft_ctx_line = _format_craft_check_context(craft_check)
+                    if self.world_memory is not None and craft_check.get("canCraftNow") is False:
+                        shortages = craft_check.get("shortages")
+                        if isinstance(shortages, list):
+                            chest_notes = [
+                                note
+                                for entry in shortages
+                                if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
+                                for note in [
+                                    self.world_memory.format_chest_item_zh(
+                                        entry["name"], now=self._wall_clock()
+                                    )
+                                ]
+                                if note
+                            ]
+                            if chest_notes:
+                                craft_ctx_line += " 另外：" + "；".join(chest_notes) + "。"
+                            self.world_memory.upsert_goal(
+                                _stable_short_key("craft", craft_target[0]),
+                                "short_term",
+                                f"准备材料并制作 {zh_item(craft_target[0])} x{craft_target[1]}",
+                                priority=70,
+                                now=self._wall_clock(),
+                            )
+                    summary = f"{summary}\n合成核查：{craft_ctx_line}"
             quick_outcome = await self._quick_action(
                 record=record,
                 identity=identity,
@@ -1165,17 +1204,21 @@ class Coordinator:
                 record["modelCalls"] = admissions.used
                 await self._apply_outcome(record, quick_outcome, craft_check=craft_check)
                 return
+            plan_kwargs: dict[str, Any] = {
+                "identity": identity,
+                "request_text": request_text,
+                "summary": summary,
+                "skills": skills,
+                "deadline": deadline_mono,
+                "expires_at_ms": int(round(deadline_s * 1000)),
+                "admissions": admissions,
+                "cancel": token,
+                "judge_candidates": candidates,
+            }
+            if isinstance(self.runner, PlanningRunner):
+                plan_kwargs["dialogue_history"] = list(self.coop.dialogue_history)
             outcome: PlanningOutcome = await asyncio.to_thread(
-                self.runner.plan,
-                identity=identity,
-                request_text=request_text,
-                summary=summary,
-                skills=skills,
-                deadline=deadline_mono,
-                expires_at_ms=int(round(deadline_s * 1000)),
-                admissions=admissions,
-                cancel=token,
-                judge_candidates=candidates,
+                lambda: self.runner.plan(**plan_kwargs)
             )
             record["attempts"] = admissions.used
             record["modelCalls"] = admissions.used
@@ -1248,6 +1291,27 @@ class Coordinator:
         if outcome.kind == "plan" and outcome.payload is not None:
             record["payload"] = outcome.payload
             record["phase"] = PHASE_READY
+            task_goal = outcome.goal_title or record.get("taskGoal") or str(record.get("text") or "").strip()[:48]
+            record["taskGoal"] = task_goal
+            record["hasMore"] = bool(outcome.has_more)
+            record["nextHint"] = outcome.next_hint
+            if outcome.has_more and task_goal:
+                if self.world_memory is not None:
+                    goal_id = record.get("taskGoalId") or _stable_short_key("task", task_goal)
+                    record["taskGoalId"] = goal_id
+                    progress_note = f"{task_goal}（下一步：{outcome.next_hint}）" if outcome.next_hint else task_goal
+                    self.world_memory.upsert_goal(
+                        goal_id,
+                        "short_term",
+                        progress_note[:80],
+                        priority=75,
+                        now=self._wall_clock(),
+                    )
+                self.coop.update_roles(
+                    shared_goal=task_goal,
+                    bot_role=outcome.next_hint or task_goal,
+                    now=self._wall_clock(),
+                )
             put_record(self.state, record)
             self._save()  # exact payload persisted BEFORE POST /plans
             await self._submit(record)
@@ -1329,7 +1393,7 @@ class Coordinator:
                                 observation=obs,
                                 query_text=host_text,
                                 now=self._wall_clock(),
-                                max_chars=280,
+                                max_chars=480,
                             )
                             if self.world_memory is not None
                             else ""
@@ -1341,6 +1405,7 @@ class Coordinator:
                             deadline=self._clock() + min(4.0, float(self.config.model_timeout_s)),
                             coop_context=coop_ctx,
                             world_context=world_ctx,
+                            dialogue_history=self.coop.dialogue_history,
                         )
                     except Exception:
                         reply_text = None
@@ -1551,6 +1616,22 @@ class Coordinator:
                 "feedback suppressed"
             )
             return
+        # Generic iterative task continuation: if the planner marked this multi-stage
+        # task with done=false (hasMore=True), refresh state and plan the next 1..4 steps.
+        if record.get("hasMore"):
+            try:
+                continued = await self._maybe_replan_task(record, status, observation)
+            except Exception as exc:
+                self.note(f"command {record['commandId']}: continuation replan failed: {exc}")
+                record["hasMore"] = False
+                continued = False
+            if continued:
+                return
+            # Task finished (or no further steps needed): mark tracked short-term goal done.
+            if self.world_memory is not None and isinstance(record.get("taskGoalId"), str):
+                self.world_memory.update_goal_status(
+                    record["taskGoalId"], "completed", now=self._wall_clock()
+                )
         steps_list = list(getattr(status, "steps", ()) or ())
         all_steps_ok = bool(steps_list) and all(
             getattr(getattr(s, "result", None), "status", None) == "success" for s in steps_list
@@ -1667,6 +1748,232 @@ class Coordinator:
         await self._submit(record)
         return True
 
+    def _extract_recoverable_failure_reason(self, status: Any) -> str | None:
+        """Return a concise failure string when a failed step is recoverable via replanning."""
+        for step in getattr(status, "steps", ()) or ():
+            res = getattr(step, "result", None)
+            if getattr(res, "status", None) != "failed":
+                continue
+            reason = str(getattr(res, "reason", "") or "").strip()
+            low = reason.lower()
+            if any(tok in low for tok in _RECOVERABLE_REPLAN_REASONS):
+                sid = str(getattr(step, "skill_id", "") or "step")
+                params = getattr(step, "params", None)
+                item_hint = ""
+                if isinstance(params, Mapping):
+                    for key in ("item", "block", "input"):
+                        if isinstance(params.get(key), str) and params[key]:
+                            item_hint = f"({params[key]})"
+                            break
+                return f"{sid}{item_hint}: {reason}"
+        return None
+
+    async def _maybe_replan_task(
+        self,
+        record: dict[str, Any],
+        status: Any,
+        observation: Mapping[str, Any] | None,
+        *,
+        failure_reason: str | None = None,
+    ) -> bool:
+        """Generic rolling replan loop for multi-stage tasks and prerequisite recovery.
+
+        Triggered after a staged batch completes (``hasMore=True``) or when a step
+        hits a recoverable missing-material/prerequisite error. Bounded to
+        ``MAX_AUTO_REPLANS`` follow-up batches per command and aborted immediately
+        if the host changes intent or disconnects.
+        """
+        if not isinstance(self.runner, PlanningRunner):
+            return False
+        if record.get("superseded") or record.get("sessionChanged"):
+            return False
+        current_round = int(record.get("replanRound") or 0)
+        if current_round >= MAX_AUTO_REPLANS:
+            record["hasMore"] = False
+            return False
+        if failure_reason and failure_reason == record.get("lastReplanFailure"):
+            record["hasMore"] = False
+            return False
+
+        # Verify intent/session are still live before investing another LLM call.
+        if (
+            record.get("sessionId") != self.state.get("sessionId")
+            or int(record.get("intentRevision") or 0) != int(self.state.get("intentRevision") or 0)
+        ):
+            record["superseded"] = True
+            record["hasMore"] = False
+            return False
+
+        completed: list[str] = list(record.get("completedSteps") or [])
+        for step in getattr(status, "steps", ()) or ():
+            res = getattr(step, "result", None)
+            if getattr(res, "status", None) == "success":
+                sid = str(getattr(step, "skill_id", "") or "")
+                params = getattr(step, "params", None)
+                p_brief = ""
+                if isinstance(params, Mapping):
+                    for key in ("item", "block", "action", "input"):
+                        if isinstance(params.get(key), str) and params[key]:
+                            p_brief = f"({params[key]})"
+                            break
+                completed.append(f"{sid}{p_brief}")
+        completed = completed[-12:]
+        record["completedSteps"] = completed
+
+        obs = observation
+        if obs is None:
+            try:
+                obs = await asyncio.to_thread(self.bridge.observation)
+            except BridgeError:
+                return False
+        try:
+            skills = await self._get_skills()
+        except BridgeError:
+            return False
+
+        request_text = str(record.get("text") or "").strip()
+        task_goal = str(record.get("taskGoal") or request_text[:48]).strip()
+        next_hint = str(record.get("nextHint") or "").strip()
+
+        summary = summarize_observation(obs)
+        if self.config.proactive_enabled:
+            coop_ctx = self.coop.format_context_zh(now=self._wall_clock())
+            if coop_ctx:
+                summary = f"{summary}\n协作黑板：{coop_ctx}"
+        if self.world_memory is not None:
+            world_ctx = self.world_memory.render_context(
+                observation=obs,
+                query_text=f"{request_text} {task_goal} {next_hint} {failure_reason or ''}",
+                now=self._wall_clock(),
+                max_chars=480,
+            )
+            if world_ctx:
+                summary = f"{summary}\n世界记忆：{world_ctx}"
+
+        hint_lines = [
+            f"【滚动续规划 第 {current_round + 1}/{MAX_AUTO_REPLANS} 轮】当前短期任务目标：{task_goal}",
+        ]
+        if completed:
+            hint_lines.append("已完成步骤：" + " -> ".join(completed))
+        if failure_reason:
+            hint_lines.append(
+                f"上一步失败原因：{failure_reason}。请根据最新背包、装备与箱子/熔炉记忆，规划缺失的前置准备步骤（如查箱/取箱/收炉/采集/中间合成/调整目标物品）；若确实无法继续，返回空 steps:[]。"
+            )
+        else:
+            hint_lines.append(
+                f"上一批步骤已完成，请继续推进：{next_hint or task_goal}。"
+                '若整个任务已全部达成，请返回 {"goal": "...", "steps": [], "done": true}。'
+            )
+        continuation_hint = "\n".join(hint_lines)
+
+        next_round = current_round + 1
+        base_req = str(record.get("baseRequestId") or record.get("requestId") or f"req-{record['commandId']}")
+        base_plan = str(record.get("basePlanId") or record.get("planId") or f"plan-{record['commandId']}")
+        record["baseRequestId"] = base_req
+        record["basePlanId"] = base_plan
+        base_identity = identity_for(
+            str(record["sessionId"]),
+            int(record["commandId"]),
+            int(record["intentRevision"]),
+        )
+        next_identity = Identity(
+            session_id=base_identity.session_id,
+            intent_revision=base_identity.intent_revision,
+            command_id=base_identity.command_id,
+            digest=f"{base_identity.digest}-r{next_round}",
+            request_id=f"{base_req}-r{next_round}",
+            plan_id=f"{base_plan}-r{next_round}",
+        )
+
+        now_wall = self._wall_clock()
+        deadline_s = now_wall + float(self.config.planning_timeout)
+        deadline_mono = self._clock() + min(
+            float(self.config.model_timeout_s), float(self.config.planning_timeout)
+        )
+        try:
+            outcome: PlanningOutcome = await asyncio.to_thread(
+                lambda: self.runner.plan(
+                    identity=next_identity,
+                    request_text=request_text,
+                    summary=summary,
+                    skills=skills,
+                    deadline=deadline_mono,
+                    expires_at_ms=int(round(deadline_s * 1000)),
+                    admissions=AdmissionBudget(used=0),
+                    dialogue_history=list(self.coop.dialogue_history),
+                    continuation_hint=continuation_hint,
+                    skip_coverage=True,
+                )
+            )
+        except Exception as exc:
+            self.note(f"command {record['commandId']}: replan round {next_round} error: {exc}")
+            record["hasMore"] = False
+            return False
+
+        # Re-check intent/session after the async LLM call!
+        if (
+            record.get("superseded")
+            or record.get("sessionChanged")
+            or record.get("sessionId") != self.state.get("sessionId")
+            or int(record.get("intentRevision") or 0) != int(self.state.get("intentRevision") or 0)
+        ):
+            record["hasMore"] = False
+            return False
+
+        if outcome.kind != "plan" or outcome.payload is None:
+            record["hasMore"] = False
+            if self.world_memory is not None and isinstance(record.get("taskGoalId"), str):
+                # If failure blocked continuation, keep short-term goal active with blocker;
+                # if normal completion returned empty steps, mark completed.
+                if failure_reason:
+                    self.world_memory.upsert_goal(
+                        record["taskGoalId"],
+                        "short_term",
+                        f"{task_goal}（待补：{failure_reason}）"[:80],
+                        priority=75,
+                        now=self._wall_clock(),
+                    )
+                else:
+                    self.world_memory.update_goal_status(
+                        record["taskGoalId"], "completed", now=self._wall_clock()
+                    )
+            return False
+
+        record["payload"] = outcome.payload
+        record["requestId"] = next_identity.request_id
+        record["planId"] = next_identity.plan_id
+        record["replanRound"] = next_round
+        record["lastReplanFailure"] = failure_reason
+        record["taskGoal"] = outcome.goal_title or task_goal
+        record["hasMore"] = bool(outcome.has_more)
+        record["nextHint"] = outcome.next_hint
+        record["deadlineS"] = deadline_s
+        record["phase"] = PHASE_SUBMITTING
+        if self.world_memory is not None:
+            goal_id = record.get("taskGoalId") or _stable_short_key("task", record["taskGoal"])
+            record["taskGoalId"] = goal_id
+            if outcome.has_more:
+                progress_note = (
+                    f"{record['taskGoal']}（下一步：{outcome.next_hint}）"
+                    if outcome.next_hint
+                    else record["taskGoal"]
+                )
+                self.world_memory.upsert_goal(
+                    goal_id,
+                    "short_term",
+                    progress_note[:80],
+                    priority=75,
+                    now=self._wall_clock(),
+                )
+        put_record(self.state, record)
+        self._save()
+        self.note(
+            f"command {record['commandId']}: rolling replan round {next_round} -> "
+            f"{next_identity.plan_id} ({len(outcome.steps)} step(s), has_more={outcome.has_more})"
+        )
+        await self._submit(record)
+        return True
+
     async def _finish_failed(self, record: dict[str, Any], status: Any) -> None:
         record["phase"] = PHASE_FAILED
         record["lastError"] = f"plan {status.status}"
@@ -1680,6 +1987,20 @@ class Coordinator:
                     return
             except Exception as exc:  # recovery must never crash the daemon
                 self.note(f"recovery construction failed: {exc}")
+            # Generic prerequisite replan: if a step failed due to a missing material/item/station,
+            # refresh live observation & chest/furnace memory and ask Planner for prerequisite steps.
+            fail_reason = self._extract_recoverable_failure_reason(status)
+            if fail_reason is not None:
+                try:
+                    obs = await asyncio.to_thread(self.bridge.observation)
+                except BridgeError:
+                    obs = None
+                self._record_world_memory_from_status(status, obs)
+                try:
+                    if await self._maybe_replan_task(record, status, obs, failure_reason=fail_reason):
+                        return
+                except Exception as exc:
+                    self.note(f"command {record['commandId']}: failure replan error: {exc}")
         stopped = status.status == "cancelled" and any(
             getattr(getattr(step, "result", None), "reason", None)
             and "host-stop" in str(step.result.reason)
@@ -2003,7 +2324,7 @@ class Coordinator:
                         observation=observation,
                         query_text=text,
                         now=self._wall_clock(),
-                        max_chars=280,
+                        max_chars=480,
                     )
                     if self.world_memory is not None
                     else None
@@ -2022,6 +2343,7 @@ class Coordinator:
                     }
                     if isinstance(self.dialogue, Dialogue):
                         reply_kwargs["lang"] = active_lang
+                        reply_kwargs["dialogue_history"] = self.coop.dialogue_history
                     if coop_context:
                         reply_kwargs["coop_context"] = coop_context
                     if world_context:
@@ -2207,6 +2529,26 @@ class Coordinator:
             self.world_memory.record_chest_snapshot(
                 int(x), int(y), int(z), data["snapshot"], dimension=dimension, now=now
             )
+            extra_chests = data.get("extraChests")
+            if isinstance(extra_chests, list):
+                for extra in extra_chests:
+                    if not isinstance(extra, Mapping):
+                        continue
+                    epos = extra.get("position")
+                    esnap = extra.get("snapshot")
+                    if (
+                        isinstance(epos, Mapping)
+                        and isinstance(esnap, list)
+                        and all(isinstance(epos.get(k), (int, float)) for k in ("x", "y", "z"))
+                    ):
+                        self.world_memory.record_chest_snapshot(
+                            int(epos["x"]),
+                            int(epos["y"]),
+                            int(epos["z"]),
+                            esnap,
+                            dimension=dimension,
+                            now=now,
+                        )
             if str(data.get("action") or "") == "withdraw" and int(data.get("moved") or 0) > 0:
                 item_name = str(data.get("item") or "").lower()
                 if item_name.endswith("_axe"):
@@ -2520,6 +2862,7 @@ class Coordinator:
         for entry in outbox:
             if isinstance(entry, Mapping) and entry.get("messageId") == message_id:
                 return  # stable id: never speak twice
+        self.coop.add_turn("bot", cleaned, now=self._wall_clock())
         outbox.append(
             OutboxEntry(
                 message_id=message_id,

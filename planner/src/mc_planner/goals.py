@@ -169,10 +169,16 @@ _ITEM_PHRASES: dict[str, str] = {
     "煤矿": "coal_ore",
     "铁矿石": "iron_ore",
     "铁矿": "iron_ore",
+    "铁锭": "iron_ingot",
+    "粗铁": "raw_iron",
     "铁": "iron_ore",
     "铜矿石": "copper_ore",
+    "铜锭": "copper_ingot",
+    "粗铜": "raw_copper",
     "金矿石": "gold_ore",
     "金矿": "gold_ore",
+    "金锭": "gold_ingot",
+    "粗金": "raw_gold",
     "红石矿": "redstone_ore",
     "青金石矿": "lapis_ore",
     "钻石矿": "diamond_ore",
@@ -410,11 +416,30 @@ class GoalSpec:
 # ---------------------------------------------------------------------------
 
 
-def _pick_item(clause: str) -> str | None:
+_SINGLE_CHAR_ORE_PHRASES = frozenset({"铁", "煤", "金"})
+# Suffixes after a single mineral char ("铁套", "铁装", "铁甲", "铁傀儡", "铁箱", etc.)
+# that indicate a compound non-ore object rather than raw ore.
+_MINERAL_COMPOUND_SUFFIXES = frozenset(
+    "套甲装架傀块粒门栏轨砧锭桶剑镐斧铲锄箱链盔靴腿胸衣鞋栅丝"
+)
+
+
+def _pick_item(clause: str, *, verb: str | None = None) -> str | None:
     """Longest Chinese phrase match first, then an English vocabulary token."""
     best: tuple[int, str] | None = None
     for phrase, item in _ITEM_PHRASES.items():
-        if phrase in clause and (best is None or len(phrase) > best[0]):
+        idx = clause.find(phrase)
+        if idx < 0:
+            continue
+        if phrase in _SINGLE_CHAR_ORE_PHRASES:
+            # Never match single-char "铁/煤/金" as raw ore on non-mining verbs
+            # (e.g. "把铁套给我" must NOT become give iron_ore) or inside compound nouns.
+            if verb is not None and verb not in ("collect", "mine"):
+                continue
+            next_char = clause[idx + len(phrase) : idx + len(phrase) + 1]
+            if next_char and next_char in _MINERAL_COMPOUND_SUFFIXES:
+                continue
+        if best is None or len(phrase) > best[0]:
             best = (len(phrase), item)
     if best is not None:
         return best[1]
@@ -561,7 +586,7 @@ def _parse_clause(
     duration_ms = _extract_duration_ms(text)
     distance = _extract_distance(text)
     count = _extract_count(text)
-    item = _pick_item(text)
+    item = _pick_item(text, verb=verb)
     mob = _pick_mob(text)
     consumed = [text]
 

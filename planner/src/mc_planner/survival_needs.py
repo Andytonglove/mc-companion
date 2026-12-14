@@ -42,6 +42,57 @@ _PICKAXES = (
     "stone_pickaxe",
     "wooden_pickaxe",
 )
+_AXES = (
+    "netherite_axe",
+    "diamond_axe",
+    "iron_axe",
+    "stone_axe",
+    "wooden_axe",
+)
+_ARMOR_TIERS: dict[str, int] = {
+    "leather": 1,
+    "golden": 2,
+    "chainmail": 3,
+    "copper": 3,
+    "iron": 4,
+    "diamond": 5,
+    "netherite": 6,
+}
+_ARMOR_SLOTS: tuple[tuple[str, str, int, str], ...] = (
+    ("torso", "chestplate", 8, "铁胸甲"),
+    ("legs", "leggings", 7, "铁护腿"),
+    ("head", "helmet", 5, "铁头盔"),
+    ("feet", "boots", 4, "铁靴子"),
+)
+
+
+def _armor_tier(item_name: str | None) -> int:
+    if not isinstance(item_name, str) or not item_name:
+        return 0
+    bare = _bare(item_name)
+    for prefix, tier in _ARMOR_TIERS.items():
+        if bare.startswith(prefix + "_"):
+            return tier
+    return 0
+
+
+def _inventory_only_counts(observation: Mapping[str, Any] | None) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    if not isinstance(observation, Mapping):
+        return counts
+    inv = observation.get("inventory")
+    if isinstance(inv, list):
+        for stack in inv:
+            if not isinstance(stack, Mapping):
+                continue
+            name = stack.get("name")
+            count = stack.get("count")
+            if isinstance(name, str) and name and isinstance(count, int) and count > 0:
+                bare = _bare(name)
+                counts[bare] = counts.get(bare, 0) + count
+    return counts
+
+
 _GOOD_FOODS = frozenset(
     {
         "cooked_beef",
@@ -212,11 +263,68 @@ def assess_survival_needs(
     if not isinstance(observation, Mapping) or not isinstance(observation.get("bot"), Mapping):
         return []
     counts = _counts_with_equipment(observation)
+    inv_only = _inventory_only_counts(observation)
+    equip = observation.get("equipment") if isinstance(observation.get("equipment"), Mapping) else {}
     needs: list[SurvivalNeed] = []
 
     has_sword = any(counts.get(s, 0) > 0 for s in _SWORDS)
     has_stone_or_better_sword = any(counts.get(s, 0) > 0 for s in _SWORDS[:-1])
+    has_iron_or_better_sword = any(counts.get(s, 0) > 0 for s in _SWORDS[:3])
     has_pickaxe = any(counts.get(p, 0) > 0 for p in _PICKAXES)
+    has_iron_or_better_pickaxe = any(counts.get(p, 0) > 0 for p in _PICKAXES[:3])
+    has_axe = any(counts.get(a, 0) > 0 for a in _AXES)
+
+    # 0. Auto-equip better armor or shield already sitting in backpack
+    #    (skip if an active short-term goal is currently delivering armor to the player).
+    delivering_armor = False
+    if world_memory is not None:
+        list_goals = getattr(world_memory, "list_active_goals", None)
+        if callable(list_goals):
+            try:
+                for g in list_goals(horizon="short_term"):
+                    title = str(getattr(g, "title", "") or "")
+                    if any(w in title for w in ("给", "交", "主人", "玩家")) and any(
+                        w in title for w in ("甲", "装", "套", "盔", "靴", "腿", "armor")
+                    ):
+                        delivering_armor = True
+                        break
+            except Exception:
+                pass
+
+    if not delivering_armor:
+        has_better_armor_in_bag = False
+        for slot_name, suffix, _cost, _zh in _ARMOR_SLOTS:
+            worn_tier = _armor_tier(equip.get(slot_name) if isinstance(equip, Mapping) else None)
+            best_bag_tier = max(
+                (_armor_tier(nm) for nm in inv_only if nm.endswith("_" + suffix)),
+                default=0,
+            )
+            if best_bag_tier > worn_tier:
+                has_better_armor_in_bag = True
+                break
+        if has_better_armor_in_bag:
+            needs.append(
+                SurvivalNeed(
+                    key="equip_armor",
+                    label_zh="背包有护甲未穿",
+                    detail_zh="背包里有更好的护甲未穿戴，立即穿上",
+                    skill_id="equip_item",
+                    params={"mode": "armor"},
+                    say_zh="我把背包里的护甲穿上啦，这样更耐打！",
+                )
+            )
+        offhand = equip.get("off-hand") if isinstance(equip, Mapping) else None
+        if not offhand and inv_only.get("shield", 0) >= 1:
+            needs.append(
+                SurvivalNeed(
+                    key="equip_shield",
+                    label_zh="背包有盾牌未举",
+                    detail_zh="副手为空且背包有盾牌，立即装备",
+                    skill_id="equip_item",
+                    params={"item": "shield", "slot": "off-hand"},
+                    say_zh="我把盾牌举到副手防身！",
+                )
+            )
     cobble = counts.get("cobblestone", 0)
     torches = counts.get("torch", 0)
     coal = counts.get("coal", 0) + counts.get("charcoal", 0)
@@ -439,6 +547,127 @@ def assess_survival_needs(
                 )
             )
 
+    # 6. Autonomous gear self-sufficiency when resources are plentiful:
+    #    prefer ready-made gear in nearby chest (with heads-up), or craft missing
+    #    armor/shield/iron tools from surplus iron ingots (and auto-equip on next beat).
+    iron_in_bag = counts.get("iron_ingot", 0)
+    chest_iron = find_nearby_chest_item(("iron_ingot",), observation, world_memory)
+    total_iron_avail = iron_in_bag + (chest_iron.count if chest_iron is not None else 0)
+
+    # 6a. Missing axe -> take from nearby chest with report
+    if not has_axe:
+        chest_axe = find_nearby_chest_item(_AXES, observation, world_memory)
+        if chest_axe is not None:
+            needs.append(
+                SurvivalNeed(
+                    key="self_axe",
+                    label_zh="缺斧头",
+                    detail_zh=f"附近箱子有{chest_axe.item}，报备后取用",
+                    skill_id="chest",
+                    params={"action": "withdraw", "item": chest_axe.item, "count": 1, "maxDistance": 20},
+                    say_zh="报备一下，我包里没斧头，先从旁边箱子拿一把备用～",
+                )
+            )
+
+    # 6b. Missing shield when iron + wood are plentiful
+    if not counts.get("shield", 0) and (total_iron_avail >= 6):
+        chest_shield = find_nearby_chest_item(("shield",), observation, world_memory)
+        if chest_shield is not None:
+            needs.append(
+                SurvivalNeed(
+                    key="self_shield",
+                    label_zh="缺盾牌",
+                    detail_zh="附近箱子有盾牌，报备后取用",
+                    skill_id="chest",
+                    params={"action": "withdraw", "item": "shield", "count": 1, "maxDistance": 20},
+                    say_zh="报备一下，我去旁边箱子拿面盾牌防身～",
+                )
+            )
+        elif iron_in_bag >= 1 and _can_craft_3x3_wood_tool(observation, counts, planks_needed=6, sticks_needed=0):
+            needs.append(
+                SurvivalNeed(
+                    key="self_shield",
+                    label_zh="可自制盾牌",
+                    detail_zh="铁和木板充足，可自制盾牌防身",
+                    skill_id="craft_item",
+                    params={"item": "shield", "count": 1},
+                    say_zh="材料挺充足的，我给自己做面盾牌防身！",
+                )
+            )
+
+    # 6c. Autonomous iron armor & iron tool upgrades when iron is plentiful (>= 12 total)
+    if not delivering_armor and total_iron_avail >= 12:
+        missing_armor: tuple[str, str, int, str] | None = None
+        for slot_name, suffix, cost, label_zh in _ARMOR_SLOTS:
+            worn_tier = _armor_tier(equip.get(slot_name) if isinstance(equip, Mapping) else None)
+            bag_tier = max((_armor_tier(nm) for nm in inv_only if nm.endswith("_" + suffix)), default=0)
+            if max(worn_tier, bag_tier) < _ARMOR_TIERS["iron"]:
+                missing_armor = (slot_name, f"iron_{suffix}", cost, label_zh)
+                break
+        if missing_armor is not None:
+            _slot_name, armor_item, cost, armor_zh = missing_armor
+            chest_armor = find_nearby_chest_item((armor_item,), observation, world_memory)
+            if chest_armor is not None:
+                needs.append(
+                    SurvivalNeed(
+                        key=f"self_{armor_item}",
+                        label_zh=f"缺{armor_zh}",
+                        detail_zh=f"箱子有现成{armor_zh}，报备后取用",
+                        skill_id="chest",
+                        params={"action": "withdraw", "item": armor_item, "count": 1, "maxDistance": 20},
+                        say_zh=f"报备一下，箱子里有现成的{armor_zh}，我拿一件穿上防身～",
+                    )
+                )
+            elif iron_in_bag >= cost and _has_crafting_table(observation, counts):
+                needs.append(
+                    SurvivalNeed(
+                        key=f"self_{armor_item}",
+                        label_zh=f"可自制{armor_zh}",
+                        detail_zh=f"铁锭充足({iron_in_bag})，可给自己打件{armor_zh}",
+                        skill_id="craft_item",
+                        params={"item": armor_item, "count": 1},
+                        say_zh=f"铁锭挺充足的，我给自己打件{armor_zh}穿上！",
+                    )
+                )
+            elif (
+                chest_iron is not None
+                and chest_iron.count >= max(16, cost + 8)
+                and _has_crafting_table(observation, counts)
+            ):
+                need_take = max(1, cost - iron_in_bag)
+                needs.append(
+                    SurvivalNeed(
+                        key=f"self_iron_for_{armor_item}",
+                        label_zh=f"取铁补{armor_zh}",
+                        detail_zh=f"箱子铁锭充足({chest_iron.count})，报备后取{need_take}个补{armor_zh}",
+                        skill_id="chest",
+                        params={"action": "withdraw", "item": "iron_ingot", "count": need_take, "maxDistance": 20},
+                        say_zh=f"报备一下，箱子里铁锭挺多的，我先拿 {need_take} 个铁锭给自己补件{armor_zh}～",
+                    )
+                )
+        elif not has_iron_or_better_pickaxe and iron_in_bag >= 5 and _can_craft_3x3_wood_tool(observation, counts, planks_needed=0, sticks_needed=2):
+            needs.append(
+                SurvivalNeed(
+                    key="self_iron_pickaxe",
+                    label_zh="可升级铁镐",
+                    detail_zh="铁锭充足，可升级铁镐",
+                    skill_id="craft_item",
+                    params={"item": "iron_pickaxe", "count": 1},
+                    say_zh="铁锭够用，我给自己打把铁镐干活更快！",
+                )
+            )
+        elif not has_iron_or_better_sword and iron_in_bag >= 4 and _can_craft_3x3_wood_tool(observation, counts, planks_needed=0, sticks_needed=1):
+            needs.append(
+                SurvivalNeed(
+                    key="self_iron_sword",
+                    label_zh="可升级铁剑",
+                    detail_zh="铁锭充足，可升级铁剑",
+                    skill_id="craft_item",
+                    params={"item": "iron_sword", "count": 1},
+                    say_zh="铁锭够用，我顺手给自己换把铁剑防身！",
+                )
+            )
+
     return needs
 
 
@@ -496,6 +725,8 @@ def recommend_survival_action(
         if need.skill_id is None:
             continue
         if allow_outdoor_forage:
+            return need
+        if need.skill_id == "equip_item":
             return need
         if need.skill_id == "craft_item":
             return need

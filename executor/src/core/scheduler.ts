@@ -932,8 +932,29 @@ export class TaskScheduler implements SchedulerPort {
     this.log('task start', { taskId: task.taskId, skillId: task.skillId, priority: rt.priority, origin: rt.origin });
 
     let runPromise: Promise<SkillRunResult>;
+    const botAny = rt.ctx.bot as any;
+    const needsAutoWake =
+      task.skillId !== 'sleep' &&
+      task.skillId !== 'presence_look_host' &&
+      botAny?.isSleeping === true &&
+      typeof botAny?.wake === 'function';
     try {
-      runPromise = Promise.resolve(prepared.skill.run(rt.ctx, prepared.params, controller.signal));
+      if (needsAutoWake) {
+        this.log('auto-waking bot from bed before skill', { taskId: task.taskId, skillId: task.skillId });
+        runPromise = (async () => {
+          try {
+            await Promise.race([
+              Promise.resolve(botAny.wake()),
+              new Promise((resolve) => setTimeout(resolve, 1500)),
+            ]);
+          } catch {
+            // Best-effort wake; still proceed to skill execution.
+          }
+          return await prepared.skill.run(rt.ctx, prepared.params, controller.signal);
+        })();
+      } else {
+        runPromise = Promise.resolve(prepared.skill.run(rt.ctx, prepared.params, controller.signal));
+      }
     } catch (err) {
       runPromise = Promise.reject(err);
     }

@@ -433,3 +433,213 @@ def test_m3_short_goal_cap_auto_completion_and_ephemeral_obs_filter(tmp_path):
     finally:
         mem.close()
 
+
+def test_m3_dialogue_multiturn_context_generic_replan_and_self_survival(tmp_path):
+    import time
+    from mc_planner.coop_state import DialogueTurn
+    from mc_planner.dialogue import Dialogue
+    from mc_planner.goals import parse_goal
+    from mc_planner.planner import build_plan_messages, parse_plan_response
+    from mc_planner.proactive import _is_low_impact
+    from mc_planner.survival_needs import recommend_survival_action
+
+    # 1. Generic staged task response parsing (works for any complex task: bookshelf, minecart, armor, etc.)
+    staged_json = (
+        '{"goal": "制作3个书架", "steps": [{"skill_id": "chest", "params": {"action": "withdraw", "item": "leather", "count": 3}, '
+        '"reason": "先从箱子拿皮革"}], "done": false, "next_hint": "合成纸、书和书架"}'
+    )
+    steps, goal_title, has_more, next_hint = parse_plan_response(staged_json)
+    assert len(steps) == 1 and steps[0].skill_id == "chest"
+    assert goal_title == "制作3个书架"
+    assert has_more is True
+    assert next_hint == "合成纸、书和书架"
+
+    # Legacy JSON array format remains 100% compatible
+    legacy_steps, legacy_goal, legacy_more, legacy_hint = parse_plan_response(
+        '[{"skill_id": "go_to_host", "params": {"range": 2}}]'
+    )
+    assert len(legacy_steps) == 1 and legacy_goal is None and legacy_more is False and legacy_hint is None
+
+    # 2. goals.py never misparses "把铁套给我吧" / "把铁装架给我吧" as iron_ore
+    g_armor = parse_goal("把铁套给我吧")
+    assert not any(t.item == "iron_ore" for t in g_armor.targets)
+    g_homophone = parse_goal("把铁装架给我吧")
+    assert not any(t.item == "iron_ore" for t in g_homophone.targets)
+    g_mine = parse_goal("挖4个铁")
+    assert any(t.kind == "mine" and t.item == "iron_ore" and t.count == 4 for t in g_mine.targets)
+
+    # 3. Smart chest rendering never hides iron_ingot behind granite/cobblestone
+    now = 50_000.0
+    mem = WorldMemory(tmp_path / "chest_rank.db", clock=lambda: now)
+    try:
+        mem.record_chest_snapshot(
+            103,
+            60,
+            75,
+            [
+                {"name": "raw_copper", "count": 88},
+                {"name": "coal", "count": 64},
+                {"name": "cobblestone", "count": 64},
+                {"name": "copper_ingot", "count": 53},
+                {"name": "granite", "count": 51},
+                {"name": "lapis_lazuli", "count": 29},
+                {"name": "iron_ingot", "count": 28},
+            ],
+            now=now,
+        )
+        ctx_iron = mem.render_context(observation=_obs(), query_text="箱子里有铁吗?", now=now, max_chars=480)
+        assert "iron_ingotx28" in ctx_iron
+
+        # 4. Autonomous survival: auto-equips armor in backpack, and reports before taking chest iron
+        obs_unworn = _obs(
+            inventory=[
+                {"name": "stone_sword", "count": 1},
+                {"name": "stone_pickaxe", "count": 1},
+                {"name": "torch", "count": 8},
+                {"name": "cooked_beef", "count": 6},
+                {"name": "iron_chestplate", "count": 1},
+            ],
+        )
+        obs_unworn["equipment"] = {"hand": "stone_sword", "off-hand": None, "head": None, "torso": None, "legs": None, "feet": None}
+        need_equip = recommend_survival_action(obs_unworn, world_memory=mem)
+        assert need_equip is not None and need_equip.skill_id == "equip_item"
+
+        obs_need_iron = _obs(
+            inventory=[
+                {"name": "stone_sword", "count": 1},
+                {"name": "stone_pickaxe", "count": 1},
+                {"name": "stone_axe", "count": 1},
+                {"name": "shield", "count": 1},
+                {"name": "torch", "count": 8},
+                {"name": "cooked_beef", "count": 6},
+                {"name": "crafting_table", "count": 1},
+            ],
+        )
+        obs_need_iron["bot"]["position"] = {"x": 103.0, "y": 60.0, "z": 76.0}
+        obs_need_iron["equipment"] = {"hand": "stone_sword", "off-hand": "shield", "head": None, "torso": None, "legs": None, "feet": None}
+        need_chest_iron = recommend_survival_action(obs_need_iron, world_memory=mem)
+        assert need_chest_iron is not None
+        assert need_chest_iron.skill_id == "chest"
+        assert need_chest_iron.params.get("item") == "iron_ingot"
+        assert need_chest_iron.say_zh and "报备" in need_chest_iron.say_zh
+    finally:
+        mem.close()
+
+    # 5. Active short-term goals allow crafting armor & withdrawing materials without silent downgrade
+    assert _is_low_impact("craft_item", {"item": "iron_helmet", "count": 1}, has_active_goal=True) is True
+    assert _is_low_impact("chest", {"action": "withdraw", "item": "iron_ingot", "count": 24}, has_active_goal=True) is True
+    assert _is_low_impact("equip_item", {"mode": "armor"}) is True
+
+    # 6. Both Dialogue.reply and build_plan_messages inject prior turns as native user/assistant messages
+    captured: list[list[dict]] = []
+
+    class FakeChatClient:
+        def complete(self, messages, **_kwargs):
+            captured.append(list(messages))
+            return SimpleNamespace(content="明白，箱子里和炉子里的铁我都记着呢！")
+
+    dlg = Dialogue(chat_client=FakeChatClient())
+    history = [
+        DialogueTurn(speaker="host", text="你包里有铁吗?", ts=1.0),
+        DialogueTurn(speaker="bot", text="包里有6个铁锭。", ts=2.0),
+        DialogueTurn(speaker="host", text="炉子里还有铁。", ts=3.0),
+    ]
+    out = dlg.reply(
+        "炉子里还有铁。",
+        _obs(),
+        deadline=time.monotonic() + 5.0,
+        dialogue_history=history,
+        lang="zh",
+    )
+    assert out and "铁" in out
+    assert [m["role"] for m in captured[0]] == ["system", "user", "assistant", "user"]
+
+    plan_msgs = build_plan_messages(
+        request_text="好的。",
+        summary="背包空",
+        skills_text="- chest",
+        dialogue_history=history,
+    )
+    assert [m["role"] for m in plan_msgs] == ["system", "user", "assistant", "user", "user"]
+
+    # 7. End-to-end _maybe_replan_task builds a valid Identity with digest and submits follow-up plan
+    from mc_planner.arbiter.runner import PlanningRunner
+    from mc_planner.planner import LlmPlanner
+
+    submitted_payloads: list[dict] = []
+
+    class FakeModelClient:
+        def complete(self, messages, **_kwargs):
+            return SimpleNamespace(
+                content='{"goal": "制作3个书架", "steps": [{"skill_id": "chest", "params": {"action": "withdraw", "item": "leather", "count": 3}}], "done": false, "next_hint": "合成书和书架"}',
+                attempts=1,
+                usage={},
+                raw={},
+                latency_ms=10.0,
+                model="fake",
+            )
+
+    class FakeBridge:
+        def observation(self):
+            return _obs()
+
+        def skills(self, _all=True):
+            return {"skills": []}
+
+        def submit_plan(self, payload):
+            submitted_payloads.append(payload)
+            return SimpleNamespace(
+                kind="accepted",
+                plan=SimpleNamespace(status="accepted", revision=1),
+                duplicate=False,
+            )
+
+    mem2 = WorldMemory(tmp_path / "replan.db", clock=lambda: 100.0)
+    try:
+        cp = CheckpointStore(tmp_path / "replan_cp.json")
+        cp.acquire()
+        runner = PlanningRunner(planner=LlmPlanner(FakeModelClient()))
+        coord = Coordinator(
+            config=CoordinatorConfig(proactive_enabled=True),
+            bridge=FakeBridge(),
+            checkpoint=cp,
+            runner=runner,
+            budget=BudgetLedger(),
+            world_memory=mem2,
+            wall_clock=lambda: 100.0,
+        )
+        coord.state = cp.load()
+        coord.state["sessionId"] = "s-replan-1"
+        coord.state["intentRevision"] = 3
+        rec = {
+            "commandId": 7,
+            "sessionId": "s-replan-1",
+            "intentRevision": 3,
+            "requestId": "req-7",
+            "planId": "plan-7",
+            "text": "帮我做3个书架",
+            "taskGoal": "制作3个书架",
+            "hasMore": True,
+            "nextHint": "先去箱子拿皮革",
+        }
+        status = SimpleNamespace(
+            steps=[
+                SimpleNamespace(
+                    skill_id="craft_item",
+                    params={"item": "bookshelf"},
+                    result=SimpleNamespace(status="failed", reason="missing_materials:leather"),
+                )
+            ]
+        )
+        did_replan = asyncio.run(
+            coord._maybe_replan_task(rec, status, _obs(), failure_reason="craft_item(bookshelf): missing_materials:leather")
+        )
+        assert did_replan is True
+        assert rec["planId"] == "plan-7-r1"
+        assert rec["replanRound"] == 1
+        assert len(submitted_payloads) == 1
+        assert submitted_payloads[0]["planId"] == "plan-7-r1"
+    finally:
+        mem2.close()
+
+

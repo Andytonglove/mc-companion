@@ -690,3 +690,34 @@ test('scheduler: initialSessionId overrides default s-1 and task end logs failur
   const endLog = logs.find((l) => l.message === 'task end' && l.extra?.taskId === 'b1');
   assert.equal(endLog?.extra?.reason, 'all_beds_occupied');
 });
+
+test('scheduler: automatically wakes sleeping bot before running non-sleep skills', async () => {
+  let wokeCount = 0;
+  let sleepingDuringSkill: boolean | null = null;
+  const fakeBot: any = {
+    isSleeping: true,
+    async wake() {
+      wokeCount += 1;
+      fakeBot.isSleeping = false;
+    },
+  };
+  const walk = testSkill({
+    id: 'go_to_host',
+    run: async (ctx) => {
+      sleepingDuringSkill = Boolean((ctx.bot as any).isSleeping);
+      return { ok: true, effectState: 'known' };
+    },
+  });
+  const scheduler = new TaskScheduler({
+    bot: fakeBot,
+    hostPlayer: 'Owner',
+    observation: () => ({} as any),
+    idleCheck: () => true,
+    skillLookup: (id) => (id === 'go_to_host' ? walk : undefined),
+  });
+  scheduler.submit(sub('w1', 'go_to_host'));
+  await waitFor(() => scheduler.result('w1') !== null);
+  assert.equal(wokeCount, 1);
+  assert.equal(sleepingDuringSkill, false);
+  assert.equal(scheduler.result('w1')?.status, 'success');
+});

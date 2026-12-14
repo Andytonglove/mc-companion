@@ -1153,6 +1153,16 @@ const unstuckSkill: SkillDefinition<{ durationMs?: number }> = {
   async run(ctx, params, signal): Promise<SkillRunResult> {
     const bot: any = ctx.bot;
     const durationMs = params?.durationMs ?? 300;
+    if (bot?.isSleeping && typeof bot?.wake === 'function') {
+      try {
+        await Promise.race([
+          Promise.resolve(bot.wake()),
+          new Promise((resolve) => setTimeout(resolve, 1000)),
+        ]);
+      } catch {
+        // ignore wake failure and continue unstuck nudge
+      }
+    }
     bot.setControlState?.('jump', true);
     bot.setControlState?.('left', true);
     bot.setControlState?.('back', true);

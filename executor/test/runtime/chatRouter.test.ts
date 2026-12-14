@@ -344,3 +344,28 @@ test('fast-path host command ("过来") immediately cancels an active prior P1 p
   router.handle('Owner', '过来');
   assert.equal(scheduler.cancels.length, 1, 'P0 reflex must not be cancelled by fast-path command');
 });
+
+test('chatRouter routes polite action requests to control while keeping pure questions read-only', () => {
+  const { router } = setup();
+
+  const req1 = router.handle('Owner', '能不能给我做一套铁装备?');
+  assert.equal(req1.kind, 'control');
+
+  const req2 = router.handle('Owner', '炉子里和箱子里都有铁锭，能不能给我做一套铁装备?');
+  assert.equal(req2.kind, 'control');
+
+  const req3 = router.handle('Owner', '来，老师哥，能够起床吗？该起床了');
+  assert.equal(req3.kind, 'control');
+
+  const req4 = router.handle('Owner', 'can you craft me an iron armor set?');
+  assert.equal(req4.kind, 'control');
+
+  const q1 = router.handle('Owner', '你包里有铁吗?');
+  assert.equal(q1.kind, 'query');
+
+  const q2 = router.handle('Owner', '这些够做个铁胸甲吗?');
+  assert.equal(q2.kind, 'query');
+
+  const q3 = router.handle('Owner', '铁胸甲怎么合成?');
+  assert.equal(q3.kind, 'query');
+});

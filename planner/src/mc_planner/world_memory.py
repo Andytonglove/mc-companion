@@ -1102,9 +1102,82 @@ class WorldMemory:
                 chests,
                 key=lambda c: _dist3(bot_pos[0], bot_pos[1], bot_pos[2], c.x, c.y, c.z),
             )
-        chest_boost = 78 if any(w in q for w in ("箱", "储", "料", "煤", "燃料", "烧", "烤", "做", "合", "缺", "chest")) else 68
+        chest_boost = 78 if any(w in q for w in ("箱", "储", "料", "煤", "铁", "鐵", "木", "食", "燃料", "烧", "烤", "做", "合", "缺", "chest", "iron")) else 68
+        _JUNK_CHEST_ITEMS = frozenset(
+            {
+                "granite",
+                "diorite",
+                "andesite",
+                "gravel",
+                "dirt",
+                "wheat_seeds",
+                "rotten_flesh",
+                "brown_egg",
+                "white_banner",
+            }
+        )
+        _QUERY_ALIASES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+            (("铁", "鐵", "iron"), ("iron",)),
+            (("金", "gold"), ("gold",)),
+            (("钻", "鑽", "diamond"), ("diamond",)),
+            (("铜", "銅", "copper"), ("copper",)),
+            (("煤", "炭", "coal"), ("coal", "charcoal")),
+            (("木", "树", "樹", "板", "wood", "log", "plank"), ("log", "plank", "stick")),
+            (("食", "吃", "肉", "面包", "food", "bread"), ("beef", "pork", "chicken", "mutton", "bread", "apple", "cod", "salmon", "carrot", "potato")),
+            (("书", "書", "纸", "紙", "皮", "book", "paper", "leather"), ("book", "paper", "leather", "sugar_cane")),
+            (("红石", "紅石", "redstone"), ("redstone",)),
+            (("斧", "镐", "鎬", "剑", "劍", "甲", "盾", "tool", "armor"), ("pickaxe", "axe", "sword", "helmet", "chestplate", "leggings", "boots", "shield")),
+        )
+        query_needles: list[str] = []
+        for triggers, targets in _QUERY_ALIASES:
+            if any(t in q for t in triggers):
+                query_needles.extend(targets)
+
+        def _chest_item_rank(entry: Mapping[str, Any]) -> tuple[int, int, str]:
+            nm = str(entry.get("name") or "").lower()
+            cnt = int(entry.get("count") or 0)
+            if query_needles and any(needle in nm for needle in query_needles):
+                return (0, -cnt, nm)
+            if any(
+                key in nm
+                for key in (
+                    "diamond",
+                    "iron_ingot",
+                    "raw_iron",
+                    "gold_ingot",
+                    "netherite",
+                    "emerald",
+                    "_helmet",
+                    "_chestplate",
+                    "_leggings",
+                    "_boots",
+                    "_sword",
+                    "_pickaxe",
+                    "_axe",
+                    "shield",
+                    "cooked_",
+                    "bread",
+                    "coal",
+                    "charcoal",
+                    "_log",
+                    "_planks",
+                    "book",
+                    "leather",
+                    "redstone",
+                    "obsidian",
+                )
+            ):
+                return (1, -cnt, nm)
+            if nm in _JUNK_CHEST_ITEMS:
+                return (3, -cnt, nm)
+            return (2, -cnt, nm)
+
         for idx, chest in enumerate(chests[:max_chests]):
-            top = ", ".join(f"{i['name']}x{i['count']}" for i in chest.items[:5]) or "空"
+            ranked_items = sorted(chest.items, key=_chest_item_rank)
+            shown = ranked_items[:10]
+            top = ", ".join(f"{i['name']}x{i['count']}" for i in shown) or "空"
+            if len(ranked_items) > len(shown):
+                top += f" 等共{len(ranked_items)}种"
             age_text = _age_label_zh(max(0.0, ts - chest.updated_at))
             certainty = "已确认" if chest.is_fresh(ts) else "较旧需确认"
             dist_tag = ""

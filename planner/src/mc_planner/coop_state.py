@@ -284,7 +284,12 @@ class CoopState:
         if not cleaned:
             return
         ts = self._clock() if now is None else float(now)
-        self.dialogue_history.append(DialogueTurn(speaker=speaker, text=cleaned[:200], ts=ts))
+        clipped = cleaned[:200]
+        if self.dialogue_history:
+            last = self.dialogue_history[-1]
+            if last.speaker == speaker and last.text == clipped and abs(ts - last.ts) <= 5.0:
+                return
+        self.dialogue_history.append(DialogueTurn(speaker=speaker, text=clipped, ts=ts))
         if len(self.dialogue_history) > MAX_DIALOGUE_TURNS:
             del self.dialogue_history[: len(self.dialogue_history) - MAX_DIALOGUE_TURNS]
 

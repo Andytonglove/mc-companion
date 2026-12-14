@@ -153,10 +153,13 @@ const COME_PATTERNS = [
   /^over here$/i,
 ];
 
+/** Pure mode toggles and refusal acks stay read-only (`query`) so they never bump intent.
+ *  Affirmative execution cues ("好/好的/行/去吧/ok/yes") route to `control` so that:
+ *  - if a pending proposal exists, Coordinator executes it via coop shortcut;
+ *  - if no pending proposal exists, Planner uses multi-turn conversation history to act on what the bot just offered. */
 const COOP_ACK_PATTERNS = [
-  /^(ok|okay|yes|sure|nope|nah|no|yep|yeah|alright|sounds good|go ahead|do it|let'?s go|never mind|nevermind|no thanks|all good)$/i,
+  /^(nope|nah|no|never mind|nevermind|no thanks|all good)$/i,
   /^(quiet|be quiet|quiet mode|silent mode|lively mode|chatty mode|talk again)$/i,
-  /^(行|行啊|行吧|好|好啊|好的|好呀|好嘞|可以|可以啊|没问题|嗯|嗯嗯|走|走吧|走起|去吧|干吧|来吧)$/,
   /^(算了|算了吧|不用|不用了|先不用|先不用了|不需要|先别|先别去|别去|不了|不用管|我自己来)$/,
   /^(先?安静点|安静一下|先?别说话|少说点|少说话|闭嘴|别吵|听令模式|活泼点|恢复活泼|可以说话了|搭子模式|朋友模式)$/,
 ];
@@ -183,14 +186,22 @@ const STATUS_QUERY_PATTERN =
   /(状态|怎么样|血量|生命值|生命|饱食|饥饿|氧气|坐标|位置|在哪|在哪里|\bstatus\b|\bhealth\b|where are you|how are you)/i;
 const INVENTORY_QUERY_PATTERN = /(背包|库存|物品|有什么|有多少|带着什么|\binventory\b|what do you have|\bitems?\b)/i;
 
-/** Verbs that mean "do something to the body" (used to detect compound asks). */
+/** Verbs that mean "do something to the body" (used to detect compound asks & polite requests). */
 const ACTION_VERB_PATTERN =
-  /(采集|采|挖掘|挖|收集|砍|撸|打掉|杀掉|攻击|战斗|合成|制作|放置|放下|给|扔|丢|装备|穿上|跟随|跟着|过来|停止|停下|建造|盖|保护|吃|喝|种|收|collect|mine|gather|chop|dig|craft|place|give|drop|equip|follow|come|stop|build|eat|attack|kill)/gi;
+  /(采集|采|挖掘|挖|收集|砍|撸|打掉|杀掉|攻击|战斗|合成|制作|打造|打一套|做一套|做|造|放置|放下|给|扔|丢|装备|穿上|跟随|跟着|过来|停止|停下|建造|盖|保护|吃|喝|种|收|烧|烤|取|拿|掏|起床|睡|查看|检查|补|凑|collect|mine|gather|chop|dig|craft|make|place|give|drop|equip|follow|come|stop|build|eat|attack|kill|smelt|cook|wake|open|grab|fetch|take|put|store)/gi;
 
 /** Host questions are answered, not executed ("这些够做个工作台吗？", "do you have iron?"). */
 const QUESTION_PATTERN =
   /(吗|呢|？|\?|什么|多少|哪[里儿个些]|够不够|够吗|能不能|可不可以|要不要|怎么|如何|建议|先做|该做|做什么好|^(?:what|where|how|why|who|when|which|do you|did you|have you|is there|are there)\b)/i;
-const IMPERATIVE_PREFIX = /^(帮我|帮忙|请|麻烦|给我|去|把|能不能帮我|可以帮我|能帮我|可不可以帮我|please\s+|can you\s+|could you\s+)/i;
+const IMPERATIVE_PREFIX = /^(帮我|帮忙|请|麻烦|给我|去|把|能不能帮我|能不能给我|可以帮我|可以给我|能帮我|能给我|可不可以帮我|可不可以给我|please\s+|can you\s+|could you\s+|would you\s+)/i;
+/** Polite request cues that turn a question-shaped sentence with an action verb into a control request
+ *  (e.g. "炉子里有铁，能不能给我做一套铁装备?", "能够起床吗?该起床了"). */
+const POLITE_ACTION_REQUEST_PATTERN =
+  /(?:能不能|可不可以|可以不|能否|能够|帮我|帮忙|麻烦|给我|请|can you|could you|would you|please)/i;
+/** Pure informational / feasibility questions that stay read-only even when they mention an action verb
+ *  (e.g. "这些够做个工作台吗?", "做石剑还缺什么材料?", "铁胸甲怎么合成?"). */
+const PURE_INFO_QUESTION_PATTERN =
+  /(够不够|够做|够吗|能做什么|有什么|有多少|有几[个把块件]|在哪里|在哪|怎么做|怎么合|怎么搞|需要什么|缺什么|差什么|什么配方|what do you|how do you|how many|is there|do you have|are there|enough to)/i;
 
 const COMPOUND_CONNECTOR_PATTERN = /(然后|接着|之后|并且|顺便|同时|再去|再帮|再给|然后再|and then|\bthen\b|\band\b)/i;
 
@@ -496,7 +507,11 @@ export class ChatRouter {
     }
 
     const hasAction = countActionVerbs(sentence) > 0;
-    const isQuestion = QUESTION_PATTERN.test(lowered) && !IMPERATIVE_PREFIX.test(lowered);
+    const isPoliteActionRequest =
+      hasAction &&
+      !PURE_INFO_QUESTION_PATTERN.test(lowered) &&
+      (IMPERATIVE_PREFIX.test(lowered) || POLITE_ACTION_REQUEST_PATTERN.test(lowered));
+    const isQuestion = QUESTION_PATTERN.test(lowered) && !isPoliteActionRequest;
     if (isQuestion) {
       // A question is read-only: answer it, never turn it into body work.
       return this.routeQuery(text, from, 'question');

@@ -447,6 +447,8 @@ export class CompanionPresence {
   /** Periodic low-priority micro-behavior evaluator (callable directly in tests). */
   tick(): boolean {
     if (!this.enabled) return false;
+    // Never spam background follow/look/pickup tasks while the bot is peacefully sleeping in bed.
+    if ((this.bot as any)?.isSleeping === true) return false;
     if (!this.isSchedulerIdle()) {
       this.idleSinceTs = 0;
       return false;

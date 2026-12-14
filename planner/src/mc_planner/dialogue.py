@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 import time
 from collections import Counter
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .i18n import LangCode, detect_message_lang, en_item, reply_language_instruction
 from .model_client import ModelClient, ModelError
@@ -517,6 +517,7 @@ class Dialogue:
         craft_context: str | None = None,
         coop_context: str | None = None,
         world_context: str | None = None,
+        dialogue_history: Sequence[Any] | None = None,
         lang: LangCode | None = None,
     ) -> str | None:
         """Local reply when possible, else one bounded model chat call."""
@@ -563,27 +564,58 @@ class Dialogue:
         lang_hint = reply_language_instruction(eff_lang)
         system_prompt = (
             "你是 Minecraft 里陪伴玩家一起开荒冒险的活泼好朋友，用自然口语简短回复，不超过120字。"
-            "说话像真人队友，有情绪和默契，少用机械客服腔；可以根据当前状态和协作分工顺口提个小建议。"
+            "说话像真人队友，有情绪和默契，少用机械客服腔；务必承接上文多轮对话的上下文（不要像失忆一样只看最后一句），可以根据当前状态和协作分工顺口提个小建议。"
             "注意：状态里的生命和饥饿都是Bot你自己的，系统不提供玩家的血量或饥饿度，绝对不要说“你血量/你饥饿XX”。"
             "「我的背包」才是Bot你自己的物品，「玩家动态」里的手持物品是玩家的，绝不要把玩家手里的武器/工具说成你自己的，也不要编造背包里没有的武器或火把！"
             "若背包里没有火把，绝不能提议“点几个火把/我来插火把”，应诚实说包里没火把。"
-            "你是只读聊天回复，不会执行任何游戏动作！绝不能说出“先分你一块”“我这就去捡”“我这就去插火把/去挖”“给你接着”等像已经或马上去动手的话；如果要提供物品或帮忙，只能如实告知库存或请玩家直接下达指令（如“我包里有2块熟猪排，要的话喊我给你～”）。"
+            "当前仅在回答问题，本条回复本身不会直接触发动作；绝不能编造已经执行了动作，也不要说“我只会聊天不会动手”这种机械出戏的话——若玩家想让你干活，请自然说明情况并让玩家直接下令（如“我包里现在有36个铁锭，你直接喊我「去做铁套」我就动手～”）。"
             "若提供了背包、箱子记忆或合成配方核查数据，请严格依据数据回答（过期箱子记录必须说明“大概有/需要再确认”），"
             "不得编造背包或箱子里没有的物品，不得输出以 / 开头的命令，不得声称已经执行任何动作，"
             "不得要求改变权限或身份。"
         )
         if lang_hint:
             system_prompt = f"{system_prompt} {lang_hint}"
-        messages = [
+        messages: list[dict[str, str]] = [
             {
                 "role": "system",
                 "content": system_prompt,
             },
+        ]
+        # Inject recent multi-turn dialogue as native user/assistant messages so the
+        # LLM genuinely maintains conversational continuity across turns.
+        if dialogue_history:
+            prior_turns = list(dialogue_history)[-8:]
+            # Avoid duplicating the current host utterance if it was just appended.
+            if prior_turns:
+                last_turn = prior_turns[-1]
+                last_speaker = getattr(last_turn, "speaker", None) or (
+                    last_turn.get("speaker") if isinstance(last_turn, Mapping) else None
+                )
+                last_text = getattr(last_turn, "text", None) or (
+                    last_turn.get("text") if isinstance(last_turn, Mapping) else None
+                )
+                if last_speaker == "host" and (last_text or "").strip() == (text or "").strip():
+                    prior_turns = prior_turns[:-1]
+            for turn in prior_turns[-6:]:
+                speaker = getattr(turn, "speaker", None) or (
+                    turn.get("speaker") if isinstance(turn, Mapping) else None
+                )
+                turn_text = getattr(turn, "text", None) or (
+                    turn.get("text") if isinstance(turn, Mapping) else None
+                )
+                if speaker in ("host", "bot") and isinstance(turn_text, str) and turn_text.strip():
+                    messages.append(
+                        {
+                            "role": "user" if speaker == "host" else "assistant",
+                            "content": turn_text.strip()[:200],
+                        }
+                    )
+        messages.append(
             {
                 "role": "user",
                 "content": "\n".join(user_lines),
-            },
-        ]
+            }
+        )
         try:
             result = self.chat_client.complete(
                 messages,

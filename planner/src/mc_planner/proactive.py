@@ -41,7 +41,7 @@ _URGENT_CODES = frozenset(
 )
 
 # Low-impact actions that may run directly on P4 without asking first.
-LOW_IMPACT_SKILLS = frozenset({"place_torch", "pickup_items", "go_to_host", "share_supply", "follow"})
+LOW_IMPACT_SKILLS = frozenset({"place_torch", "pickup_items", "go_to_host", "share_supply", "follow", "equip_item"})
 
 _SELF_SUPPLY_CRAFT_ITEMS = frozenset(
     {
@@ -52,6 +52,14 @@ _SELF_SUPPLY_CRAFT_ITEMS = frozenset(
         "stone_pickaxe",
         "wooden_axe",
         "stone_axe",
+        "wooden_hoe",
+        "stone_hoe",
+        "iron_pickaxe",
+        "iron_axe",
+        "iron_helmet",
+        "iron_chestplate",
+        "iron_leggings",
+        "iron_boots",
         "torch",
         "stick",
         "oak_planks",
@@ -159,7 +167,8 @@ PROACTIVE_SYSTEM_PROMPT = (
     "4）不要重复刚刚说过的话或刚做完的动作，也不要刷屏催促同一话题；"
     "5）无指令时 action 仅允许：place_torch、pickup_items、go_to_host、follow、share_supply、chest(action=\"inspect\")、craft_item(背包已有原料 count<=8)、collect_blocks(仅限附近露面稀有/紧缺矿石 count<=4)、attack_mob(仅限白天安全缺正经口粮且附近动物可见时的猪牛羊鸡兔 count<=2)；"
     "当玩家明确允许你翻箱子/从箱子或储箱拿材料时，action 可直接填 chest(action=\"withdraw\", item=\"auto\") 或 chest(action=\"inspect\")，绝不要用 go_to_host 充数；当玩家要求带路去【世界记忆】里已记录的家/地点时，action 可填 travel(x, y, z)；"
-    "挖石头/地道、伐木砍树、建造/熔炼/睡觉/存箱等，一律放进 proposal 先问玩家（玩家明确要求时除外）；"
+    "当【世界记忆】中有进行中的短期目标（如给玩家打造铁套装备/准备某物品）且当前背包或附近箱子/熔炉具备下一步条件时，应主动在 action 里执行下一步（如 smelt(action=\"collect\")、chest(action=\"withdraw\", item=\"iron_ingot\", count=24)、craft_item(item=\"iron_helmet\"/\"iron_chestplate\"/\"iron_leggings\"/\"iron_boots\")、give_item）持续推进，不要干等或把已约定目标降级成空谈；"
+    "挖石头/地道、伐木砍树、建造/熔炼/睡觉/存箱等，一律放进 proposal 先问玩家（玩家明确要求或正在执行已有短期目标时除外）；"
     "6）状态里的生命和饥饿数值是Bot你自己的，系统不提供玩家的血量或饥饿度，绝不能把自己的数值说成“你血量/你饥饿XX”；"
     "7）say 不得以 / 开头，口语自然简短。"
 )
@@ -184,18 +193,24 @@ class ProactiveDecision:
     system1: dict[str, Any] | None = None
 
 
-def _is_low_impact(skill_id: str, params: Mapping[str, Any], *, direct_reply: bool = False) -> bool:
+def _is_low_impact(
+    skill_id: str,
+    params: Mapping[str, Any],
+    *,
+    direct_reply: bool = False,
+    has_active_goal: bool = False,
+) -> bool:
     if skill_id in LOW_IMPACT_SKILLS:
         return True
     if skill_id == "chest" and (
         params.get("action", "inspect") == "inspect"
-        or (direct_reply and params.get("action") == "withdraw")
+        or ((direct_reply or has_active_goal) and params.get("action") == "withdraw")
     ):
         return True
     if skill_id == "craft_item":
         item = str(params.get("item") or "").split(":")[-1]
         count = int(params.get("count") or 1)
-        if direct_reply:
+        if direct_reply or has_active_goal:
             return item in CRAFTABLE_ITEMS and 1 <= count <= 8
         return item in _SELF_SUPPLY_CRAFT_ITEMS and 1 <= count <= 8
     if skill_id == "collect_blocks":
@@ -209,9 +224,9 @@ def _is_low_impact(skill_id: str, params: Mapping[str, Any], *, direct_reply: bo
         block = str(params.get("block") or "").split(":")[-1]
         count = int(params.get("count") or 1)
         return block in _SELF_SUPPLY_COLLECT_BLOCKS and 1 <= count <= 8
-    if direct_reply and skill_id in ("give_item", "drop_item", "equip_item"):
+    if (direct_reply or has_active_goal) and skill_id in ("give_item", "drop_item", "equip_item"):
         return True
-    if direct_reply and skill_id == "smelt" and params.get("action") in ("collect", "start"):
+    if (direct_reply or has_active_goal) and skill_id == "smelt" and params.get("action") in ("collect", "start"):
         return True
     if direct_reply and skill_id == "sleep" and params.get("setSpawnOnly") is True:
         return True
@@ -573,7 +588,7 @@ class ProactiveBrain:
         if self.world_memory is not None:
             query_hint = " ".join(str(s.get("summary") or "") for s in signals[-3:])
             mem = self.world_memory.render_context(
-                observation=observation, query_text=query_hint, now=now_wall, max_chars=280
+                observation=observation, query_text=query_hint, now=now_wall, max_chars=480
             )
             if mem:
                 parts.append("【世界记忆】\n" + mem)
@@ -630,6 +645,11 @@ class ProactiveBrain:
                 latency_ms=latency_ms,
             )
 
+        has_active_goal = bool(self.coop.shared_goal) or (
+            self.world_memory is not None
+            and bool(self.world_memory.list_active_goals(horizon="short_term", now=now_wall))
+        )
+
         # Validate optional action (strict whitelist + inventory check + anti-dup + low-impact enforcement)
         action: ProactiveAction | None = None
         downgraded_skill: tuple[str, dict[str, Any]] | None = None
@@ -639,9 +659,14 @@ class ProactiveBrain:
             if checked is not None:
                 skill_id, params = checked
                 if _can_fulfill_skill(skill_id, params, observation, direct_reply=direct_reply):
-                    if _is_low_impact(skill_id, params, direct_reply=direct_reply):
+                    if _is_low_impact(
+                        skill_id,
+                        params,
+                        direct_reply=direct_reply,
+                        has_active_goal=has_active_goal,
+                    ):
                         # Avoid re-running the exact same unprompted skill seconds ago; direct host requests always run.
-                        if direct_reply or not self.coop.was_skill_recently_completed(skill_id, within_s=15.0, now=now_wall):
+                        if direct_reply or has_active_goal or not self.coop.was_skill_recently_completed(skill_id, within_s=15.0, now=now_wall):
                             action_params = dict(params)
                             if skill_id == "place_torch":
                                 action_params.setdefault("skipIfLit", True)
@@ -706,7 +731,12 @@ class ProactiveBrain:
                         and proposal.skill_id
                         and not _action_mismatches_say(proposal.skill_id, cleaned)
                         and _can_fulfill_skill(proposal.skill_id, proposal.params, observation, direct_reply=direct_reply)
-                        and _is_low_impact(proposal.skill_id, proposal.params, direct_reply=direct_reply)
+                        and _is_low_impact(
+                            proposal.skill_id,
+                            proposal.params,
+                            direct_reply=direct_reply,
+                            has_active_goal=has_active_goal,
+                        )
                     ):
                         action = ProactiveAction(skill_id=proposal.skill_id, params=dict(proposal.params))
                     elif direct_reply and downgraded_skill is not None and proposal is not None:
@@ -773,10 +803,11 @@ class ProactiveBrain:
         ):
             self.coop.note_survival_need_attempt(need.key, now=now_wall)
             say_text: str | None = None
+            is_chest_withdraw = need.skill_id == "chest" and need.params.get("action") == "withdraw"
             if (
                 need.say_zh
                 and not self.coop.is_duplicate_proactive_line(need.say_zh, now=now_wall)
-                and self.coop.can_speak_proactively(topic="supply", urgent=False, now=now_wall)
+                and (is_chest_withdraw or self.coop.can_speak_proactively(topic="supply", urgent=False, now=now_wall))
             ):
                 say_text = sanitize_chat(need.say_zh)
                 if say_text:

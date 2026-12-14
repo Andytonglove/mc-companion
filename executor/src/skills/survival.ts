@@ -734,6 +734,29 @@ function countContainerItem(container: any, itemName: string): number {
     .reduce((sum: number, i: any) => sum + (Number(i.count) || 0), 0);
 }
 
+function dedupeContainerBlocks(blocks: any[]): any[] {
+  const unique: any[] = [];
+  for (const blk of blocks) {
+    const pos = blk?.position;
+    if (!pos) continue;
+    const name = bare(blk?.name);
+    const isChestHalf = name === 'chest' || name === 'trapped_chest' || name.endsWith('_chest');
+    const isAdjacentDuplicate =
+      isChestHalf &&
+      unique.some((prev) => {
+        const p = prev.position;
+        const pn = bare(prev.name);
+        return (
+          pn === name &&
+          p.y === pos.y &&
+          Math.abs(p.x - pos.x) + Math.abs(p.z - pos.z) === 1
+        );
+      });
+    if (!isAdjacentDuplicate) unique.push(blk);
+  }
+  return unique;
+}
+
 export const chestSkill: SkillDefinition<{
   action?: 'inspect' | 'deposit' | 'withdraw';
   item?: string;
@@ -776,11 +799,9 @@ export const chestSkill: SkillDefinition<{
     const requested = typeof bound.value.count === 'number' ? bound.value.count : 1;
     const maxDistance = typeof bound.value.maxDistance === 'number' ? bound.value.maxDistance : 12;
 
-    const chests = findNearbyBlocks(ctx.bot, (name) => isChestBlockName(name), maxDistance, 4);
+    const rawChests = findNearbyBlocks(ctx.bot, (name) => isChestBlockName(name), maxDistance, 8);
+    const chests = dedupeContainerBlocks(rawChests);
     if (chests.length === 0) return { ok: false, reason: 'no chest or barrel found nearby', effectState: 'known' };
-    const chestBlock = chests[0];
-    await moveNear(ctx, chestBlock.position, 3, signal);
-    ensureNotAborted(signal);
 
     const bot: any = ctx.bot;
     const openFn = bot.openContainer ?? bot.openChest;
@@ -788,23 +809,97 @@ export const chestSkill: SkillDefinition<{
       return { ok: false, reason: 'openContainer unavailable', effectState: 'known' };
     }
 
+    if (action === 'inspect') {
+      const inspected: Array<{ position: { x: number; y: number; z: number }; snapshot: Array<{ name: string; count: number }> }> = [];
+      for (const blk of chests.slice(0, 3)) {
+        ensureNotAborted(signal);
+        await moveNear(ctx, blk.position, 3, signal);
+        ensureNotAborted(signal);
+        let c: any = null;
+        try {
+          c = await tracked(ctx, 'chest.open', openFn.call(bot, blk));
+          ensureNotAborted(signal);
+          inspected.push({
+            position: { x: blk.position.x, y: blk.position.y, z: blk.position.z },
+            snapshot: summarizeContainer(c),
+          });
+        } catch {
+          if (inspected.length === 0) throw new Error('failed to open nearby chest');
+        } finally {
+          try {
+            c?.close?.();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      const primary = inspected[0]!;
+      return {
+        ok: true,
+        effectState: 'known',
+        data: {
+          action,
+          position: primary.position,
+          snapshot: primary.snapshot,
+          ...(inspected.length > 1 ? { extraChests: inspected.slice(1) } : {}),
+        },
+      };
+    }
+
+    // For explicit withdraw, search up to 4 distinct nearby containers until we find the requested item.
+    const extraSnapshots: Array<{ position: { x: number; y: number; z: number }; snapshot: Array<{ name: string; count: number }> }> = [];
+    let chestBlock = chests[0];
     let container: any = null;
     let mutated = false;
     try {
-      container = await tracked(ctx, 'chest.open', openFn.call(bot, chestBlock));
-      ensureNotAborted(signal);
-
-      if (action === 'inspect') {
-        const snapshot = summarizeContainer(container);
-        return {
-          ok: true,
-          effectState: 'known',
-          data: {
-            action,
-            position: { x: chestBlock.position.x, y: chestBlock.position.y, z: chestBlock.position.z },
-            snapshot,
-          },
-        };
+      if (action === 'withdraw' && itemName && itemName !== 'auto' && chests.length > 1) {
+        let foundBlock: any = null;
+        let foundContainer: any = null;
+        for (const blk of chests.slice(0, 4)) {
+          ensureNotAborted(signal);
+          await moveNear(ctx, blk.position, 3, signal);
+          ensureNotAborted(signal);
+          const candidate: any = await tracked(ctx, 'chest.open', openFn.call(bot, blk));
+          ensureNotAborted(signal);
+          const itemsHere: any[] = candidate.containerItems?.() ?? candidate.items?.() ?? [];
+          if (itemsHere.some((i: any) => bare(i?.name) === itemName)) {
+            foundBlock = blk;
+            foundContainer = candidate;
+            break;
+          }
+          extraSnapshots.push({
+            position: { x: blk.position.x, y: blk.position.y, z: blk.position.z },
+            snapshot: summarizeContainer(candidate),
+          });
+          try {
+            candidate.close?.();
+          } catch {
+            // ignore
+          }
+        }
+        if (foundBlock && foundContainer) {
+          chestBlock = foundBlock;
+          container = foundContainer;
+        } else {
+          const last = extraSnapshots[extraSnapshots.length - 1];
+          return {
+            ok: false,
+            reason: `chest does not contain ${itemName}`,
+            effectState: 'known',
+            data: {
+              action,
+              item: itemName,
+              position: last?.position ?? { x: chestBlock.position.x, y: chestBlock.position.y, z: chestBlock.position.z },
+              snapshot: last?.snapshot ?? [],
+              ...(extraSnapshots.length > 1 ? { extraChests: extraSnapshots.slice(0, -1) } : {}),
+            },
+          };
+        }
+      } else {
+        await moveNear(ctx, chestBlock.position, 3, signal);
+        ensureNotAborted(signal);
+        container = await tracked(ctx, 'chest.open', openFn.call(bot, chestBlock));
+        ensureNotAborted(signal);
       }
 
       if (action === 'deposit') {

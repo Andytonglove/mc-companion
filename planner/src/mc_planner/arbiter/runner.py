@@ -154,6 +154,9 @@ class PlanningOutcome:
     steps: list[PlanStep] = field(default_factory=list)
     reason: str = ""
     feedback: str | None = None
+    goal_title: str | None = None
+    has_more: bool = False
+    next_hint: str | None = None
     goal: GoalSpec | None = None
     coverage: CoverageReport | None = None
     judge: JudgeVerdict | None = None
@@ -223,6 +226,9 @@ class PlanningRunner:
         admissions: AdmissionBudget | None = None,
         cancel: CancelToken | None = None,
         judge_candidates: CandidateSet | None = None,
+        dialogue_history: Sequence[Any] | None = None,
+        continuation_hint: str | None = None,
+        skip_coverage: bool = False,
     ) -> PlanningOutcome:
         admissions = admissions or AdmissionBudget()
         goal = parse_goal(request_text)
@@ -308,7 +314,9 @@ class PlanningRunner:
                 admissions=admissions,
             )
 
-        retry_hint = hint
+        retry_hint = continuation_hint or hint
+        if continuation_hint and hint:
+            retry_hint = f"{continuation_hint}\n{hint}"
         outcome: PlanningOutcome | None = None
         # One corrective re-ask ("repair") is allowed even when the command's
         # two-admission budget was spent on the advisory judge plus the first
@@ -319,15 +327,18 @@ class PlanningRunner:
                 break
             if admissions.remaining <= 0 and repair_left <= 0:
                 break
-            planner_result: PlannerResult = self.planner.plan(
-                request_text=request_text,
-                summary=summary,
-                skills=skills,
-                deadline=deadline,
-                hint=retry_hint,
-                goal_text=goal_for_prompt(goal),
-                max_attempts=max(1, admissions.remaining),
-            )
+            plan_kwargs: dict[str, Any] = {
+                "request_text": request_text,
+                "summary": summary,
+                "skills": skills,
+                "deadline": deadline,
+                "hint": retry_hint,
+                "goal_text": goal_for_prompt(goal),
+                "max_attempts": max(1, admissions.remaining),
+            }
+            if dialogue_history is not None and isinstance(self.planner, LlmPlanner):
+                plan_kwargs["dialogue_history"] = dialogue_history
+            planner_result: PlannerResult = self.planner.plan(**plan_kwargs)
             admissions.consume(
                 max(1, planner_result.attempts) if planner_result.ok else planner_result.attempts
             )
@@ -381,6 +392,7 @@ class PlanningRunner:
                 judge_verdict=judge_verdict,
                 planner_result=planner_result,
                 deadline=deadline,
+                skip_coverage=skip_coverage or bool(getattr(planner_result, "has_more", False)),
             )
             if outcome.kind == "failed" and outcome.reason == "coverage":
                 if attempt == 0 and repair_left > 0:
@@ -447,6 +459,7 @@ class PlanningRunner:
         judge_verdict: JudgeVerdict | None,
         planner_result: PlannerResult | None,
         deadline: float,
+        skip_coverage: bool = False,
     ) -> PlanningOutcome:
         if self._clock() >= deadline:
             return PlanningOutcome(
@@ -472,7 +485,7 @@ class PlanningRunner:
                 admissions=admissions,
             )
         report = coverage(goal, steps)
-        if not report.submittable:
+        if not skip_coverage and not report.submittable:
             parts = [report.describe_missing()]
             if goal.unsupported:
                 parts.append(goal.unsupported_text() or "")
@@ -494,6 +507,9 @@ class PlanningRunner:
             payload=payload,
             steps=steps,
             reason="planned",
+            goal_title=getattr(planner_result, "goal_title", None) if planner_result is not None else None,
+            has_more=bool(getattr(planner_result, "has_more", False)) if planner_result is not None else False,
+            next_hint=getattr(planner_result, "next_hint", None) if planner_result is not None else None,
             goal=goal,
             coverage=report,
             judge=judge_verdict,
